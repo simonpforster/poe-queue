@@ -3,8 +3,10 @@ use uuid::Uuid;
 
 use super::error::GroupError;
 use super::member::Membership;
-use super::value::{GroupId, Role, Visibility};
+use super::value::{Access, GroupId, Role, Visibility};
 use crate::user::value::UserId;
+
+pub const MAX_GROUP_NAME_LEN: usize = 64;
 
 #[derive(Debug, Clone)]
 pub struct Group {
@@ -17,16 +19,17 @@ pub struct Group {
 }
 
 impl Group {
-    pub fn create(name: String, owner_id: UserId) -> Self {
+    pub fn create(name: &str, owner_id: UserId) -> Result<Self, GroupError> {
+        let name = Self::validate_name(name)?;
         let owner = Membership::new(owner_id, Role::Owner);
-        Self {
+        Ok(Self {
             id: GroupId::new(),
             name,
             invite_code: Self::generate_invite_code(),
             visibility: Visibility::Private,
             members: vec![owner],
             created_at: Utc::now(),
-        }
+        })
     }
 
     pub fn reconstitute(
@@ -44,6 +47,24 @@ impl Group {
             visibility,
             members,
             created_at,
+        }
+    }
+
+    fn validate_name(name: &str) -> Result<String, GroupError> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > MAX_GROUP_NAME_LEN {
+            return Err(GroupError::InvalidGroupName);
+        }
+        Ok(name.to_string())
+    }
+
+    /// Resolve what a (possibly anonymous) viewer may do with this group.
+    pub fn access_for(&self, user_id: Option<&UserId>) -> Access {
+        match user_id.and_then(|id| self.find_member(id)).map(|m| *m.role()) {
+            Some(Role::Owner) => Access::Owner,
+            Some(Role::Member) => Access::Member,
+            None if self.is_public() => Access::Viewer,
+            None => Access::None,
         }
     }
 
@@ -68,12 +89,57 @@ impl Group {
         Ok(())
     }
 
-    pub fn set_visibility(&mut self, visibility: Visibility) {
+    pub fn kick(&mut self, actor: &UserId, target: &UserId) -> Result<(), GroupError> {
+        self.require_role(actor, Role::can_kick)?;
+        if actor == target {
+            return Err(GroupError::CannotKickSelf);
+        }
+        let pos = self
+            .members
+            .iter()
+            .position(|m| m.user_id() == target)
+            .ok_or(GroupError::NotAMember)?;
+        self.members.remove(pos);
+        Ok(())
+    }
+
+    /// Returns `true` if the visibility actually changed.
+    pub fn set_visibility(
+        &mut self,
+        actor: &UserId,
+        visibility: Visibility,
+    ) -> Result<bool, GroupError> {
+        self.require_role(actor, Role::can_change_visibility)?;
+        let changed = self.visibility != visibility;
         self.visibility = visibility;
+        Ok(changed)
+    }
+
+    pub fn regenerate_invite_code(&mut self, actor: &UserId) -> Result<(), GroupError> {
+        self.require_role(actor, Role::can_invite)?;
+        self.invite_code = Self::generate_invite_code();
+        Ok(())
+    }
+
+    pub fn authorize_delete(&self, actor: &UserId) -> Result<(), GroupError> {
+        self.require_role(actor, Role::can_delete_group)
+    }
+
+    fn require_role(&self, actor: &UserId, check: fn(&Role) -> bool) -> Result<(), GroupError> {
+        let member = self.find_member(actor).ok_or(GroupError::NotAMember)?;
+        if check(member.role()) {
+            Ok(())
+        } else {
+            Err(GroupError::InsufficientPermission)
+        }
     }
 
     pub fn is_public(&self) -> bool {
         self.visibility == Visibility::Public
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.members.is_empty()
     }
 
     pub fn is_member(&self, user_id: &UserId) -> bool {
@@ -84,12 +150,8 @@ impl Group {
         self.members.iter().find(|m| m.user_id() == user_id)
     }
 
-    pub fn regenerate_invite_code(&mut self) {
-        self.invite_code = Self::generate_invite_code();
-    }
-
     fn generate_invite_code() -> String {
-        Uuid::new_v4().to_string()[..8].to_string()
+        Uuid::new_v4().simple().to_string()[..8].to_string()
     }
 
     pub fn id(&self) -> &GroupId {
@@ -114,5 +176,95 @@ impl Group {
 
     pub fn created_at(&self) -> &DateTime<Utc> {
         &self.created_at
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group_with_member() -> (Group, UserId, UserId) {
+        let owner = UserId::new();
+        let member = UserId::new();
+        let mut g = Group::create("Test", owner.clone()).unwrap();
+        g.join(member.clone()).unwrap();
+        (g, owner, member)
+    }
+
+    #[test]
+    fn create_validates_and_trims_name() {
+        assert_eq!(
+            Group::create("   ", UserId::new()).unwrap_err(),
+            GroupError::InvalidGroupName
+        );
+        assert_eq!(
+            Group::create(&"x".repeat(65), UserId::new()).unwrap_err(),
+            GroupError::InvalidGroupName
+        );
+        let g = Group::create("  Raiders ", UserId::new()).unwrap();
+        assert_eq!(g.name(), "Raiders");
+        assert_eq!(g.invite_code().len(), 8);
+        assert_eq!(*g.visibility(), Visibility::Private);
+    }
+
+    #[test]
+    fn join_twice_fails() {
+        let (mut g, _, member) = group_with_member();
+        assert_eq!(g.join(member).unwrap_err(), GroupError::AlreadyMember);
+    }
+
+    #[test]
+    fn owner_cannot_leave_with_members_but_can_when_alone() {
+        let (mut g, owner, member) = group_with_member();
+        assert_eq!(
+            g.leave(&owner).unwrap_err(),
+            GroupError::OwnerCannotLeaveWithMembers
+        );
+        g.leave(&member).unwrap();
+        g.leave(&owner).unwrap();
+        assert!(g.is_empty());
+    }
+
+    #[test]
+    fn only_owner_can_kick_and_not_self() {
+        let (mut g, owner, member) = group_with_member();
+        assert_eq!(
+            g.kick(&member, &owner).unwrap_err(),
+            GroupError::InsufficientPermission
+        );
+        assert_eq!(g.kick(&owner, &owner).unwrap_err(), GroupError::CannotKickSelf);
+        g.kick(&owner, &member).unwrap();
+        assert!(!g.is_member(&member));
+    }
+
+    #[test]
+    fn owner_only_settings() {
+        let (mut g, owner, member) = group_with_member();
+        assert!(g.set_visibility(&member, Visibility::Public).is_err());
+        assert!(g.regenerate_invite_code(&member).is_err());
+        assert!(g.authorize_delete(&member).is_err());
+
+        assert!(g.set_visibility(&owner, Visibility::Public).unwrap());
+        assert!(!g.set_visibility(&owner, Visibility::Public).unwrap());
+        let old = g.invite_code().to_string();
+        g.regenerate_invite_code(&owner).unwrap();
+        assert_ne!(old, g.invite_code());
+        g.authorize_delete(&owner).unwrap();
+    }
+
+    #[test]
+    fn access_levels() {
+        let (mut g, owner, member) = group_with_member();
+        let stranger = UserId::new();
+        assert_eq!(g.access_for(Some(&owner)), Access::Owner);
+        assert_eq!(g.access_for(Some(&member)), Access::Member);
+        assert_eq!(g.access_for(Some(&stranger)), Access::None);
+        assert_eq!(g.access_for(None), Access::None);
+
+        g.set_visibility(&owner, Visibility::Public).unwrap();
+        assert_eq!(g.access_for(Some(&stranger)), Access::Viewer);
+        assert_eq!(g.access_for(None), Access::Viewer);
+        assert!(!Access::Viewer.can_modify());
+        assert!(Access::Member.can_modify());
     }
 }

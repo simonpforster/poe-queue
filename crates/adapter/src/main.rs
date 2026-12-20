@@ -15,9 +15,12 @@ use tower_sessions_sqlx_store::SqliteStore;
 use tracing_subscriber::EnvFilter;
 
 use poe_queue_application::usecase::auth::AuthUseCase;
+use poe_queue_application::usecase::group::GroupUseCase;
 
 use crate::config::AppConfig;
 use crate::inbound::http::router::build_router;
+use crate::outbound::persistence::audit_repo::SqliteAuditRepository;
+use crate::outbound::persistence::group_repo::SqliteGroupRepository;
 use crate::outbound::persistence::user_repo::SqliteUserRepository;
 use crate::password::Argon2PasswordHasher;
 use crate::state::AppState;
@@ -67,14 +70,18 @@ async fn main() {
 
     // Wire outbound adapters
     let user_repo = Arc::new(SqliteUserRepository::new(pool.clone()));
+    let group_repo = Arc::new(SqliteGroupRepository::new(pool.clone()));
+    let audit_repo = Arc::new(SqliteAuditRepository::new(pool.clone()));
     let password_hasher = Arc::new(Argon2PasswordHasher);
 
     // Wire use cases
-    let auth_use_case = Arc::new(AuthUseCase::new(user_repo, password_hasher));
+    let auth_use_case = Arc::new(AuthUseCase::new(user_repo.clone(), password_hasher));
+    let group_use_case = Arc::new(GroupUseCase::new(group_repo, user_repo, audit_repo));
 
     // Build state
     let app_state = AppState {
         auth: auth_use_case,
+        groups: group_use_case,
     };
 
     // Build router

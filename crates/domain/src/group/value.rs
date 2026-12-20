@@ -89,4 +89,35 @@ impl Role {
     pub fn can_delete_group(&self) -> bool {
         matches!(self, Role::Owner)
     }
+
+    pub fn can_change_visibility(&self) -> bool {
+        matches!(self, Role::Owner)
+    }
+}
+
+/// What a viewer is allowed to do with a group (see ADR 0006).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Access {
+    /// Not allowed to see the group at all.
+    None,
+    /// Read-only access to a public group.
+    Viewer,
+    /// A member: may view and modify the queue.
+    Member,
+    /// The owner: may also manage group settings and members.
+    Owner,
+}
+
+impl Access {
+    pub fn can_view(&self) -> bool {
+        *self >= Access::Viewer
+    }
+
+    pub fn can_modify(&self) -> bool {
+        *self >= Access::Member
+    }
+
+    pub fn is_owner(&self) -> bool {
+        *self == Access::Owner
+    }
 }

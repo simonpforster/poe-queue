@@ -44,6 +44,6 @@ The nightly toolchain on this machine is missing components — always use `rust
 
 ## Implementation Status
 
-Phase 1 (Foundation) is complete: auth, sessions, templates, dark/light mode.
-Next: Phase 2 (Groups), then Phase 3 (Items + Pricing).
+Phase 1 (Foundation) and Phase 2 (Groups) are complete.
+Next: Phase 3 (Items + Pricing), then Phase 4 (Queue + Staging).
 See `docs/PRD.md` for the full roadmap.
