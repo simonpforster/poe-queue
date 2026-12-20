@@ -1,0 +1,196 @@
+# Product Requirements Document: poe-queue
+
+## Overview
+
+**poe-queue** is a collaborative item purchase queue manager for Path of Exile 2. Users create or join groups and collaboratively manage a prioritized queue of items to purchase, with live prices pulled from PoE2 Scout. The app is designed to be fast (14KB first-paint rule), real-time (WebSocket sync between group members), and usable on both desktop and mobile.
+
+## Problem Statement
+
+Path of Exile 2 players — especially those playing in groups or guilds — need a shared, organized way to track which items to buy next. Currently this coordination happens via spreadsheets, Discord messages, or mental notes, all of which are error-prone and lack real-time visibility. Players need:
+
+- A prioritized queue everyone can see and reorder
+- Current market prices so the group can make informed purchasing decisions
+- A staging area for items under consideration but not yet committed to the queue
+- Accountability via audit logs showing who changed what
+
+## Target Users
+
+- **Solo players** managing their own purchase priority list with live pricing
+- **Group players** (2-6 people) coordinating purchases to avoid duplicates and prioritize efficiently
+- **Guild leaders** sharing a public purchase queue visible to guild members or stream viewers
+
+## Core Features
+
+### F1: User Authentication
+
+- Email + password registration and login
+- Session-based auth (HTTP-only cookies, 7-day expiry)
+- Argon2 password hashing
+
+### F2: Groups
+
+- Create a group (creator becomes owner)
+- Join a group via 8-character invite code
+- Leave a group (owner cannot leave while members remain)
+- Owner can regenerate invite code
+- Owner can kick members
+- **Visibility**: Private (default) or Public
+  - Private: only members can view
+  - Public: anyone can view read-only; only members can modify
+- Group deletion (owner only, cascades to all data)
+
+### F3: Item Search + PoE2 Scout Integration
+
+- Search for PoE 2 items by name (autocomplete/partial match)
+- Display item icon (from `web.poecdn.com`), name, base type, category
+- Display current price estimate from PoE2 Scout API
+- Cache item data and prices in SQLite
+- Respect PoE2 Scout rate limits (2 req/s, burst 5)
+- Support both unique items and currency items
+
+### F4: Purchase Queue
+
+- Ordered list of items the group intends to purchase
+- Each queue entry has:
+  - Item reference (icon, name, price)
+  - Custom name (for rares — user enters their own name)
+  - Optional trade link (URL to trade site listing)
+  - Optional notes
+  - Position (integer, contiguous)
+  - Status: Queued or Purchased
+  - Added-by user reference
+- **Drag-and-drop reordering** via Dragula
+- Mark items as purchased (visual strikethrough, moved to bottom)
+- Remove items from queue
+
+### F5: Staging Area
+
+- Holding area for items not yet committed to the purchase queue
+- Same item data as queue entries but no position/ordering
+- Promote items from staging to queue (appends to end or specific position)
+- Demote items from queue back to staging
+- Remove items from staging
+
+### F6: Real-time Sync
+
+- WebSocket connection per group per user
+- Server pushes rendered HTML fragments when any member modifies the queue or staging area
+- Clients swap HTML into the DOM — no client-side data parsing
+- Auto-reconnect with exponential backoff
+- Events: queue updates, staging updates, member join/leave, price updates
+
+### F7: Audit Log
+
+- Append-only log of all actions within a group
+- Tracks: who (actor), what (action enum), when (timestamp), details (optional context)
+- Actions logged: item added/removed/promoted/demoted/purchased/updated, queue reordered, member joined/left/kicked, group created, visibility changed, invite code regenerated
+- Displayed on group page, most recent first
+- Visible on public groups to unauthenticated users
+
+### F8: Dark/Light Mode
+
+- Defaults to system preference via `prefers-color-scheme`
+- Manual toggle persists to localStorage
+- No flash of wrong theme on load (inline script runs before paint)
+- CSS custom properties for all theme-dependent colors
+
+## Non-Functional Requirements
+
+### Performance
+
+- **14KB first-paint rule**: Initial HTML + inline CSS + inline JS must be under 14KB compressed (gzip/brotli). Currently ~5-7KB compressed.
+- Interactive JS (fixi.js, dragula, WebSocket client) lazy-loaded after first paint via double-rAF pattern.
+- Server response time under 50ms for page renders (Rust + SQLite).
+
+### Deployment
+
+- Single binary + static assets + SQLite file
+- Docker container for local dev and production
+- Multi-stage Dockerfile (Rust builder + Debian slim runtime)
+- docker-compose for local stack
+- Target: GCP Cloud Run (or similar)
+- SQLite for initial deployment; hexagonal architecture enables PostgreSQL swap if needed
+
+### Security
+
+- Argon2 password hashing
+- HTTP-only, SameSite=Lax session cookies
+- CSRF protection on forms (planned)
+- Input validation at domain boundary
+- SQL injection prevented by parameterized queries (sqlx)
+- Rate limiting on auth endpoints (planned)
+
+## Architecture
+
+See [ADR 0001](adr/0001-hexagonal-architecture.md) for details. Summary:
+
+- **Domain-Driven Design** with Ports & Adapters (Hexagonal Architecture)
+- Three Cargo workspace crates: `domain`, `application`, `adapter`
+- Dependencies point inward: adapter → application → domain
+
+## Data Sources
+
+See [ADR 0003](adr/0003-poe-data-sources.md) for details. Summary:
+
+- **PoE2 Scout** (`api.poe2scout.com`) — primary pricing API, no auth, 2 req/s
+- **poe.ninja** — complement for broader item coverage and icon URLs
+- Prices cached in SQLite with staleness tracking
+
+## Implementation Status
+
+### Phase 1: Foundation (COMPLETE)
+
+- [x] Cargo workspace with hexagonal architecture (domain / application / adapter)
+- [x] Domain model: User, Group (with Visibility), QueueItem, PoeItem, AuditEntry
+- [x] Auth use case (register, login) with Argon2 hashing
+- [x] SQLite persistence: user repository, migrations (users, groups, items, queue, audit_log)
+- [x] HTTP handlers: login, register, logout, dashboard
+- [x] Session middleware (tower-sessions + SQLite store)
+- [x] Server-rendered templates (Askama) with inline critical CSS
+- [x] Dark/light mode with system preference detection
+- [x] Zero clippy warnings, compiles on stable Rust
+
+### Phase 2: Groups (NEXT)
+
+- [ ] Group CRUD: create, join via invite code, leave
+- [ ] Group repository (SQLite adapter with member join queries)
+- [ ] Group page template
+- [ ] Membership authorization middleware
+- [ ] Invite code display and regeneration
+- [ ] Visibility toggle (owner only)
+
+### Phase 3: Items + Pricing
+
+- [ ] PoE2 Scout API client adapter with rate limiting
+- [ ] Item repository (SQLite, full-text search on name)
+- [ ] Item search use case and HTTP handler
+- [ ] Item search UI partial (fixi.js declarative AJAX)
+- [ ] Price caching and staleness tracking
+
+### Phase 4: Queue + Staging
+
+- [ ] Queue and staging use cases
+- [ ] Queue repository with batch position updates
+- [ ] Queue and staging HTTP handlers
+- [ ] Queue item and staging item partials
+- [ ] Drag-and-drop reordering (Dragula)
+- [ ] fixi.js integration for declarative AJAX
+
+### Phase 5: Real-time Sync
+
+- [ ] WebSocket broadcaster (tokio::sync::broadcast per group)
+- [ ] WebSocket upgrade handler with auth
+- [ ] ws.js client with reconnection
+- [ ] Server-side HTML fragment rendering for broadcast
+- [ ] Integration with all mutation use cases
+
+### Phase 6: Polish + Docker
+
+- [ ] Dockerfile (multi-stage build)
+- [ ] docker-compose.yml
+- [ ] Brotli + Gzip compression
+- [ ] 14KB budget verification
+- [ ] Error pages (404, 500)
+- [ ] CSRF protection
+- [ ] Rate limiting on auth endpoints
+- [ ] Integration tests
