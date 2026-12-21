@@ -23,6 +23,7 @@ Dependencies always point inward: adapter → application → domain.
 
 - `crates/adapter/src/lib.rs` — Composition root (`build_app`), wires all ports to adapters; `main.rs` runs it
 - `crates/adapter/tests/` — Integration tests: real server + SQLite per test, over HTTP and WebSocket
+- `e2e/` — Playwright browser tests: starts the app on a fresh database with a stub price source (`stub-pricing.js`)
 - `crates/adapter/src/inbound/http/router.rs` — All HTTP routes
 - `crates/domain/src/queue/aggregate.rs` — `GroupQueue` aggregate: queue ordering and entry state changes (ADR 0007)
 - `crates/adapter/src/inbound/http/live.rs` — WebSocket handler pushing per-viewer group page updates (ADR 0008)
@@ -55,6 +56,7 @@ Gates run cheapest first. Enable the git hooks once per clone with
 | 0 | `commit-msg` hook, CI | Conventional Commit message (CI also checks the PR title) |
 | 1 | `pre-commit` hook, CI | `cargo fmt --check`, then `cargo clippy -D warnings` (hook skips when no Rust files are staged) |
 | 2 | `pre-push` hook, CI | `cargo test --workspace` |
+| 3 | `pre-push` hook (when `e2e/node_modules` exists), CI | Playwright browser tests in `e2e/` |
 
 CI (`.github/workflows/ci.yml`) chains the jobs so that a failure stops the more expensive jobs behind it.
 

@@ -1,0 +1,54 @@
+// Browser tests against a real server: `npm test` here builds and starts the
+// app on a fresh SQLite database, with a stub price source (stub-pricing.js).
+const { defineConfig, devices } = require("@playwright/test");
+const os = require("os");
+const path = require("path");
+
+const APP_PORT = 18150;
+const STUB_PORT = 18151;
+// Set once in the runner process; workers inherit it, so they agree on the path.
+process.env.E2E_RUN ||= String(Date.now());
+const db = path.join(os.tmpdir(), `poe-queue-e2e-${process.env.E2E_RUN}.db`);
+
+module.exports = defineConfig({
+  testDir: "./tests",
+  globalTeardown: "./teardown.js",
+  timeout: 60_000,
+  expect: { timeout: 10_000 },
+  fullyParallel: false,
+  workers: 1,
+  retries: process.env.CI ? 1 : 0,
+  forbidOnly: !!process.env.CI,
+  reporter: process.env.CI ? [["github"], ["html", { open: "never" }]] : "list",
+  use: {
+    baseURL: `http://127.0.0.1:${APP_PORT}`,
+    trace: "retain-on-failure",
+    screenshot: "only-on-failure",
+  },
+  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  webServer: [
+    {
+      command: "node stub-pricing.js",
+      url: `http://127.0.0.1:${STUB_PORT}/poe2/Leagues`,
+      env: { PORT: String(STUB_PORT) },
+      reuseExistingServer: false,
+    },
+    {
+      command: "cargo run --quiet --locked --bin poe-queue",
+      cwd: "..",
+      url: `http://127.0.0.1:${APP_PORT}/login`,
+      timeout: 600_000,
+      reuseExistingServer: false,
+      env: {
+        DATABASE_URL: `sqlite://${db}?mode=rwc`,
+        HOST: "127.0.0.1",
+        PORT: String(APP_PORT),
+        COOKIE_SECURE: "false",
+        POE2SCOUT_URL: `http://127.0.0.1:${STUB_PORT}`,
+        POE_LEAGUE: "E2E League",
+        TRUSTED_PROXY_HOPS: "0",
+        RUST_LOG: "warn",
+      },
+    },
+  ],
+});

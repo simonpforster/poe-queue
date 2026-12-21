@@ -100,10 +100,24 @@ Checks run cheapest first, both in the git hooks and in CI ([`.github/workflows/
 | 0 | `commit-msg` | Conventional Commit format |
 | 1 | `pre-commit` | `cargo fmt --check`, then `cargo clippy` with warnings as errors |
 | 2 | `pre-push` | `cargo test` |
+| 3 | `pre-push` | Browser tests, once `e2e/` dependencies are installed |
 
-In CI each job waits for the one before it, so a cheap failure stops the slower jobs. CI also checks the PR title, and finally builds the Docker image.
+In CI each job waits for the one before it, so a cheap failure stops the slower jobs. CI also checks the PR title, and finally runs the browser tests and builds the Docker image.
 
 Integration tests in [`crates/adapter/tests/`](crates/adapter/tests/) start the real app on a random port with a fresh SQLite file per test and drive it over HTTP and WebSocket.
+
+### Browser tests
+
+[`e2e/`](e2e/) holds [Playwright](https://playwright.dev) tests that drive Chromium through a group's life: queueing from search, every entry action, drag-and-drop, edit forms, invite links, live updates between two members, a phone layout, and the same flows with JavaScript off. They start the app on a fresh database with a stub price source ([`e2e/stub-pricing.js`](e2e/stub-pricing.js)), so they need no network.
+
+```bash
+cd e2e
+npm ci                              # once
+npx playwright install chromium     # once
+npm test                            # builds and starts the app, then runs the tests
+```
+
+Once `e2e/node_modules` exists, the `pre-push` hook runs them too.
 
 ## Project layout
 
@@ -118,4 +132,5 @@ static/          JS loaded after first paint (fixi.js, app.js, ws.js, dragula)
 docs/            PRD and ADRs
 .githooks/       local quality-gate hooks
 scripts/         shared scripts (commit message check)
+e2e/             Playwright browser tests
 ```
