@@ -18,6 +18,9 @@ pub struct AppState {
     pub queue: Arc<QueueUseCase>,
     pub events: Arc<GroupBroadcaster>,
     pub limits: Arc<AuthLimits>,
+    /// Becomes true when the server is shutting down: live sockets close so
+    /// clients reconnect (to the next instance) instead of holding it open.
+    pub shutdown: tokio::sync::watch::Receiver<bool>,
     /// Reverse proxies in front of the server that append to `X-Forwarded-For`.
     pub trusted_proxy_hops: usize,
     /// Prefix for invite links (`PUBLIC_URL`); empty uses the browser's address.

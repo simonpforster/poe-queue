@@ -21,6 +21,9 @@ use crate::state::AppState;
 
 pub fn build_router(state: AppState) -> Router {
     let public = Router::new()
+        // For load balancer and uptime probes: answers once the app is up
+        // (migrations have run by then).
+        .route("/healthz", get(|| async { "ok" }))
         .route("/login", get(pages::login_page).post(auth::handle_login))
         .route(
             "/register",

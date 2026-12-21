@@ -37,15 +37,15 @@ Set these as environment variables or in a `.env` file:
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `DATABASE_URL` | `sqlite://data/poe-queue.db?mode=rwc` | SQLite database location |
-| `HOST` | `127.0.0.1` | Address to bind |
-| `PORT` | `8080` | Port to listen on |
+| `HOST` | `127.0.0.1` (`0.0.0.0` on Cloud Run) | Address to bind |
+| `PORT` | `8080` | Port to listen on. Startup fails if it isn't a valid port |
 | `COOKIE_SECURE` | `true` | Mark the session cookie `Secure`. Set to `false` when reaching a dev server over plain HTTP from another machine (e.g. `HOST=0.0.0.0` and `http://<host>:8080`); otherwise login won't stick |
 | `RUST_LOG` | (none) | Log filter, e.g. `poe_queue=debug,tower_http=debug` |
 | `POE_LEAGUE` | current softcore league | Default league for new groups and price check, e.g. `Standard`. Each group's owner can change its league |
 | `PRICE_REFRESH_MINUTES` | `30` | How often to refresh prices from PoE2 Scout |
 | `POE2SCOUT_URL` | `https://api.poe2scout.com` | PoE2 Scout API base URL |
 | `PUBLIC_URL` | (browser's address) | Address people use to reach the site, e.g. `https://queue.example.com`. Invite links are built from it; unset, they use whatever address the inviter's browser is on |
-| `TRUSTED_PROXY_HOPS` | `0` | Reverse proxies in front of the server that append to `X-Forwarded-For`. Used to find the client address for login rate limits; `0` uses the connection's address |
+| `TRUSTED_PROXY_HOPS` | `0` (`1` on Cloud Run) | Reverse proxies in front of the server that append to `X-Forwarded-For`. Used to find the client address for login rate limits; `0` uses the connection's address |
 
 ### Docker
 
@@ -54,6 +54,26 @@ docker compose up --build
 ```
 
 Open http://localhost:8080. The image holds just the binary and `static/` on a distroless base, running as a non-root user. The database lives in the `data` volume at `/app/data`. Set the variables above under `environment:` in [`docker-compose.yml`](docker-compose.yml). Behind a TLS-terminating proxy, keep `COOKIE_SECURE=true` and set `TRUSTED_PROXY_HOPS`.
+
+### Google Cloud Run
+
+The app recognises Cloud Run (it sets `K_SERVICE`). It then listens on `0.0.0.0` and on the `PORT` Cloud Run provides, and takes the client address from Cloud Run's proxy (`TRUSTED_PROXY_HOPS=1`). On SIGTERM it stops taking requests, closes live connections (browsers reconnect by themselves), and closes the database. `/healthz` answers `ok` once the app is up, for startup and uptime checks. Logs are plain text without colour codes.
+
+Build the image and push it to Artifact Registry, then deploy it:
+
+```bash
+IMAGE=REGION-docker.pkg.dev/PROJECT/REPOSITORY/poe-queue
+docker build -t "$IMAGE" . && docker push "$IMAGE"
+gcloud run deploy poe-queue --image "$IMAGE" --region REGION \
+  --max-instances 1 --timeout 3600 --no-cpu-throttling \
+  --set-env-vars PUBLIC_URL=https://YOUR-SERVICE-URL
+```
+
+- `--max-instances 1`: the app must run as a single instance. The queue lock and live updates are in-process, and SQLite is a local file.
+- `--timeout 3600`: Cloud Run ends WebSocket connections at the request timeout. Browsers reconnect, but a longer timeout means fewer reconnects.
+- `--no-cpu-throttling`: keeps CPU on between requests, so the price refresh runs on schedule. Without it, prices refresh only while someone is using the site (a refresh also runs on startup when prices are stale).
+- `PUBLIC_URL`: the service URL or your custom domain, for invite links.
+- **Data**: the container's disk doesn't survive a restart or a redeploy, so the SQLite database (accounts, groups, sessions) needs persistent storage. That isn't set up yet.
 
 ## Architecture
 

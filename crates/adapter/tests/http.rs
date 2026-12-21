@@ -564,3 +564,12 @@ async fn invite_links_use_the_public_url_when_set() {
     let page = app.page(&format!("/groups/{group}"), Some(&owner)).await;
     assert!(page.contains(&format!(r#"value="/invite/{code}""#)));
 }
+
+#[tokio::test]
+async fn health_check_answers_without_a_session() {
+    let app = spawn().await;
+    let res = app.get("/healthz", None).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers().get("set-cookie").is_none());
+    assert_eq!(res.text().await.unwrap(), "ok");
+}
