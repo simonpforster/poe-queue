@@ -35,6 +35,8 @@ pub struct VerdictRow {
 /// A comparison as the panel shows it.
 pub struct GemCraftRow {
     pub target: String,
+    /// The gem's image from its cached trade search; empty without one.
+    pub icon_url: String,
     pub kind: &'static str,
     /// e.g. `1 in 8`.
     pub chance: String,
@@ -128,6 +130,11 @@ impl From<GemCraftView> for GemCraftRow {
         let e = v.estimate;
         Self {
             target: v.target.to_string(),
+            icon_url: v
+                .icon
+                .as_ref()
+                .map(|i| i.as_str().to_string())
+                .unwrap_or_default(),
             kind: v.kind.as_str(),
             chance: format!("1 in {}", count(1.0 / v.recipe.success_chance)),
             inputs: v

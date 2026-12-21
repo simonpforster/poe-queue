@@ -19,16 +19,32 @@ fn link(id: &str) -> String {
 
 /// A fresh search of a link, as the trade-link pricing stores it.
 async fn seed_search(app: &TestApp, id: &str, outcome: &str, price: Option<f64>, listings: i64) {
+    seed_listed(app, id, outcome, price, listings, None, None).await;
+}
+
+/// A fresh search that also kept the listed item's image and unique name.
+async fn seed_listed(
+    app: &TestApp,
+    id: &str,
+    outcome: &str,
+    price: Option<f64>,
+    listings: i64,
+    icon_url: Option<&str>,
+    unique_name: Option<&str>,
+) {
     sqlx::query(
         "INSERT INTO trade_link_prices
-             (league, search_id, outcome, price_exalted, listings, fetched_at)
-         VALUES (?, ?, ?, ?, ?, ?)",
+             (league, search_id, outcome, price_exalted, listings, icon_url, unique_name,
+              fetched_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(LEAGUE)
     .bind(id)
     .bind(outcome)
     .bind(price)
     .bind(listings)
+    .bind(icon_url)
+    .bind(unique_name)
     .bind(chrono::Utc::now().to_rfc3339())
     .execute(&app.db)
     .await
@@ -98,4 +114,57 @@ async fn entries_show_their_trade_link_price_or_why_there_is_none() {
         4,
         "all but the priced one"
     );
+}
+
+const BELT_ICON: &str = "https://web.poecdn.com/gen/image/HeavyBelt.png";
+
+#[tokio::test]
+async fn entries_show_the_listed_items_image_and_unique_name() {
+    let app = spawn().await;
+    seed_listed(
+        &app,
+        "belt",
+        "priced",
+        Some(1200.0),
+        3,
+        Some(BELT_ICON),
+        Some("Headhunter"),
+    )
+    .await;
+    // A row that somehow holds an image from elsewhere is refused on the
+    // way out too.
+    seed_listed(
+        &app,
+        "rogue",
+        "priced",
+        Some(10.0),
+        1,
+        Some("https://evil.test/x.png"),
+        None,
+    )
+    .await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let group = app.create_group(&alice, "Raid").await;
+
+    let board = add_linked(&app, &alice, &group, "Chase belt", &link("belt")).await;
+    assert!(
+        board.contains(&format!(
+            r#"<img class="item-icon" src="{BELT_ICON}" alt="" width="32" height="32" loading="lazy">"#
+        )),
+        "{board}"
+    );
+    assert!(
+        board.contains(r#"<span class="dim small">Headhunter</span>"#),
+        "the unique's name next to a vague custom name"
+    );
+
+    let board = add_linked(&app, &alice, &group, "Headhunter", &link("belt")).await;
+    assert_eq!(
+        board.matches(">Headhunter<").count(),
+        2,
+        "not repeated when the custom name says it: {board}"
+    );
+
+    let board = add_linked(&app, &alice, &group, "Rogue", &link("rogue")).await;
+    assert!(!board.contains("evil.test"), "{board}");
 }

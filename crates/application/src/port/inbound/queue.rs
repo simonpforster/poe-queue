@@ -45,6 +45,13 @@ pub struct EntryView {
     /// The trade link's price, for queued and staged entries with a link
     /// (ADR 0012). Uses cached trade searches only.
     pub trade_price: Option<TradeLinkPrice>,
+    /// The entry's image: the catalogue item's, else the item's on the
+    /// trade link's listings, else the 21/20 gem's on trade. Empty when
+    /// nothing has one yet.
+    pub icon_url: String,
+    /// The unique's name from the trade link's listings, for custom entries
+    /// (no catalogue item) whose link lists a unique.
+    pub listed_name: Option<String>,
     /// What the entry is worth, when anything prices it.
     pub value: Option<EntryValue>,
     pub added_by_name: String,

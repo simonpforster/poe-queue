@@ -39,6 +39,7 @@ Spirit gems are cut from uncut spirit gems, which are priced separately. The tra
 - **Rate limits**: the client reads the limit headers of every response. When a window is full, or the site reports a restriction or a 429, it refuses further requests to that endpoint until the window passes, without sending them. It also waits at least 1s between requests.
 - **Names**: gem names are case-sensitive on the site. The client loads the site's gem list (`/api/trade2/data/items`) once a day and matches names ignoring case, so unknown names are caught without spending a search.
 - **Cache**: results are stored per league and gem in `gem_prices` (migration 008) and reused for 15 minutes. Unknown names are cached too.
+- **Image** (issue #25): the fetched listings already carry the gem's `icon`, so the cheapest listing's icon is stored with the price (`icon_url`, migration 010). No extra request is made. Only `https` URLs on `web.poecdn.com` are kept (`ListingIcon`, checked when stored and again when read), so a listing can't put an arbitrary image on the page. Rows cached before migration 010 have no image until their next refresh.
 - **When it searches**:
   - the price check panel searches when its cached price is stale;
   - adding or renaming a queue entry to a 21/20 gem searches in the background;
@@ -56,8 +57,8 @@ Spirit gems are cut from uncut spirit gems, which are priced separately. The tra
   - the buy price, with a link to the listings on trade;
   - the average craft's shopping list.
 
-  It uses the page's league select, and without JS it works as a plain form (`/items?gem=`).
-- **Queue entries**: a queued or staged custom entry named `<gem> 21/20` (e.g. `Spark 21/20`) shows a one-line note, for example "21/20: craft ~7.85 · buy 5 → buy". The note links to the full comparison.
+  It uses the page's league select, and without JS it works as a plain form (`/items?gem=`). Once searched, the heading shows the gem's image.
+- **Queue entries**: a queued or staged custom entry named `<gem> 21/20` (e.g. `Spark 21/20`) shows a one-line note, for example "21/20: craft ~7.85 · buy 5 → buy". The note links to the full comparison. The entry shows the gem's image from its cached search, where catalogue entries show the catalogue's icon.
 - **Entry value**: such an entry is valued at its market (buy) price. When nobody is selling one, it falls back to the expected craft cost, shown with a `~`. That value is what the entry shows and what the queue total adds up. The market price comes first because it is what the group would actually pay now. The craft cost is an average over many attempts, so one craft can cost far more.
 
 ## Consequences

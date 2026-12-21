@@ -5,7 +5,7 @@ use poe_queue_application::port::outbound::trade_link_price_repo::{
     LinkSearchOutcome, TradeLinkPriceRecord, TradeLinkPriceRepository,
 };
 use poe_queue_application::port::outbound::RepoError;
-use poe_queue_domain::trade::TradeSearchLink;
+use poe_queue_domain::trade::{ListingIcon, TradeSearchLink};
 
 use super::{db_err, parse_ts};
 
@@ -25,8 +25,15 @@ impl TradeLinkPriceRepository for SqliteTradeLinkPriceRepository {
         &self,
         link: &TradeSearchLink,
     ) -> Result<Option<TradeLinkPriceRecord>, RepoError> {
-        let row: Option<(String, Option<f64>, i64, String)> = sqlx::query_as(
-            "SELECT outcome, price_exalted, listings, fetched_at
+        let row: Option<(
+            String,
+            Option<f64>,
+            i64,
+            Option<String>,
+            Option<String>,
+            String,
+        )> = sqlx::query_as(
+            "SELECT outcome, price_exalted, listings, icon_url, unique_name, fetched_at
              FROM trade_link_prices WHERE league = ? AND search_id = ?",
         )
         .bind(link.league().as_str())
@@ -34,7 +41,8 @@ impl TradeLinkPriceRepository for SqliteTradeLinkPriceRepository {
         .fetch_optional(&self.pool)
         .await
         .map_err(db_err)?;
-        let Some((outcome, price_exalted, listings, fetched_at)) = row else {
+        let Some((outcome, price_exalted, listings, icon_url, unique_name, fetched_at)) = row
+        else {
             return Ok(None);
         };
         let outcome = LinkSearchOutcome::parse(&outcome)
@@ -44,6 +52,8 @@ impl TradeLinkPriceRepository for SqliteTradeLinkPriceRepository {
             outcome,
             price_exalted,
             listings: u32::try_from(listings).unwrap_or(0),
+            icon: icon_url.as_deref().and_then(ListingIcon::parse),
+            unique_name,
             fetched_at: parse_ts(&fetched_at)?,
         }))
     }
@@ -51,17 +61,21 @@ impl TradeLinkPriceRepository for SqliteTradeLinkPriceRepository {
     async fn save(&self, r: &TradeLinkPriceRecord) -> Result<(), RepoError> {
         sqlx::query(
             "INSERT INTO trade_link_prices
-                 (league, search_id, outcome, price_exalted, listings, fetched_at)
-             VALUES (?, ?, ?, ?, ?, ?)
+                 (league, search_id, outcome, price_exalted, listings, icon_url, unique_name,
+                  fetched_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(league, search_id) DO UPDATE SET
                  outcome = excluded.outcome, price_exalted = excluded.price_exalted,
-                 listings = excluded.listings, fetched_at = excluded.fetched_at",
+                 listings = excluded.listings, icon_url = excluded.icon_url,
+                 unique_name = excluded.unique_name, fetched_at = excluded.fetched_at",
         )
         .bind(r.link.league().as_str())
         .bind(r.link.search_id())
         .bind(r.outcome.as_str())
         .bind(r.price_exalted)
         .bind(i64::from(r.listings))
+        .bind(r.icon.as_ref().map(ListingIcon::as_str))
+        .bind(r.unique_name.as_deref())
         .bind(r.fetched_at.to_rfc3339())
         .execute(&self.pool)
         .await

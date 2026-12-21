@@ -92,7 +92,12 @@ impl TradeLinkPriceUseCase {
         link: &TradeSearchLink,
     ) -> Result<Result<TradeLinkPriceRecord, TradeError>, RepoError> {
         let league = link.league();
-        let (outcome, price_exalted, listings) = match self.trade.link_listings(link).await {
+        let found = self.trade.link_listings(link).await;
+        let (icon, unique_name) = match &found {
+            Ok(f) => (f.icon.clone(), f.unique_name.clone()),
+            Err(_) => (None, None),
+        };
+        let (outcome, price_exalted, listings) = match found {
             Ok(found) if found.listings.is_empty() => (LinkSearchOutcome::NoListings, None, 0),
             // Listings in a league whose currency we have no prices for
             // would be guesses; say so instead.
@@ -122,6 +127,8 @@ impl TradeLinkPriceUseCase {
             outcome,
             price_exalted,
             listings,
+            icon,
+            unique_name,
             fetched_at: Utc::now(),
         };
         self.prices.save(&record).await?;
@@ -139,6 +146,8 @@ impl PriceTradeLinks for TradeLinkPriceUseCase {
                 exalted: None,
                 listings: 0,
                 fetched_at: None,
+                icon: None,
+                unique_name: None,
                 problem: Some(TradeLinkProblem::NotASearch),
             });
         };
@@ -159,6 +168,8 @@ impl PriceTradeLinks for TradeLinkPriceUseCase {
             problem: problem.or(exalted.is_none().then_some(TradeLinkProblem::NoListings)),
             exalted,
             listings: record.as_ref().map_or(0, |r| r.listings),
+            icon: record.as_ref().and_then(|r| r.icon.clone()),
+            unique_name: record.as_ref().and_then(|r| r.unique_name.clone()),
             fetched_at: record.map(|r| r.fetched_at),
         })
     }
@@ -230,8 +241,10 @@ mod tests {
     use crate::port::outbound::events::RecordedEvents;
     use crate::port::outbound::trade::{GemListings, SearchListings, TradeListing};
     use crate::testing::MemItems;
+    use poe_queue_domain::trade::ListingIcon;
 
     const PRICED: &str = "https://www.pathofexile.com/trade2/search/poe2/Conquerors/priced";
+    const HEADHUNTER_ICON: &str = "https://web.poecdn.com/gen/image/Headhunter.png";
 
     fn url(league: &str, id: &str) -> String {
         format!("https://www.pathofexile.com/trade2/search/poe2/{league}/{id}")
@@ -299,6 +312,10 @@ mod tests {
                         currency: currency.to_string(),
                     })
                     .collect(),
+                icon: (!prices.is_empty())
+                    .then(|| ListingIcon::parse(HEADHUNTER_ICON))
+                    .flatten(),
+                unique_name: (!prices.is_empty()).then(|| "Headhunter".to_string()),
             })
         }
     }
@@ -385,6 +402,7 @@ mod tests {
         let f = fixture(false, &[]).await;
         let before = f.uc.cached(PRICED).await.unwrap();
         assert_eq!(before.problem, Some(TradeLinkProblem::NotSearched));
+        assert_eq!((before.icon, before.unique_name), (None, None));
         assert_eq!(f.searches(), 0, "reading the cache never searches");
 
         assert!(f.uc.refresh_one(PRICED).await.unwrap());
@@ -394,6 +412,12 @@ mod tests {
         assert_eq!(p.listings, 17);
         assert_eq!(p.problem, None);
         assert_eq!(p.league, Some(League::new("Conquerors").unwrap()));
+        assert_eq!(
+            p.icon.as_ref().map(ListingIcon::as_str),
+            Some(HEADHUNTER_ICON),
+            "the item's image from the cached search"
+        );
+        assert_eq!(p.unique_name.as_deref(), Some("Headhunter"));
     }
 
     #[tokio::test]

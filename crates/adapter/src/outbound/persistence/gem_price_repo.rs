@@ -5,6 +5,7 @@ use poe_queue_application::port::outbound::gem_price_repo::{GemPriceRecord, GemP
 use poe_queue_application::port::outbound::RepoError;
 use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
 use poe_queue_domain::league::League;
+use poe_queue_domain::trade::ListingIcon;
 
 use super::{db_err, parse_ts};
 
@@ -26,7 +27,7 @@ impl GemPriceRepository for SqliteGemPriceRepository {
         target: &GemTarget,
     ) -> Result<Option<GemPriceRecord>, RepoError> {
         let row = sqlx::query_as::<_, GemPriceRow>(
-            "SELECT name, known, kind, price_exalted, listings, search_url, fetched_at
+            "SELECT name, known, kind, price_exalted, listings, search_url, icon_url, fetched_at
              FROM gem_prices WHERE league = ? AND gem = ?",
         )
         .bind(league.as_str())
@@ -40,12 +41,14 @@ impl GemPriceRepository for SqliteGemPriceRepository {
     async fn save(&self, r: &GemPriceRecord) -> Result<(), RepoError> {
         sqlx::query(
             "INSERT INTO gem_prices
-                 (league, gem, name, known, kind, price_exalted, listings, search_url, fetched_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 (league, gem, name, known, kind, price_exalted, listings, search_url,
+                  icon_url, fetched_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(league, gem) DO UPDATE SET
                  name = excluded.name, known = excluded.known, kind = excluded.kind,
                  price_exalted = excluded.price_exalted, listings = excluded.listings,
-                 search_url = excluded.search_url, fetched_at = excluded.fetched_at",
+                 search_url = excluded.search_url, icon_url = excluded.icon_url,
+                 fetched_at = excluded.fetched_at",
         )
         .bind(r.league.as_str())
         .bind(r.target.key())
@@ -55,6 +58,7 @@ impl GemPriceRepository for SqliteGemPriceRepository {
         .bind(r.price_exalted)
         .bind(i64::from(r.listings))
         .bind(&r.search_url)
+        .bind(r.icon.as_ref().map(ListingIcon::as_str))
         .bind(r.fetched_at.to_rfc3339())
         .execute(&self.pool)
         .await
@@ -71,6 +75,7 @@ struct GemPriceRow {
     price_exalted: Option<f64>,
     listings: i64,
     search_url: String,
+    icon_url: Option<String>,
     fetched_at: String,
 }
 
@@ -86,6 +91,8 @@ impl GemPriceRow {
             price_exalted: self.price_exalted,
             listings: u32::try_from(self.listings).unwrap_or(0),
             search_url: self.search_url,
+            // Checked again on the way out, as on the way in.
+            icon: self.icon_url.as_deref().and_then(ListingIcon::parse),
             fetched_at: parse_ts(&self.fetched_at)?,
         })
     }

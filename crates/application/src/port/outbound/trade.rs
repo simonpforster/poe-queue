@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
 use poe_queue_domain::league::League;
-use poe_queue_domain::trade::TradeSearchLink;
+use poe_queue_domain::trade::{ListingIcon, TradeSearchLink};
 
 /// One listing's asking price, in the currency the seller chose.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,6 +26,8 @@ pub struct GemListings {
     pub listings: Vec<TradeListing>,
     /// The same search on the trade website, for people to browse.
     pub search_url: String,
+    /// The gem's image, from the cheapest listing that has one.
+    pub icon: Option<ListingIcon>,
 }
 
 /// The cheapest instant buyout listings of a saved trade search.
@@ -34,6 +36,11 @@ pub struct SearchListings {
     /// Listings matching the search, of which `listings` are the cheapest.
     pub total: u32,
     pub listings: Vec<TradeListing>,
+    /// The item's image, from the cheapest listing that has one.
+    pub icon: Option<ListingIcon>,
+    /// The unique's name (e.g. `Headhunter`) when the cheapest listing is a
+    /// unique item.
+    pub unique_name: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq)]

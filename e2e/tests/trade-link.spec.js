@@ -7,6 +7,18 @@ const { test, expect } = require("@playwright/test");
 
 const PASSWORD = "password123";
 
+// A 1x1 PNG served for listing images, so tests never reach the game's
+// image server.
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+test.beforeEach(async ({ context }) => {
+  await context.route("https://web.poecdn.com/**", (route) =>
+    route.fulfill({ contentType: "image/png", body: PNG }),
+  );
+});
+
 /** A trade site search link whose id holds `query`, as the site's do. */
 function tradeLink(query, league = "E2E League") {
   const id = zlib.gzipSync(JSON.stringify(query)).toString("base64url");
@@ -73,6 +85,23 @@ test("an entry with a trade link is priced from its instant buyout listings", as
   await expect(inPerson.locator(".trade-note")).toHaveText("no instant buyout listings");
   await expect(page.locator("#queue")).toContainText("Total 2");
   await expect(page.locator("#queue")).toContainText("+ 4 unpriced");
+
+  // Entries show the listed item's image, and the unique's name when theirs
+  // doesn't say it.
+  await expect(ring.locator("img.item-icon")).toHaveAttribute(
+    "src",
+    "https://web.poecdn.com/gen/image/Sapphire%20Ring.png",
+  );
+  await expect(ring).not.toContainText("Doom Loop"); // rare names are random
+  const belt = await addEntry(page, "Chase belt", tradeLink({ type: "Heavy Belt" }));
+  await expect(belt.locator("img.item-icon")).toHaveAttribute(
+    "src",
+    "https://web.poecdn.com/gen/image/Heavy%20Belt.png",
+  );
+  await expect(belt.locator(".entry-main")).toContainText("Headhunter");
+  await expect
+    .poll(() => belt.locator("img.item-icon").evaluate((img) => img.naturalWidth))
+    .toBeGreaterThan(0);
   expect(problems).toEqual([]);
 });
 

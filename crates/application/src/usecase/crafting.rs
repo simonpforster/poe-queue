@@ -139,6 +139,7 @@ impl GemCraftUseCase {
                     price_exalted: typical_buy_price(&asking),
                     listings: found.total,
                     search_url: found.search_url,
+                    icon: found.icon,
                     fetched_at: Utc::now(),
                 }
             }
@@ -150,6 +151,7 @@ impl GemCraftUseCase {
                 price_exalted: None,
                 listings: 0,
                 search_url: String::new(),
+                icon: None,
                 fetched_at: Utc::now(),
             },
             Err(e) => return Ok(Err(e)),
@@ -258,6 +260,7 @@ impl CompareGemCraft for GemCraftUseCase {
                 .as_ref()
                 .map(|r| r.search_url.clone())
                 .filter(|u| !u.is_empty()),
+            icon: record.as_ref().and_then(|r| r.icon.clone()),
             problem,
             verdict,
         })
@@ -333,6 +336,7 @@ mod tests {
     use crate::port::outbound::events::RecordedEvents;
     use crate::port::outbound::trade::{GemListings, TradeListing};
     use crate::testing::MemItems;
+    use poe_queue_domain::trade::ListingIcon;
 
     fn l() -> League {
         League::new("Conquerors").unwrap()
@@ -430,6 +434,7 @@ mod tests {
                 })
                 .collect(),
             search_url: format!("https://trade.test/{name}"),
+            icon: ListingIcon::parse(&format!("https://web.poecdn.com/gen/{name}.png")),
         }
     }
 
@@ -533,6 +538,11 @@ mod tests {
         );
         assert_eq!(v.problem, None);
         assert_eq!(v.search_url.as_deref(), Some("https://trade.test/Spark"));
+        assert_eq!(
+            v.icon.as_ref().map(ListingIcon::as_str),
+            Some("https://web.poecdn.com/gen/Spark.png"),
+            "the gem's image from its listings"
+        );
         // The average craft's shopping list.
         let q: Vec<(&str, f64)> = v
             .inputs
@@ -601,6 +611,7 @@ mod tests {
                 .unwrap();
         assert_eq!(f.searches(), 0);
         assert_eq!(v.problem, Some(TradeProblem::NotSearched));
+        assert_eq!(v.icon, None, "no image before a search");
         assert!(v.estimate.is_some(), "the craft side needs no search");
         assert_eq!((v.buy, v.verdict), (None, None));
     }

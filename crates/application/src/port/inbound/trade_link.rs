@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use poe_queue_domain::league::League;
+use poe_queue_domain::trade::ListingIcon;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TradeLinkServiceError {
@@ -35,6 +36,10 @@ pub struct TradeLinkPrice {
     /// Instant buyout listings matching the search.
     pub listings: u32,
     pub fetched_at: Option<DateTime<Utc>>,
+    /// The item's image, from the cached search.
+    pub icon: Option<ListingIcon>,
+    /// The unique's name, when the search lists a unique item.
+    pub unique_name: Option<String>,
     /// Set exactly when `exalted` is `None`.
     pub problem: Option<TradeLinkProblem>,
 }
