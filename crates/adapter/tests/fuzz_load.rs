@@ -46,7 +46,7 @@ async fn logins_do_not_stall_other_requests() {
 }
 
 #[tokio::test]
-#[ignore = "finding F22: every board render decodes each entry's trade link again"]
+#[ignore = "F22: performance item for the pricing and board-queries package, not a bug: every board render decodes each entry's trade link again"]
 async fn dense_trade_links_do_not_slow_the_board() {
     let app = spawn().await;
     let alice = app.register("Alice", "alice@example.test").await;
