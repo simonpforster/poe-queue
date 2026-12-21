@@ -61,7 +61,7 @@ Path of Exile 2 players — especially those playing in groups or guilds — nee
 - Each queue entry has:
   - Item reference (icon, name, price)
   - Custom name (for rares — user enters their own name)
-  - Optional trade link (URL to trade site listing)
+  - Optional trade link (URL to trade site listing); a trade2 search link prices the entry at the median of its 5 cheapest instant buyout listings ([ADR 0012](adr/0012-trade-link-prices.md))
   - Optional notes
   - Position (integer, contiguous)
   - Status: Queued or Purchased
@@ -141,7 +141,7 @@ See [ADR 0003](adr/0003-poe-data-sources.md) for details. Summary:
 
 - **PoE2 Scout** (`api.poe2scout.com`) — primary pricing API, no auth, 2 req/s
 - **poe.ninja** — complement for broader item coverage and icon URLs
-- **Official trade site** — 21/20 gem listings only, searched on demand and cached for 15 minutes within its strict rate limits ([ADR 0011](adr/0011-gem-craft-vs-buy.md))
+- **Official trade site** — 21/20 gem listings and entries' trade-link searches, searched on demand and cached for 15 minutes within its strict rate limits ([ADR 0011](adr/0011-gem-craft-vs-buy.md))
 - Prices cached in SQLite with staleness tracking
 
 ## Implementation Status
@@ -220,6 +220,7 @@ Follow-ups after Phase 6, roughly in priority order.
 
 - [x] **Hide internal errors on the auth pages.** Login and register render `AuthError::Internal` verbatim, which can show raw database messages (e.g. "no such table: users"). Show a generic message and log the details, as the other handlers do.
 - [x] **Craft versus buy for 21/20 gems** (issue #19). Price check panel and queue-entry note comparing a Vaal-corrupted craft (level 18 base, 4 prisms, Perfect Jeweller's Orb, 1 in 8 for +1 level, level 20 gem on the success) with trade listings (see ADR 0011).
+- [x] **Price entries from their trade link.** The median of the 5 cheapest instant buyout listings of the linked search, ahead of the catalogue price; clear notes for bad, expired or empty searches (see ADR 0012).
 - [ ] **Crystallised Corruption as a second 21/20 method.** Corrupt a 20/20 (or 20/23) five-socket gem once, then corrupt it again with Crystallised Corruption. Needs its odds of +1 level and what failure costs before it can be modelled (ADR 0011).
 - [ ] **Browser QA pass.** Drag-and-drop reordering, in-place board swaps and live updates between two signed-in members have only been tested over HTTP and WebSocket from code, not in a browser. Check desktop and mobile (touch drag uses the handle).
 - [ ] **Deployment.** Target: Google Cloud Run. Done: Cloud Run detection (bind address, proxy hops), graceful shutdown on SIGTERM, `/healthz`, plain-text logs, deploy steps in the README. Left: persistent storage for the SQLite database, then deploy. Original notes: pick a host and deploy. The app must run as a single instance: the per-group queue lock and the live-update broadcaster are in-process, and SQLite is a local file. That means one instance with a persistent disk (e.g. Cloud Run with a mounted volume and max instances = 1, or a small VM). Needs HTTPS in front, so `COOKIE_SECURE` stays on; set `TRUSTED_PROXY_HOPS` to match the proxy.

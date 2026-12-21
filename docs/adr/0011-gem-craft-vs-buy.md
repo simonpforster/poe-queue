@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted. ADR 0012 puts an entry's trade-link price ahead of the sources below.
 
 ## Context
 
