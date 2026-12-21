@@ -130,7 +130,7 @@ impl QueueUseCase {
             .flatten()
     }
 
-    /// Cached trade-link prices for open entries with a trade link.
+    /// Cached trade-link prices for entries with a trade link.
     async fn trade_prices(&self, entries: &[&QueueItem]) -> HashMap<QueueItemId, TradeLinkPrice> {
         let mut prices = HashMap::new();
         let Some(links) = &self.trade_links else {
@@ -150,7 +150,7 @@ impl QueueUseCase {
         prices
     }
 
-    /// Craft-versus-buy views for open entries that name a 21/20 gem.
+    /// Craft-versus-buy views for entries that name a 21/20 gem.
     async fn gem_crafts(
         &self,
         league: &League,
@@ -372,9 +372,9 @@ impl QueryQueue for QueueUseCase {
         user_ids.dedup();
         let names = self.users.display_names(&user_ids).await?;
         let rate = divine_rate(self.items.as_ref(), league).await?;
-        let open: Vec<&QueueItem> = queue.queued().into_iter().chain(queue.staged()).collect();
-        let crafts = self.gem_crafts(league, &open).await;
-        let trade_prices = self.trade_prices(&open).await;
+        let all: Vec<&QueueItem> = queue.entries().iter().collect();
+        let crafts = self.gem_crafts(league, &all).await;
+        let trade_prices = self.trade_prices(&all).await;
 
         let view = |entries: Vec<&QueueItem>| -> Vec<EntryView> {
             entries
@@ -1019,7 +1019,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn open_21_20_gem_entries_compare_craft_and_buy_from_cache() {
+    async fn gem_entries_compare_craft_and_buy_from_cache() {
         let craft = Arc::new(AskedCraft::default());
         let f = fixture_with(Some(craft.clone())).await;
         for (name, dest) in [
@@ -1039,19 +1039,21 @@ mod tests {
         craft.0.lock().unwrap().clear();
 
         let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
-        let asked = craft.0.lock().unwrap().clone();
+        let mut asked = craft.0.lock().unwrap().clone();
+        asked.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
             asked,
             [
-                ("Spark".to_string(), TradeLookup::CachedOnly),
+                ("Arc".to_string(), TradeLookup::CachedOnly),
                 ("Herald of Ice".to_string(), TradeLookup::CachedOnly),
+                ("Spark".to_string(), TradeLookup::CachedOnly),
             ],
-            "open entries only, and never a trade search"
+            "every 21/20 gem entry, purchased too, and never a trade search"
         );
         assert!(board.queued[0].gem_craft.is_some());
         assert!(board.queued[1].gem_craft.is_none(), "not a 21/20 gem");
         assert!(board.staged[0].gem_craft.is_some());
-        assert!(board.purchased[0].gem_craft.is_none());
+        assert!(board.purchased[0].gem_craft.is_some());
     }
 
     /// Spark has listings, Arc only a craft estimate, Frost Bomb neither.
@@ -1174,7 +1176,7 @@ mod tests {
             (None, Some("Spark 21/20"), link("priced")),
             (None, Some("Arc 21/20"), None),
             (None, Some("Doom Visor"), link("empty")),
-            (None, Some("Bought"), link("bought")),
+            (None, Some("Bought"), link("priced")),
         ];
         for (item, name, trade_link) in entries {
             let mut e = new_entry(item, name, Destination::Queue);
@@ -1190,7 +1192,7 @@ mod tests {
 
         let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
         let asked = links.0.lock().unwrap().len();
-        assert_eq!(asked, 4, "open entries with a link only");
+        assert_eq!(asked, 5, "every entry with a link, purchased too");
         let values: Vec<_> = board
             .queued
             .iter()
@@ -1214,7 +1216,15 @@ mod tests {
             .unwrap()
             .problem
             .is_some());
-        assert!(board.purchased[0].trade_price.is_none());
+        assert_eq!(
+            board.purchased[0].value.map(|v| (v.exalted, v.source)),
+            Some((600.0, ValueSource::TradeLink)),
+            "a purchased entry keeps its link's price"
+        );
+        assert_eq!(
+            board.purchased[0].icon_url,
+            "https://web.poecdn.com/link/item.png"
+        );
         assert_eq!(board.queued_total_exalted, 121_290.0);
 
         let icons: Vec<_> = board.queued.iter().map(|e| e.icon_url.as_str()).collect();

@@ -40,11 +40,11 @@ pub struct EntryView {
     pub item: Option<ItemView>,
     pub trade_link: Option<String>,
     pub notes: Option<String>,
-    /// Craft versus buy, for queued and staged entries named like
-    /// `Spark 21/20` (ADR 0011). Uses cached trade prices only.
+    /// Craft versus buy, for entries named like `Spark 21/20` (ADR 0011).
+    /// Uses cached trade prices only, so purchased entries keep theirs.
     pub gem_craft: Option<GemCraftView>,
-    /// The trade link's price, for queued and staged entries with a link
-    /// (ADR 0012). Uses cached trade searches only.
+    /// The trade link's price, for entries with a link (ADR 0012). Uses
+    /// cached trade searches only.
     pub trade_price: Option<TradeLinkPrice>,
     /// The entry's image: the catalogue item's, else the item's on the
     /// trade link's listings, else the 21/20 gem's on trade, else the last

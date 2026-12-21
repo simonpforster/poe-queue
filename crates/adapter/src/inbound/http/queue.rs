@@ -138,6 +138,8 @@ impl BoardRows {
 
 pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) -> EntryRow {
     let queued = e.position.is_some();
+    // Craft-or-buy advice and pending-search notes are moot once bought.
+    let open = e.status != QueueStatus::Purchased;
     let item = e.item.as_ref();
     EntryRow {
         url: format!("/groups/{group_id}/entries/{}", e.id.as_uuid()),
@@ -172,9 +174,9 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
         custom_name: e.custom_name.unwrap_or_default(),
         display_name: e.display_name,
         trade_link: e.trade_link,
-        trade_note: e.trade_price.as_ref().and_then(trade_note),
+        trade_note: e.trade_price.as_ref().filter(|_| open).and_then(trade_note),
         notes: e.notes,
-        gem_craft: e.gem_craft.map(GemCraftNote::from),
+        gem_craft: e.gem_craft.filter(|_| open).map(GemCraftNote::from),
         added_by: e.added_by_name,
         up_to: (queued && index > 0).then(|| index - 1),
         down_to: (queued && index + 1 < len).then_some(index + 1),
