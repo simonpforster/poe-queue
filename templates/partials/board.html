@@ -5,10 +5,11 @@
 {%- endmacro -%}
 
 {%- macro act(url, action, label) -%}
-<button formaction="{{ url }}/{{ action }}" class="btn btn-secondary btn-sm"{% if action == "remove" %} onclick="return confirm('Remove this item?')"{% endif %}>{{ label }}</button>
+<button formaction="{{ url }}/{{ action }}" class="btn btn-secondary btn-sm"{% if action == "remove" %} data-confirm="Remove this item?"{% endif %}>{{ label }}</button>
 {%- endmacro -%}
 
 {%- import "partials/entry.html" as entry -%}
+{%- import "partials/price.html" as price -%}
 
 {#- Drag-and-drop (app.js) moves an entry by its image between lists marked
     data-sortable, posting the list's data-list status to data-move-url. -#}
@@ -31,7 +32,7 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
 <section class="card" id="queue">
   <div class="row">
     <h2 style="margin:0">Queue ({{ board.queued.len() }})</h2>
-    {% if let Some(t) = board.total %}<span class="push small dim">Total <span class="price">{{ t.amount }} <img class="cur" src="{{ t.icon() }}" alt="{{ t.name() }}" width="20" height="20"></span>{% if board.unpriced > 0 %} + {{ board.unpriced }} unpriced{% endif %}</span>{% endif %}
+    {% if let Some(t) = board.total %}<span class="push small dim">Total <span class="price">{% call price::amount(t) %}{% endcall %}</span>{% if board.unpriced > 0 %} + {{ board.unpriced }} unpriced{% endif %}</span>{% endif %}
   </div>
   {% if board.queued.is_empty() %}
     <p class="dim">Nothing queued yet.{% if board.can_modify %} Search below to add items.{% endif %}</p>

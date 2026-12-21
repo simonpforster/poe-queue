@@ -5,6 +5,7 @@ use super::error::GroupError;
 use super::member::Membership;
 use super::value::{Access, GroupId, Role, Visibility};
 use crate::league::League;
+use crate::name::clean_name;
 use crate::user::value::UserId;
 
 pub const MAX_GROUP_NAME_LEN: usize = 64;
@@ -56,11 +57,11 @@ impl Group {
     }
 
     fn validate_name(name: &str) -> Result<String, GroupError> {
-        let name = name.trim();
+        let name = clean_name(name);
         if name.is_empty() || name.chars().count() > MAX_GROUP_NAME_LEN {
             return Err(GroupError::InvalidGroupName);
         }
-        Ok(name.to_string())
+        Ok(name)
     }
 
     /// Resolve what a (possibly anonymous) viewer may do with this group.
@@ -224,6 +225,10 @@ mod tests {
         );
         assert_eq!(
             Group::create(&"x".repeat(65), UserId::new(), League::standard()).unwrap_err(),
+            GroupError::InvalidGroupName
+        );
+        assert_eq!(
+            Group::create("\u{200b}\u{202e}", UserId::new(), League::standard()).unwrap_err(),
             GroupError::InvalidGroupName
         );
         let g = Group::create("  Raiders ", UserId::new(), League::standard()).unwrap();

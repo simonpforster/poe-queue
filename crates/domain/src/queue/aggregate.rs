@@ -448,6 +448,9 @@ mod tests {
         assert_eq!(d.trade_link, None);
         assert_eq!(d.notes, None);
 
+        let invisible = EntryDetails::new(Some("\u{200b}\u{202e}"), None, None).unwrap();
+        assert_eq!(invisible.custom_name, None);
+
         assert!(EntryDetails::new(
             None,
             Some("https://www.pathofexile.com/trade2/search/x"),

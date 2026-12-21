@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::request::Parts;
+use axum::http::HeaderMap;
 
 use crate::state::AppState;
+use poe_queue_domain::user::value::{normalize_email, MAX_EMAIL_LEN};
 
 /// Allows `limit` hits per key within any `window`.
 pub struct RateLimiter {
@@ -29,14 +31,25 @@ impl RateLimiter {
         }
     }
 
-    /// `Err(wait)` when the key has used its allowance; `wait` is how long
-    /// until the oldest hit leaves the window.
-    pub fn check(&self, key: &str) -> Result<(), Duration> {
-        self.check_at(key, Instant::now())
+    /// Count a hit now, before the work it limits, so parallel requests can't
+    /// all pass on the same allowance. `Err(wait)` when the key has used its
+    /// allowance; `wait` is how long until the oldest hit leaves the window.
+    pub fn reserve(&self, key: &str) -> Result<Hit, Duration> {
+        self.reserve_at(key, Instant::now())
     }
 
-    pub fn record(&self, key: &str) {
-        self.record_at(key, Instant::now());
+    /// Take back a hit that turned out not to count.
+    pub fn release(&self, key: &str, hit: Hit) {
+        let mut map = self.hits.lock().expect("rate limit lock");
+        let Some(hits) = map.get_mut(key) else {
+            return;
+        };
+        if let Some(i) = hits.iter().position(|t| *t == hit.0) {
+            hits.remove(i);
+        }
+        if hits.is_empty() {
+            map.remove(key);
+        }
     }
 
     pub fn clear(&self, key: &str) {
@@ -53,30 +66,25 @@ impl RateLimiter {
             .retain(|_, hits| hits.back().is_some_and(|t| now - *t < self.window));
     }
 
-    fn check_at(&self, key: &str, now: Instant) -> Result<(), Duration> {
+    fn reserve_at(&self, key: &str, now: Instant) -> Result<Hit, Duration> {
         let mut map = self.hits.lock().expect("rate limit lock");
-        let Some(hits) = map.get_mut(key) else {
-            return Ok(());
-        };
+        let hits = map.entry(key.to_string()).or_default();
         while hits.front().is_some_and(|t| now - *t >= self.window) {
             hits.pop_front();
         }
         match hits.front() {
             Some(oldest) if hits.len() >= self.limit => Err(self.window - (now - *oldest)),
-            _ => Ok(()),
-        }
-    }
-
-    fn record_at(&self, key: &str, now: Instant) {
-        let mut map = self.hits.lock().expect("rate limit lock");
-        let hits = map.entry(key.to_string()).or_default();
-        hits.push_back(now);
-        // Only the newest `limit` hits matter.
-        while hits.len() > self.limit {
-            hits.pop_front();
+            _ => {
+                hits.push_back(now);
+                Ok(Hit(now))
+            }
         }
     }
 }
+
+/// A counted hit, to `release` if it shouldn't count after all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hit(Instant);
 
 /// The limits on the auth forms.
 pub struct AuthLimits {
@@ -99,10 +107,63 @@ impl AuthLimits {
         }
     }
 
+    /// Count a login against both limits until its outcome is known.
+    pub fn reserve_login(&self, ip: IpAddr, email: &str) -> Result<LoginAttempt<'_>, Duration> {
+        let ip_key = ip.to_string();
+        // Cut to what a valid email can hold, as keys stay in memory.
+        let email_key: String = normalize_email(email).chars().take(MAX_EMAIL_LEN).collect();
+        let by_ip = self.login_per_ip.reserve(&ip_key);
+        let by_email = self.login_per_email.reserve(&email_key);
+        match (by_ip, by_email) {
+            (Ok(ip_hit), Ok(email_hit)) => Ok(LoginAttempt {
+                limits: self,
+                ip_key,
+                ip_hit,
+                email_key,
+                email_hit,
+            }),
+            (Ok(hit), Err(wait)) => {
+                self.login_per_ip.release(&ip_key, hit);
+                Err(wait)
+            }
+            (Err(wait), Ok(hit)) => {
+                self.login_per_email.release(&email_key, hit);
+                Err(wait)
+            }
+            (Err(a), Err(b)) => Err(a.max(b)),
+        }
+    }
+
     pub fn sweep(&self) {
         self.login_per_ip.sweep();
         self.login_per_email.sweep();
         self.register_per_ip.sweep();
+    }
+}
+
+/// A login in progress. Dropping it leaves it counted as a failure, which
+/// includes clients that hang up before the answer.
+pub struct LoginAttempt<'a> {
+    limits: &'a AuthLimits,
+    ip_key: String,
+    ip_hit: Hit,
+    email_key: String,
+    email_hit: Hit,
+}
+
+impl LoginAttempt<'_> {
+    /// The password was right: forget the email's earlier failures too.
+    pub fn succeeded(self) {
+        self.limits.login_per_ip.release(&self.ip_key, self.ip_hit);
+        self.limits.login_per_email.clear(&self.email_key);
+    }
+
+    /// The password was never checked.
+    pub fn not_counted(self) {
+        self.limits.login_per_ip.release(&self.ip_key, self.ip_hit);
+        self.limits
+            .login_per_email
+            .release(&self.email_key, self.email_hit);
     }
 }
 
@@ -132,30 +193,28 @@ impl FromRequestParts<AppState> for ClientIp {
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ConnectInfo(addr)| addr.ip())
             .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-        let forwarded = parts
-            .headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok());
         Ok(ClientIp(client_ip(
             peer,
-            forwarded,
+            &parts.headers,
             state.trusted_proxy_hops,
         )))
     }
 }
 
-fn client_ip(peer: IpAddr, forwarded_for: Option<&str>, hops: usize) -> IpAddr {
-    if hops == 0 {
-        return peer;
-    }
-    let Some(list) = forwarded_for else {
+fn client_ip(peer: IpAddr, headers: &HeaderMap, hops: usize) -> IpAddr {
+    let Some(from_end) = hops.checked_sub(1) else {
         return peer;
     };
-    let entries: Vec<&str> = list.split(',').map(str::trim).collect();
-    entries
-        .len()
-        .checked_sub(hops)
-        .and_then(|i| entries[i].parse().ok())
+    // A proxy may append a header line of its own instead of extending the
+    // client's, so all lines count as one list. It is split as bytes: junk in
+    // the client's part mustn't hide the proxies' entries.
+    headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .rev()
+        .flat_map(|line| line.as_bytes().rsplit(|b| *b == b','))
+        .nth(from_end)
+        .and_then(|entry| std::str::from_utf8(entry).ok()?.trim().parse().ok())
         .unwrap_or(peer)
 }
 
@@ -168,32 +227,80 @@ pub fn retry_message(wait: Duration) -> String {
 
 #[cfg(test)]
 mod tests {
+    use axum::http::HeaderValue;
+
     use super::*;
 
     #[test]
     fn limits_within_a_sliding_window() {
         let rl = RateLimiter::new(2, Duration::from_secs(60));
         let t0 = Instant::now();
-        assert!(rl.check_at("a", t0).is_ok());
-        rl.record_at("a", t0);
-        rl.record_at("a", t0 + Duration::from_secs(10));
+        assert!(rl.reserve_at("a", t0).is_ok());
+        assert!(rl.reserve_at("a", t0 + Duration::from_secs(10)).is_ok());
         assert_eq!(
-            rl.check_at("a", t0 + Duration::from_secs(20)),
+            rl.reserve_at("a", t0 + Duration::from_secs(20)),
             Err(Duration::from_secs(40))
         );
         // Other keys are independent.
-        assert!(rl.check_at("b", t0).is_ok());
+        assert!(rl.reserve_at("b", t0).is_ok());
         // The first hit expires and frees one slot.
-        assert!(rl.check_at("a", t0 + Duration::from_secs(60)).is_ok());
+        assert!(rl.reserve_at("a", t0 + Duration::from_secs(60)).is_ok());
+        assert!(rl.reserve_at("a", t0 + Duration::from_secs(60)).is_err());
 
         rl.clear("a");
-        assert!(rl.check_at("a", t0 + Duration::from_secs(20)).is_ok());
+        assert!(rl.reserve_at("a", t0 + Duration::from_secs(60)).is_ok());
+    }
+
+    #[test]
+    fn released_hits_free_their_slot() {
+        let rl = RateLimiter::new(1, Duration::from_secs(60));
+        let hit = rl.reserve("a").unwrap();
+        assert!(rl.reserve("a").is_err());
+        rl.release("a", hit);
+        assert!(rl.hits.lock().unwrap().is_empty());
+        assert!(rl.reserve("a").is_ok());
+    }
+
+    #[test]
+    fn only_failed_logins_stay_counted() {
+        let limits = AuthLimits::new();
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        for _ in 0..9 {
+            drop(limits.reserve_login(ip, "a@example.test").unwrap());
+        }
+        for _ in 0..20 {
+            limits
+                .reserve_login(ip, "a@example.test")
+                .unwrap()
+                .not_counted();
+        }
+        drop(limits.reserve_login(ip, "a@example.test").unwrap());
+        assert!(limits.reserve_login(ip, "a@example.test").is_err());
+        // Spelled differently, it is still the same account.
+        assert!(limits.reserve_login(ip, " A@Example.test").is_err());
+
+        // Refusals for one email don't use up the address's allowance.
+        for _ in 0..20 {
+            limits
+                .reserve_login(ip, "b@example.test")
+                .unwrap()
+                .succeeded();
+        }
+    }
+
+    #[test]
+    fn email_keys_are_bounded() {
+        let limits = AuthLimits::new();
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        drop(limits.reserve_login(ip, &"a".repeat(1_000_000)).unwrap());
+        let hits = limits.login_per_email.hits.lock().unwrap();
+        assert!(hits.keys().all(|k| k.len() <= MAX_EMAIL_LEN));
     }
 
     #[test]
     fn sweep_forgets_expired_keys() {
         let rl = RateLimiter::new(1, Duration::from_millis(1));
-        rl.record("a");
+        rl.reserve("a").unwrap();
         std::thread::sleep(Duration::from_millis(5));
         rl.sweep();
         assert!(rl.hits.lock().unwrap().is_empty());
@@ -202,20 +309,26 @@ mod tests {
     #[test]
     fn client_ip_trusts_only_proxy_appended_entries() {
         let peer: IpAddr = "10.0.0.1".parse().unwrap();
-        let xff = Some("6.6.6.6, 203.0.113.7");
-        assert_eq!(client_ip(peer, xff, 0), peer);
-        assert_eq!(
-            client_ip(peer, xff, 1),
-            "203.0.113.7".parse::<IpAddr>().unwrap()
-        );
-        assert_eq!(
-            client_ip(peer, xff, 2),
-            "6.6.6.6".parse::<IpAddr>().unwrap()
-        );
-        // Fewer entries than proxies, or garbage: fall back to the peer.
-        assert_eq!(client_ip(peer, xff, 3), peer);
-        assert_eq!(client_ip(peer, Some("junk"), 1), peer);
-        assert_eq!(client_ip(peer, None, 1), peer);
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let from = |lines: &[&[u8]], hops| {
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                headers.append("x-forwarded-for", HeaderValue::from_bytes(line).unwrap());
+            }
+            client_ip(peer, &headers, hops)
+        };
+        let one_line: &[&[u8]] = &[b"6.6.6.6, 203.0.113.7"];
+        let two_lines: &[&[u8]] = &[b"6.6.6.6", b"203.0.113.7"];
+        for xff in [one_line, two_lines] {
+            assert_eq!(from(xff, 0), peer);
+            assert_eq!(from(xff, 1), ip("203.0.113.7"));
+            assert_eq!(from(xff, 2), ip("6.6.6.6"));
+            // Fewer entries than proxies: fall back to the peer.
+            assert_eq!(from(xff, 3), peer);
+        }
+        assert_eq!(from(&[b"junk"], 1), peer);
+        assert_eq!(from(&[], 1), peer);
+        assert_eq!(from(&[b"\xff, 203.0.113.7"], 1), ip("203.0.113.7"));
     }
 
     #[test]

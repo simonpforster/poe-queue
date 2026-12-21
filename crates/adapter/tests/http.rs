@@ -5,7 +5,7 @@ mod support;
 
 use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 use reqwest::StatusCode;
-use support::{between, content_type, location, session_cookie, spawn, Via, PASSWORD};
+use support::{between, content_type, location, session_cookie, spawn, spawn_with, Via, PASSWORD};
 
 #[tokio::test]
 async fn register_login_logout() {
@@ -483,6 +483,94 @@ async fn repeated_failed_logins_are_rate_limited() {
 }
 
 #[tokio::test]
+async fn registration_checks_the_email_and_counts_name_characters() {
+    let app = spawn().await;
+    let name = "神".repeat(32);
+    let long = format!("{}@x", "a".repeat(1_000_000));
+    let register = |email: &str| {
+        let form = [
+            ("display_name", name.clone()),
+            ("email", email.to_string()),
+            ("password", PASSWORD.to_string()),
+        ];
+        let app = &app;
+        async move {
+            let form = form.each_ref().map(|(k, v)| (*k, v.as_str()));
+            app.post("/register", None, Via::Page, &form).await
+        }
+    };
+    for email in [long.as_str(), "@@@", "a b\n@\0"] {
+        let res = register(email).await;
+        assert_eq!(res.status(), StatusCode::OK, "{} bytes", email.len());
+        assert!(res.text().await.unwrap().contains("invalid email address"));
+    }
+    let res = register("a@example.test").await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn racing_registrations_create_one_account() {
+    let app = spawn().await;
+    let form = [
+        ("display_name", "A"),
+        ("email", "a@example.test"),
+        ("password", PASSWORD),
+    ];
+    let post = || app.post("/register", None, Via::Page, &form);
+    let (a, b, c, d) = tokio::join!(post(), post(), post(), post());
+    let mut registered = 0;
+    for res in [a, b, c, d] {
+        if res.status() == StatusCode::SEE_OTHER {
+            registered += 1;
+            continue;
+        }
+        assert_eq!(res.status(), StatusCode::OK);
+        let page = res.text().await.unwrap();
+        assert!(page.contains("email already registered"));
+    }
+    assert_eq!(registered, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parallel_logins_share_one_allowance() {
+    let app = std::sync::Arc::new(spawn().await);
+    app.register("Alice", "alice@example.test").await;
+    let tries: Vec<_> = (0..40)
+        .map(|_| {
+            let app = app.clone();
+            tokio::spawn(async move {
+                let wrong = [
+                    ("email", "alice@example.test"),
+                    ("password", "wrong-password"),
+                ];
+                app.post("/login", None, Via::Page, &wrong).await.status()
+            })
+        })
+        .collect();
+    let mut checked = 0;
+    for t in tries {
+        checked += usize::from(t.await.unwrap() != StatusCode::TOO_MANY_REQUESTS);
+    }
+    assert_eq!(checked, 10);
+}
+
+#[tokio::test]
+async fn a_forged_forwarded_header_does_not_dodge_the_limit() {
+    let app = spawn_with(|c| c.trusted_proxy_hops = 1).await;
+    let form = [("display_name", ""), ("email", "x"), ("password", "x")];
+    let mut last = StatusCode::OK;
+    for i in 0..11 {
+        let mut h = HeaderMap::new();
+        h.append("x-forwarded-for", format!("6.6.6.{i}").parse().unwrap());
+        // The line the proxy added.
+        h.append("x-forwarded-for", "203.0.113.7".parse().unwrap());
+        let res = app.post_with("/register", None, Via::Page, &form, h).await;
+        last = res.status();
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
 async fn auth_pages_hide_internal_errors() {
     let app = spawn().await;
     app.register("Alice", "alice@example.test").await;
@@ -515,6 +603,28 @@ async fn auth_pages_hide_internal_errors() {
             assert!(!body.contains(leak), "{path} leaks {leak:?}");
         }
     }
+}
+
+#[tokio::test]
+async fn names_without_visible_characters_are_refused() {
+    let app = spawn().await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let invisible = "\u{200b}\u{202e}";
+    let res = app
+        .post("/groups", Some(&alice), Via::Page, &[("name", invisible)])
+        .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let group = app.create_group(&alice, "Raiders").await;
+    let res = app
+        .post(
+            &format!("/groups/{group}/entries"),
+            Some(&alice),
+            Via::Page,
+            &[("custom_name", invisible), ("destination", "queue")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[tokio::test]

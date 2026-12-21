@@ -1,18 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Dashboard - poe-queue{% endblock %}
-{% block nav_user %}
-  <span style="font-size:0.875rem">{{ user.display_name }}</span>
-  <form method="post" action="/logout" class="inline">
-    <button type="submit" class="btn btn-secondary btn-sm">Logout</button>
-  </form>
-{% endblock %}
+{% import "partials/nav_user.html" as nav %}
+{% block nav_user %}{% call nav::signed_in(user.display_name) %}{% endcall %}{% endblock %}
 {% import "partials/leagues.html" as leagues %}
 {% block content %}
 <h1>Your Groups</h1>
 
-{% if let Some(msg) = error %}
-  <p class="error" role="alert">{{ msg }}</p>
-{% endif %}
+{% include "partials/error.html" %}
 
 {% if groups.is_empty() %}
   <div class="card">
@@ -33,7 +27,8 @@
 <div class="card" style="margin-top:1rem">
   <h2>Create Group</h2>
   <form method="post" action="/groups" class="row">
-    <input type="text" name="name" placeholder="Group name" required maxlength="64" style="flex:1">
+    <label for="group_name" class="sr-only">Group name</label>
+    <input type="text" id="group_name" name="name" placeholder="Group name" required maxlength="64" style="flex:1">
     {% call leagues::select(leagues, default_league, "", "") %}{% endcall %}
     <button type="submit" class="btn">Create</button>
   </form>
@@ -42,7 +37,8 @@
 <div class="card">
   <h2>Join Group</h2>
   <form method="post" action="/groups/join" class="row">
-    <input type="text" name="invite_code" placeholder="Invite code" required maxlength="8" autocomplete="off" style="flex:1">
+    <label for="invite_code" class="sr-only">Invite code</label>
+    <input type="text" id="invite_code" name="invite_code" placeholder="Invite code" required maxlength="8" autocomplete="off" style="flex:1">
     <button type="submit" class="btn">Join</button>
   </form>
 </div>
