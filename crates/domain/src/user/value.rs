@@ -37,7 +37,7 @@ pub fn parse_display_name(name: &str) -> Result<String, UserError> {
     Ok(name)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UserId(Uuid);
 
 impl UserId {
