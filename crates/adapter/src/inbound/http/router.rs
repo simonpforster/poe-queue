@@ -9,6 +9,7 @@ use tower_http::trace::TraceLayer;
 use super::auth;
 use super::error_page::{error_pages, not_found};
 use super::groups;
+use super::invite;
 use super::items;
 use super::live;
 use super::middleware::{auth_optional, auth_required};
@@ -36,6 +37,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/groups/{id}", get(queue::view_group))
         .route("/groups/{id}/ws", get(live::group_socket))
         .route("/items", get(items::search_items))
+        .route("/invite/{code}", get(invite::view_invite))
         .layer(middleware::from_fn(auth_optional));
 
     let protected = Router::new()
@@ -43,6 +45,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/logout", post(auth::handle_logout))
         .route("/groups", post(groups::create_group))
         .route("/groups/join", post(groups::join_group))
+        .route("/invite/{code}", post(invite::accept_invite))
         .route("/groups/{id}/leave", post(groups::leave_group))
         .route("/groups/{id}/delete", post(groups::delete_group))
         .route("/groups/{id}/visibility", post(groups::set_visibility))
