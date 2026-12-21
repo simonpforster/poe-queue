@@ -5,26 +5,27 @@ use std::time::Duration;
 
 use poe_queue_application::port::inbound::crafting::RefreshGemPrices;
 use poe_queue_application::port::inbound::item::RefreshPrices;
+use poe_queue_application::port::inbound::trade_link::RefreshTradeLinkPrices;
 
 use super::http::rate_limit::AuthLimits;
 
 /// Refresh the price catalogue on startup when it is stale, then on every
-/// interval, each time followed by trade prices of 21/20 gems in open queues.
+/// interval, each time followed by trade prices of 21/20 gems and of trade
+/// links in open queues.
 /// Failures are logged and retried on the next tick; search keeps serving
 /// cached prices in the meantime.
 pub fn spawn_price_refresh(
     prices: Arc<dyn RefreshPrices>,
     gems: Arc<dyn RefreshGemPrices>,
+    links: Arc<dyn RefreshTradeLinkPrices>,
     every: Duration,
 ) {
     tokio::spawn(async move {
         match prices.needs_refresh().await {
-            Ok(true) => refresh(prices.as_ref(), gems.as_ref()).await,
+            Ok(true) => refresh(prices.as_ref(), gems.as_ref(), links.as_ref()).await,
             Ok(false) => {
                 tracing::info!("cached prices are fresh; skipping startup refresh");
-                if let Err(e) = gems.refresh_queued().await {
-                    tracing::warn!(error = %e, "gem trade price refresh failed");
-                }
+                refresh_trade(gems.as_ref(), links.as_ref()).await;
             }
             Err(e) => tracing::warn!(error = %e, "could not check price freshness"),
         }
@@ -33,17 +34,30 @@ pub fn spawn_price_refresh(
         ticker.tick().await; // the first tick completes immediately
         loop {
             ticker.tick().await;
-            refresh(prices.as_ref(), gems.as_ref()).await;
+            refresh(prices.as_ref(), gems.as_ref(), links.as_ref()).await;
         }
     });
 }
 
-async fn refresh(prices: &dyn RefreshPrices, gems: &dyn RefreshGemPrices) {
+async fn refresh(
+    prices: &dyn RefreshPrices,
+    gems: &dyn RefreshGemPrices,
+    links: &dyn RefreshTradeLinkPrices,
+) {
     if let Err(e) = prices.refresh().await {
         tracing::warn!(error = %e, "price refresh failed; serving cached prices");
     }
+    refresh_trade(gems, links).await;
+}
+
+/// Stale trade searches of open queues. Both share the trade client's rate
+/// limits; whatever doesn't fit waits for the next tick.
+async fn refresh_trade(gems: &dyn RefreshGemPrices, links: &dyn RefreshTradeLinkPrices) {
     if let Err(e) = gems.refresh_queued().await {
         tracing::warn!(error = %e, "gem trade price refresh failed");
+    }
+    if let Err(e) = links.refresh_queued().await {
+        tracing::warn!(error = %e, "trade link price refresh failed");
     }
 }
 

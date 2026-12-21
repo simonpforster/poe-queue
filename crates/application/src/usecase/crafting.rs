@@ -392,6 +392,12 @@ mod tests {
                 .cloned()
                 .ok_or(TradeError::UnknownGem)
         }
+        async fn link_listings(
+            &self,
+            _: &poe_queue_domain::trade::TradeSearchLink,
+        ) -> Result<crate::port::outbound::trade::SearchListings, TradeError> {
+            unreachable!("gem prices don't search trade links")
+        }
     }
 
     struct OpenNames(Vec<(League, String)>);
@@ -405,6 +411,9 @@ mod tests {
         }
         async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError> {
             Ok(self.0.clone())
+        }
+        async fn open_trade_links(&self) -> Result<Vec<String>, RepoError> {
+            Ok(vec![])
         }
     }
 

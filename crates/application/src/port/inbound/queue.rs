@@ -9,6 +9,7 @@ use poe_queue_domain::user::value::UserId;
 
 use super::crafting::GemCraftView;
 use super::item::ItemView;
+use super::trade_link::TradeLinkPrice;
 
 #[derive(Debug, thiserror::Error)]
 pub enum QueueServiceError {
@@ -41,6 +42,9 @@ pub struct EntryView {
     /// Craft versus buy, for queued and staged entries named like
     /// `Spark 21/20` (ADR 0011). Uses cached trade prices only.
     pub gem_craft: Option<GemCraftView>,
+    /// The trade link's price, for queued and staged entries with a link
+    /// (ADR 0012). Uses cached trade searches only.
+    pub trade_price: Option<TradeLinkPrice>,
     /// What the entry is worth, when anything prices it.
     pub value: Option<EntryValue>,
     pub added_by_name: String,
@@ -59,6 +63,8 @@ pub struct EntryValue {
 /// Where an entry's value comes from, in order of preference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValueSource {
+    /// Instant buyout listings of the entry's trade link.
+    TradeLink,
     /// The catalogue item's price.
     Catalogue,
     /// Trade listings of a 21/20 gem.
@@ -68,9 +74,22 @@ pub enum ValueSource {
 }
 
 impl EntryValue {
-    /// The catalogue price; else, for a 21/20 gem, the market price, then
-    /// the expected craft cost (ADR 0011).
-    pub fn of(item: Option<&ItemView>, gem: Option<&GemCraftView>) -> Option<Self> {
+    /// The trade link's price; else the catalogue price; else, for a 21/20
+    /// gem, the market price, then the expected craft cost (ADR 0011, 0012).
+    /// `divine_rate` converts the trade link's price.
+    pub fn of(
+        trade: Option<&TradeLinkPrice>,
+        item: Option<&ItemView>,
+        gem: Option<&GemCraftView>,
+        divine_rate: Option<f64>,
+    ) -> Option<Self> {
+        if let Some(exalted) = trade.and_then(|t| t.exalted) {
+            return Some(Self {
+                exalted,
+                divine: divine_rate.map(|r| exalted / r),
+                source: ValueSource::TradeLink,
+            });
+        }
         if let Some(i) = item {
             if let Some(exalted) = i.price_exalted {
                 return Some(Self {

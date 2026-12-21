@@ -1,0 +1,58 @@
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use poe_queue_domain::trade::TradeSearchLink;
+
+use super::RepoError;
+
+/// How the last search of a trade link ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkSearchOutcome {
+    /// Priced from instant buyout listings.
+    Priced,
+    /// The search found no instant buyout listings.
+    NoListings,
+    /// The trade site can't run the search any more.
+    Expired,
+    /// Listings were found, but there are no currency prices in the link's
+    /// league to convert them with.
+    NoRates,
+}
+
+impl LinkSearchOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Priced => "priced",
+            Self::NoListings => "no_listings",
+            Self::Expired => "expired",
+            Self::NoRates => "no_rates",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Priced, Self::NoListings, Self::Expired, Self::NoRates]
+            .into_iter()
+            .find(|o| o.as_str() == s)
+    }
+}
+
+/// The last trade search of a queue entry's trade link (ADR 0012).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TradeLinkPriceRecord {
+    pub link: TradeSearchLink,
+    pub outcome: LinkSearchOutcome,
+    /// Median of the cheapest instant buyout listings, in exalted; set only
+    /// when `outcome` is `Priced`.
+    pub price_exalted: Option<f64>,
+    /// Instant buyout listings matching the search.
+    pub listings: u32,
+    pub fetched_at: DateTime<Utc>,
+}
+
+/// Cached trade-link searches, keyed by league and search id.
+#[async_trait]
+pub trait TradeLinkPriceRepository: Send + Sync {
+    async fn find(&self, link: &TradeSearchLink)
+        -> Result<Option<TradeLinkPriceRecord>, RepoError>;
+    /// Insert or replace the record for its link.
+    async fn save(&self, record: &TradeLinkPriceRecord) -> Result<(), RepoError>;
+}

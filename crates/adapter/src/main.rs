@@ -44,7 +44,12 @@ async fn main() {
 
     // Background jobs
     let refresh_every = std::time::Duration::from_secs(config.price_refresh_minutes * 60);
-    jobs::spawn_price_refresh(app.items.clone(), app.crafting.clone(), refresh_every);
+    jobs::spawn_price_refresh(
+        app.items.clone(),
+        app.crafting.clone(),
+        app.trade_links.clone(),
+        refresh_every,
+    );
     jobs::spawn_rate_limit_sweep(app.limits.clone());
 
     let bind_addr = config.bind_addr();
