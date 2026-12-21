@@ -12,7 +12,7 @@
         <br><span class="badge">{{ item.category }}</span>
       </span>
       <span class="push price{% if item.stale %} stale{% endif %}"{% if let Some(exact) = item.price_exact %} title="{{ exact }}{% if item.stale %} (may be out of date){% endif %}"{% endif %}>
-        {% if let Some(p) = item.price %}{{ p }}{% else %}<span class="dim">no price</span>{% endif %}
+        {% if let Some(p) = item.price %}{{ p.amount }} <img class="cur" src="{{ p.icon() }}" alt="{{ p.name() }}" width="20" height="20">{% else %}<span class="dim">no price</span>{% endif %}
       </span>
     </li>
     {% endfor %}

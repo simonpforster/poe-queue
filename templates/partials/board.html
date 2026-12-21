@@ -11,7 +11,7 @@
   {% if let Some(n) = e.notes %}<div class="small">{{ n }}</div>{% endif %}
   <div class="small dim">added by {{ e.added_by }}</div>
 </div>
-<span class="price{% if e.stale %} stale{% endif %}"{% if let Some(x) = e.price_exact %} title="{{ x }}{% if e.stale %} (may be out of date){% endif %}"{% endif %}>{% if let Some(p) = e.price %}{{ p }}{% endif %}</span>
+<span class="price{% if e.stale %} stale{% endif %}"{% if let Some(x) = e.price_exact %} title="{{ x }}{% if e.stale %} (may be out of date){% endif %}"{% endif %}>{% if let Some(p) = e.price %}{{ p.amount }} <img class="cur" src="{{ p.icon() }}" alt="{{ p.name() }}" width="20" height="20">{% endif %}</span>
 {%- endmacro -%}
 
 {%- macro edit_form(e) -%}
@@ -31,7 +31,7 @@
 <section class="card" id="queue">
   <div class="row">
     <h2 style="margin:0">Queue ({{ board.queued.len() }})</h2>
-    {% if let Some(t) = board.total %}<span class="push small dim">Total <span class="price">{{ t }}</span>{% if board.unpriced > 0 %} + {{ board.unpriced }} unpriced{% endif %}</span>{% endif %}
+    {% if let Some(t) = board.total %}<span class="push small dim">Total <span class="price">{{ t.amount }} <img class="cur" src="{{ t.icon() }}" alt="{{ t.name() }}" width="20" height="20"></span>{% if board.unpriced > 0 %} + {{ board.unpriced }} unpriced{% endif %}</span>{% endif %}
   </div>
   {% if board.queued.is_empty() %}
     <p class="dim">Nothing queued yet.{% if board.can_modify %} Search below to add items.{% endif %}</p>
