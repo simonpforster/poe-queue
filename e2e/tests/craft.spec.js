@@ -5,6 +5,18 @@ const { test, expect } = require("@playwright/test");
 
 const PASSWORD = "password123";
 
+// A 1x1 PNG served for listing images, so tests never reach the game's
+// image server.
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+test.beforeEach(async ({ context }) => {
+  await context.route("https://web.poecdn.com/**", (route) =>
+    route.fulfill({ contentType: "image/png", body: PNG }),
+  );
+});
+
 test.beforeAll(async ({ request }) => {
   await expect
     .poll(async () => (await request.get("/items?q=vaal")).text(), { timeout: 30_000 })
@@ -29,6 +41,11 @@ test("price check compares crafting a 21/20 gem with buying one", async ({ page 
 
   const result = page.locator("#gem-craft");
   await expect(result.locator("h2")).toContainText("Spark 21/20");
+  // The gem's image, from its trade listings.
+  await expect(result.locator("h2 img.item-icon")).toHaveAttribute(
+    "src",
+    "https://web.poecdn.com/gen/image/Spark.png",
+  );
   // 3000 - 2354 = 646 exalted ≈ 2.15 divine saved.
   await expect(result.locator(".verdict")).toContainText("Craft it");
   await expect(result.locator(".verdict")).toContainText("2.15");
@@ -101,6 +118,22 @@ test("a 21/20 gem in the queue shows craft versus buy once priced", async ({ pag
   await expect(herald.locator(".gem-craft")).toContainText("Nobody is selling one");
   await expect(herald.locator(".price").first()).toHaveText(/^\s*~\d/);
   await expect(herald.locator(".price").first()).toHaveAttribute("title", /expected craft cost/);
+  // Nobody sells it, so no listing gives it an image.
+  await expect(herald.locator("img.item-icon")).toHaveCount(0);
+
+  // Gem entries show the gem's image from their trade listings.
+  await page.evaluate(() => { document.querySelector("#add details.edit").open = true; });
+  await page.fill("#custom_name", "Spark 21/20");
+  await page.locator("#add").getByRole("button", { name: "Add to queue" }).click();
+  const spark = page.locator("#queue-list li").filter({ hasText: "Spark 21/20" });
+  await expect(spark.locator("img.item-icon")).toHaveAttribute(
+    "src",
+    "https://web.poecdn.com/gen/image/Spark.png",
+  );
+  await expect(arc.locator("img.item-icon")).toHaveAttribute(
+    "src",
+    "https://web.poecdn.com/gen/image/Arc.png",
+  );
 
   await note.first().getByRole("link", { name: "details" }).click();
   await expect(page).toHaveURL(/\/items\?gem=Arc&league=E2E%20League#craft$/);

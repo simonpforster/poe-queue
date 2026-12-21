@@ -4,6 +4,8 @@
 // listings of a few 21/20 gems, and runs searches saved behind trade links
 // (ADR 0012): the app decodes the query from the link's search id and sends
 // it here, and like the real site this stub has no saved-search lookup.
+// Fetched listings carry an icon on the game's image server, as real ones
+// do; the browser tests answer those image requests themselves.
 const http = require("http");
 
 const PORT = Number(process.env.PORT || 18151);
@@ -54,8 +56,14 @@ const LINKS = {
   ],
   // In-person listings only.
   "Ruby Ring": [[1, "divine", false]],
+  "Heavy Belt": [[300, "divine", true]],
 };
-// Listings of each link search run, by search id, for the fetch endpoint.
+// The unique each link search lists, by item type; others list rares.
+const UNIQUES = { "Heavy Belt": "Headhunter" };
+// A listed item's image, on the game's image server like the real site's.
+const listingIcon = (type) => `https://web.poecdn.com/gen/image/${encodeURIComponent(type)}.png`;
+// Item type and listings of each link search run, by search id, for the
+// fetch endpoint.
 const linkSearches = new Map();
 const RATE_LIMIT = {
   "x-rate-limit-rules": "Ip",
@@ -97,7 +105,7 @@ http
           const instant = query.status?.option === "securable";
           const listings = LINKS[query.type].filter(([, , buyout]) => buyout || !instant);
           const id = `link~${linkSearches.size}`;
-          linkSearches.set(id, listings);
+          linkSearches.set(id, { type: query.type, listings });
           return json({ id, total: listings.length, result: listings.map((_, i) => `${id}-${i}`) });
         }
         // A query the site can't run any more, e.g. an unknown stat.
@@ -115,9 +123,14 @@ http
     if (fetched) {
       return json({
         result: fetched.split(",").map((id) => {
-          const [gem, i] = [id.slice(0, id.lastIndexOf("-")), Number(id.slice(id.lastIndexOf("-") + 1))];
-          const [amount, currency] = (linkSearches.get(gem) ?? TRADE[gem])[i];
-          return { id, listing: { price: { type: "~b/o", amount, currency } }, item: { typeLine: gem, properties: [] } };
+          const [search, i] = [id.slice(0, id.lastIndexOf("-")), Number(id.slice(id.lastIndexOf("-") + 1))];
+          const link = linkSearches.get(search);
+          const type = link?.type ?? search;
+          const [amount, currency] = (link?.listings ?? TRADE[search])[i];
+          const item = link
+            ? { rarity: UNIQUES[type] ? "Unique" : "Rare", name: UNIQUES[type] ?? "Doom Loop", typeLine: type }
+            : { rarity: "Gem", name: "", typeLine: type, properties: [] };
+          return { id, listing: { price: { type: "~b/o", amount, currency } }, item: { ...item, icon: listingIcon(type) } };
         }),
       });
     }
