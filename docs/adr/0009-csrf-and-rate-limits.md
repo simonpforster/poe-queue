@@ -34,8 +34,10 @@ GET handlers never change state, which this relies on. The WebSocket handshake i
 | Login, per email (case-insensitive) | 10 per 15 minutes | failed logins |
 | Register, per client address | 10 per hour | every attempt |
 
-- Limits are checked before the password is hashed.
-- Only wrong-password failures count toward login limits; a form with an invalid email doesn't. A successful login clears that email's count.
+- An attempt is counted before the password is hashed, in the same step as the check, so parallel guesses can't share one allowance.
+- Only failed logins stay counted: the hit is taken back when the login succeeds or fails on our side. A client that hangs up before the answer still counts. A successful login clears that email's count.
+- Emails are normalised as for the account lookup, and cut to 254 characters, before they become limiter keys.
+- An unknown email costs a password hash too, so response times don't reveal which emails have accounts.
 - Once limited, every attempt is refused (including a correct password) until the window frees up, so a limited attacker learns nothing from the response. The response is `429` with `Retry-After` and the form with "Too many attempts. Try again in N minutes."
 - The per-address limit is generous because players may share an address (NAT, a LAN party). The per-email limit stops one account being guessed from many addresses. It also lets someone lock an account out for 15 minutes on purpose; that's the accepted cost.
 - A background job forgets expired entries every 5 minutes.

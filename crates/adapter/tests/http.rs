@@ -506,6 +506,29 @@ async fn racing_registrations_create_one_account() {
     assert_eq!(registered, 1);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn parallel_logins_share_one_allowance() {
+    let app = std::sync::Arc::new(spawn().await);
+    app.register("Alice", "alice@example.test").await;
+    let tries: Vec<_> = (0..40)
+        .map(|_| {
+            let app = app.clone();
+            tokio::spawn(async move {
+                let wrong = [
+                    ("email", "alice@example.test"),
+                    ("password", "wrong-password"),
+                ];
+                app.post("/login", None, Via::Page, &wrong).await.status()
+            })
+        })
+        .collect();
+    let mut checked = 0;
+    for t in tries {
+        checked += usize::from(t.await.unwrap() != StatusCode::TOO_MANY_REQUESTS);
+    }
+    assert_eq!(checked, 10);
+}
+
 #[tokio::test]
 async fn auth_pages_hide_internal_errors() {
     let app = spawn().await;

@@ -65,25 +65,17 @@ pub async fn handle_login(
     Form(form): Form<LoginForm>,
 ) -> Response {
     let next = safe_next(form.next.as_deref());
-    // Checked before the password hash, which is deliberately expensive.
-    let limits = &state.limits;
-    let ip_key = ip.to_string();
-    let email_key = form.email.trim().to_ascii_lowercase();
-    let wait = [
-        limits.login_per_ip.check(&ip_key),
-        limits.login_per_email.check(&email_key),
-    ]
-    .into_iter()
-    .filter_map(Result::err)
-    .max();
-    if let Some(wait) = wait {
-        tracing::warn!(%ip, "login rate limited");
-        let page = LoginPage {
-            error: Some(retry_message(wait)),
-            next,
-        };
-        return too_many(page, wait);
-    }
+    let attempt = match state.limits.reserve_login(ip, &form.email) {
+        Ok(attempt) => attempt,
+        Err(wait) => {
+            tracing::warn!(%ip, "login rate limited");
+            let page = LoginPage {
+                error: Some(retry_message(wait)),
+                next,
+            };
+            return too_many(page, wait);
+        }
+    };
 
     let req = LoginRequest {
         email: form.email,
@@ -91,14 +83,13 @@ pub async fn handle_login(
     };
     match state.auth.authenticate(req).await {
         Ok(user) => {
-            limits.login_per_email.clear(&email_key);
+            attempt.succeeded();
             set_session_user(&session, &user).await;
             Redirect::to(next.as_deref().unwrap_or("/dashboard")).into_response()
         }
         Err(e) => {
-            if matches!(e, AuthError::InvalidCredentials) {
-                limits.login_per_ip.record(&ip_key);
-                limits.login_per_email.record(&email_key);
+            if !matches!(e, AuthError::InvalidCredentials) {
+                attempt.not_counted();
             }
             let (status, message) = form_error("login", e);
             let page = LoginPage {
@@ -117,8 +108,7 @@ pub async fn handle_register(
     Form(form): Form<RegisterForm>,
 ) -> Response {
     let next = safe_next(form.next.as_deref());
-    let ip_key = ip.to_string();
-    if let Err(wait) = state.limits.register_per_ip.check(&ip_key) {
+    if let Err(wait) = state.limits.register_per_ip.reserve(&ip.to_string()) {
         tracing::warn!(%ip, "registration rate limited");
         let page = RegisterPage {
             error: Some(retry_message(wait)),
@@ -126,7 +116,6 @@ pub async fn handle_register(
         };
         return too_many(page, wait);
     }
-    state.limits.register_per_ip.record(&ip_key);
 
     let req = RegisterRequest {
         email: form.email,

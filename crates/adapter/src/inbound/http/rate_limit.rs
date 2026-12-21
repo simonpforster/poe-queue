@@ -12,6 +12,7 @@ use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::request::Parts;
 
 use crate::state::AppState;
+use poe_queue_domain::user::value::{normalize_email, MAX_EMAIL_LEN};
 
 /// Allows `limit` hits per key within any `window`.
 pub struct RateLimiter {
@@ -29,14 +30,25 @@ impl RateLimiter {
         }
     }
 
-    /// `Err(wait)` when the key has used its allowance; `wait` is how long
-    /// until the oldest hit leaves the window.
-    pub fn check(&self, key: &str) -> Result<(), Duration> {
-        self.check_at(key, Instant::now())
+    /// Count a hit now, before the work it limits, so parallel requests can't
+    /// all pass on the same allowance. `Err(wait)` when the key has used its
+    /// allowance; `wait` is how long until the oldest hit leaves the window.
+    pub fn reserve(&self, key: &str) -> Result<Hit, Duration> {
+        self.reserve_at(key, Instant::now())
     }
 
-    pub fn record(&self, key: &str) {
-        self.record_at(key, Instant::now());
+    /// Take back a hit that turned out not to count.
+    pub fn release(&self, key: &str, hit: Hit) {
+        let mut map = self.hits.lock().expect("rate limit lock");
+        let Some(hits) = map.get_mut(key) else {
+            return;
+        };
+        if let Some(i) = hits.iter().position(|t| *t == hit.0) {
+            hits.remove(i);
+        }
+        if hits.is_empty() {
+            map.remove(key);
+        }
     }
 
     pub fn clear(&self, key: &str) {
@@ -53,30 +65,25 @@ impl RateLimiter {
             .retain(|_, hits| hits.back().is_some_and(|t| now - *t < self.window));
     }
 
-    fn check_at(&self, key: &str, now: Instant) -> Result<(), Duration> {
+    fn reserve_at(&self, key: &str, now: Instant) -> Result<Hit, Duration> {
         let mut map = self.hits.lock().expect("rate limit lock");
-        let Some(hits) = map.get_mut(key) else {
-            return Ok(());
-        };
+        let hits = map.entry(key.to_string()).or_default();
         while hits.front().is_some_and(|t| now - *t >= self.window) {
             hits.pop_front();
         }
         match hits.front() {
             Some(oldest) if hits.len() >= self.limit => Err(self.window - (now - *oldest)),
-            _ => Ok(()),
-        }
-    }
-
-    fn record_at(&self, key: &str, now: Instant) {
-        let mut map = self.hits.lock().expect("rate limit lock");
-        let hits = map.entry(key.to_string()).or_default();
-        hits.push_back(now);
-        // Only the newest `limit` hits matter.
-        while hits.len() > self.limit {
-            hits.pop_front();
+            _ => {
+                hits.push_back(now);
+                Ok(Hit(now))
+            }
         }
     }
 }
+
+/// A counted hit, to `release` if it shouldn't count after all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hit(Instant);
 
 /// The limits on the auth forms.
 pub struct AuthLimits {
@@ -99,10 +106,63 @@ impl AuthLimits {
         }
     }
 
+    /// Count a login against both limits until its outcome is known.
+    pub fn reserve_login(&self, ip: IpAddr, email: &str) -> Result<LoginAttempt<'_>, Duration> {
+        let ip_key = ip.to_string();
+        // Cut to what a valid email can hold, as keys stay in memory.
+        let email_key: String = normalize_email(email).chars().take(MAX_EMAIL_LEN).collect();
+        let by_ip = self.login_per_ip.reserve(&ip_key);
+        let by_email = self.login_per_email.reserve(&email_key);
+        match (by_ip, by_email) {
+            (Ok(ip_hit), Ok(email_hit)) => Ok(LoginAttempt {
+                limits: self,
+                ip_key,
+                ip_hit,
+                email_key,
+                email_hit,
+            }),
+            (Ok(hit), Err(wait)) => {
+                self.login_per_ip.release(&ip_key, hit);
+                Err(wait)
+            }
+            (Err(wait), Ok(hit)) => {
+                self.login_per_email.release(&email_key, hit);
+                Err(wait)
+            }
+            (Err(a), Err(b)) => Err(a.max(b)),
+        }
+    }
+
     pub fn sweep(&self) {
         self.login_per_ip.sweep();
         self.login_per_email.sweep();
         self.register_per_ip.sweep();
+    }
+}
+
+/// A login in progress. Dropping it leaves it counted as a failure, which
+/// includes clients that hang up before the answer.
+pub struct LoginAttempt<'a> {
+    limits: &'a AuthLimits,
+    ip_key: String,
+    ip_hit: Hit,
+    email_key: String,
+    email_hit: Hit,
+}
+
+impl LoginAttempt<'_> {
+    /// The password was right: forget the email's earlier failures too.
+    pub fn succeeded(self) {
+        self.limits.login_per_ip.release(&self.ip_key, self.ip_hit);
+        self.limits.login_per_email.clear(&self.email_key);
+    }
+
+    /// The password was never checked.
+    pub fn not_counted(self) {
+        self.limits.login_per_ip.release(&self.ip_key, self.ip_hit);
+        self.limits
+            .login_per_email
+            .release(&self.email_key, self.email_hit);
     }
 }
 
@@ -174,26 +234,72 @@ mod tests {
     fn limits_within_a_sliding_window() {
         let rl = RateLimiter::new(2, Duration::from_secs(60));
         let t0 = Instant::now();
-        assert!(rl.check_at("a", t0).is_ok());
-        rl.record_at("a", t0);
-        rl.record_at("a", t0 + Duration::from_secs(10));
+        assert!(rl.reserve_at("a", t0).is_ok());
+        assert!(rl.reserve_at("a", t0 + Duration::from_secs(10)).is_ok());
         assert_eq!(
-            rl.check_at("a", t0 + Duration::from_secs(20)),
+            rl.reserve_at("a", t0 + Duration::from_secs(20)),
             Err(Duration::from_secs(40))
         );
         // Other keys are independent.
-        assert!(rl.check_at("b", t0).is_ok());
+        assert!(rl.reserve_at("b", t0).is_ok());
         // The first hit expires and frees one slot.
-        assert!(rl.check_at("a", t0 + Duration::from_secs(60)).is_ok());
+        assert!(rl.reserve_at("a", t0 + Duration::from_secs(60)).is_ok());
+        assert!(rl.reserve_at("a", t0 + Duration::from_secs(60)).is_err());
 
         rl.clear("a");
-        assert!(rl.check_at("a", t0 + Duration::from_secs(20)).is_ok());
+        assert!(rl.reserve_at("a", t0 + Duration::from_secs(60)).is_ok());
+    }
+
+    #[test]
+    fn released_hits_free_their_slot() {
+        let rl = RateLimiter::new(1, Duration::from_secs(60));
+        let hit = rl.reserve("a").unwrap();
+        assert!(rl.reserve("a").is_err());
+        rl.release("a", hit);
+        assert!(rl.hits.lock().unwrap().is_empty());
+        assert!(rl.reserve("a").is_ok());
+    }
+
+    #[test]
+    fn only_failed_logins_stay_counted() {
+        let limits = AuthLimits::new();
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        for _ in 0..9 {
+            drop(limits.reserve_login(ip, "a@example.test").unwrap());
+        }
+        for _ in 0..20 {
+            limits
+                .reserve_login(ip, "a@example.test")
+                .unwrap()
+                .not_counted();
+        }
+        drop(limits.reserve_login(ip, "a@example.test").unwrap());
+        assert!(limits.reserve_login(ip, "a@example.test").is_err());
+        // Spelled differently, it is still the same account.
+        assert!(limits.reserve_login(ip, " A@Example.test").is_err());
+
+        // Refusals for one email don't use up the address's allowance.
+        for _ in 0..20 {
+            limits
+                .reserve_login(ip, "b@example.test")
+                .unwrap()
+                .succeeded();
+        }
+    }
+
+    #[test]
+    fn email_keys_are_bounded() {
+        let limits = AuthLimits::new();
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        drop(limits.reserve_login(ip, &"a".repeat(1_000_000)).unwrap());
+        let hits = limits.login_per_email.hits.lock().unwrap();
+        assert!(hits.keys().all(|k| k.len() <= MAX_EMAIL_LEN));
     }
 
     #[test]
     fn sweep_forgets_expired_keys() {
         let rl = RateLimiter::new(1, Duration::from_millis(1));
-        rl.record("a");
+        rl.reserve("a").unwrap();
         std::thread::sleep(Duration::from_millis(5));
         rl.sweep();
         assert!(rl.hits.lock().unwrap().is_empty());
