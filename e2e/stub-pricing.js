@@ -1,7 +1,9 @@
 // A stand-in for the PoE2 Scout API, so browser tests don't depend on the live
 // service or the PoE CDN: a few leagues, a fixed catalogue and local item icons.
 // It also stands in for the trade site's search API (ADR 0011), with fixed
-// listings of a few 21/20 gems.
+// listings of a few 21/20 gems, and runs searches saved behind trade links
+// (ADR 0012): the app decodes the query from the link's search id and sends
+// it here, and like the real site this stub has no saved-search lookup.
 const http = require("http");
 
 const PORT = Number(process.env.PORT || 18151);
@@ -39,6 +41,22 @@ const TRADE = {
   Arc: [[5, "divine"]],
   "Herald of Ice": [],
 };
+// Listings for searches from trade links, by item type: [amount, currency,
+// instant buyout?]. Only `securable` searches leave out the in-person
+// listings, so a search with the wrong status gets a different price.
+// Sapphire Ring, instant buyout: 300, 600, 600, 1200, 1500, 15000 exalted;
+// the median of the 5 cheapest is 600 (2 divine). With the in-person ones it
+// would be 300.
+const LINKS = {
+  "Sapphire Ring": [
+    [1, "divine", true], [0.1, "divine", false], [600, "exalted", true], [0.2, "divine", false],
+    [2, "divine", true], [4, "divine", true], [5, "divine", true], [50, "divine", true],
+  ],
+  // In-person listings only.
+  "Ruby Ring": [[1, "divine", false]],
+};
+// Listings of each link search run, by search id, for the fetch endpoint.
+const linkSearches = new Map();
 const RATE_LIMIT = {
   "x-rate-limit-rules": "Ip",
   "x-rate-limit-ip": "5:10:60",
@@ -74,7 +92,19 @@ http
       let body = "";
       req.on("data", (c) => (body += c));
       req.on("end", () => {
-        const gem = JSON.parse(body).query.type;
+        const { query } = JSON.parse(body);
+        if (query.type in LINKS) {
+          const instant = query.status?.option === "securable";
+          const listings = LINKS[query.type].filter(([, , buyout]) => buyout || !instant);
+          const id = `link~${linkSearches.size}`;
+          linkSearches.set(id, listings);
+          return json({ id, total: listings.length, result: listings.map((_, i) => `${id}-${i}`) });
+        }
+        // A query the site can't run any more, e.g. an unknown stat.
+        if (query.type === "Removed Item") {
+          return json({ error: { code: 2, message: "Invalid query" } }, 400);
+        }
+        const gem = query.type;
         const listings = TRADE[gem];
         if (!listings) return json({ error: { code: 2, message: "Unknown item base type" } }, 400);
         json({ id: encodeURIComponent(gem), total: listings.length, result: listings.map((_, i) => `${gem}-${i}`) });
@@ -86,7 +116,7 @@ http
       return json({
         result: fetched.split(",").map((id) => {
           const [gem, i] = [id.slice(0, id.lastIndexOf("-")), Number(id.slice(id.lastIndexOf("-") + 1))];
-          const [amount, currency] = TRADE[gem][i];
+          const [amount, currency] = (linkSearches.get(gem) ?? TRADE[gem])[i];
           return { id, listing: { price: { type: "~b/o", amount, currency } }, item: { typeLine: gem, properties: [] } };
         }),
       });

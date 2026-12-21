@@ -1,0 +1,102 @@
+// Entries priced from their trade link (ADR 0012): the median of the 5
+// cheapest instant buyout listings of the linked search, counted in the
+// queue total, and a clear note for links that give no price. Listings come
+// from the stub (stub-pricing.js).
+const zlib = require("zlib");
+const { test, expect } = require("@playwright/test");
+
+const PASSWORD = "password123";
+
+/** A trade site search link whose id holds `query`, as the site's do. */
+function tradeLink(query, league = "E2E League") {
+  const id = zlib.gzipSync(JSON.stringify(query)).toString("base64url");
+  return `https://www.pathofexile.com/trade2/search/poe2/${encodeURIComponent(league)}/${id}`;
+}
+
+test.beforeAll(async ({ request }) => {
+  await expect
+    .poll(async () => (await request.get("/items?q=vaal")).text(), { timeout: 30_000 })
+    .toContain("Vaal Orb");
+});
+
+async function jsReady(page) {
+  await expect(page.locator("html.js")).toHaveCount(1);
+  await page.waitForFunction(() => document.readyState === "complete");
+}
+
+async function addEntry(page, name, link) {
+  await page.evaluate(() => { document.querySelector("#add details.edit").open = true; });
+  await page.fill("#custom_name", name);
+  await page.fill("#trade_link", link);
+  await page.locator("#add").getByRole("button", { name: "Add to queue" }).click();
+  return page.locator("#queue-list li").filter({ hasText: name });
+}
+
+test("an entry with a trade link is priced from its instant buyout listings", async ({ page }) => {
+  const problems = [];
+  page.on("pageerror", (e) => problems.push(e.message));
+  const stamp = Date.now();
+  await page.goto("/register");
+  await page.fill("#display_name", "Trader");
+  await page.fill("#email", `trader${stamp}@example.test`);
+  await page.fill("#password", PASSWORD);
+  await Promise.all([page.waitForURL(/\/dashboard$/), page.click("button[type=submit]")]);
+  await page.fill('input[name="name"]', "Trade Group");
+  await Promise.all([page.waitForURL(/\/groups\//), page.click('form[action="/groups"] button[type=submit]')]);
+  await jsReady(page);
+
+  // Saved with "any" status: the app still asks for instant buyout only.
+  const ring = await addEntry(
+    page,
+    "Sapphire Ring (ES)",
+    tradeLink({ status: { option: "any" }, type: "Sapphire Ring" }),
+  );
+  // The search runs in the background; the live board updates when it lands.
+  await expect(ring.locator(".price").first()).toHaveText(/^\s*2\s*$/);
+  await expect(ring.locator(".price img").first()).toHaveAttribute("alt", "divine");
+  await expect(ring.locator(".price").first()).toHaveAttribute("title", /instant buyout listings/);
+  await expect(ring.getByRole("link", { name: /trade/ })).toBeVisible();
+  await expect(page.locator("#queue")).toContainText("Total 2");
+
+  // Links that give no price say why, and count as unpriced.
+  const notSearch = await addEntry(page, "Ninja link", "https://poe.ninja/poe2/economy");
+  await expect(notSearch.locator(".trade-note")).toHaveText("not a trade site search, so not priced");
+  const unreadable = await addEntry(
+    page,
+    "Old search",
+    "https://www.pathofexile.com/trade2/search/poe2/E2E%20League/Ab3LSL5Fq",
+  );
+  await expect(unreadable.locator(".trade-note")).toHaveText("search expired or unreadable: no price");
+  const rejected = await addEntry(page, "Removed search", tradeLink({ type: "Removed Item" }));
+  await expect(rejected.locator(".trade-note")).toHaveText("search expired or unreadable: no price");
+  const inPerson = await addEntry(page, "Ruby Ring", tradeLink({ type: "Ruby Ring" }));
+  await expect(inPerson.locator(".trade-note")).toHaveText("no instant buyout listings");
+  await expect(page.locator("#queue")).toContainText("Total 2");
+  await expect(page.locator("#queue")).toContainText("+ 4 unpriced");
+  expect(problems).toEqual([]);
+});
+
+test("trade link prices render without JavaScript", async ({ browser }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  const page = await context.newPage();
+  const stamp = Date.now();
+  await page.goto("/register");
+  await page.fill("#display_name", "Plain");
+  await page.fill("#email", `plain${stamp}@example.test`);
+  await page.fill("#password", PASSWORD);
+  await Promise.all([page.waitForURL(/\/dashboard$/), page.click("button[type=submit]")]);
+  await page.fill('input[name="name"]', "Plain Group");
+  await Promise.all([page.waitForURL(/\/groups\//), page.click('form[action="/groups"] button[type=submit]')]);
+  await page.locator("#add details.edit summary").click();
+  await page.fill("#custom_name", "Plain Ring");
+  await page.fill("#trade_link", tradeLink({ type: "Sapphire Ring" }));
+  await page.locator("#add").getByRole("button", { name: "Add to queue" }).click();
+  const ring = page.locator("#queue-list li").filter({ hasText: "Plain Ring" });
+  await expect(ring).toBeVisible();
+  // The search finishes in the background; a reload shows the cached price.
+  await expect(async () => {
+    await page.reload();
+    await expect(ring.locator(".price").first()).toHaveText(/^\s*2\s*$/, { timeout: 1000 });
+  }).toPass();
+  await context.close();
+});
