@@ -190,13 +190,22 @@ See [ADR 0003](adr/0003-poe-data-sources.md) for details. Summary:
 - [x] Server-side HTML fragment rendering per viewer (board, invite code, members, activity); reload when access or layout changes
 - [x] Domain events published by every queue and group mutation and by the price refresh
 
-### Phase 6: Polish + Docker (NEXT)
+### Phase 6: Polish + Docker (COMPLETE)
 
-- [ ] Dockerfile (multi-stage build)
-- [ ] docker-compose.yml
+- [x] Dockerfile (multi-stage build onto a distroless non-root image; CI builds it on every PR)
+- [x] docker-compose.yml with a named volume for the database
 - [x] Brotli + Gzip compression (negotiated per request)
 - [x] 14KB budget verification: every page under 14KB compressed; the group page up to ~65 entries (measurements in ADR 0004)
 - [x] Error pages (404, 500 and other errors) for browser requests, unknown routes and panics; fixi requests show the message in place
 - [x] CSRF protection: cross-origin form posts are refused by `Sec-Fetch-Site` / `Origin` (see ADR 0009)
 - [x] Rate limiting on login (per address and per email) and register (per address)
-- [ ] Integration tests
+- [x] Integration tests: a real server and SQLite database per test, over HTTP and WebSocket (`crates/adapter/tests/`)
+
+## Backlog
+
+Follow-ups after Phase 6, roughly in priority order.
+
+- [ ] **Hide internal errors on the auth pages.** Login and register render `AuthError::Internal` verbatim, which can show raw database messages (e.g. "no such table: users"). Show a generic message and log the details, as the other handlers do.
+- [ ] **Browser QA pass.** Drag-and-drop reordering, in-place board swaps and live updates between two signed-in members have only been tested over HTTP and WebSocket from code, not in a browser. Check desktop and mobile (touch drag uses the handle).
+- [ ] **Deployment.** Pick a host and deploy. The app must run as a single instance: the per-group queue lock and the live-update broadcaster are in-process, and SQLite is a local file. That means one instance with a persistent disk (e.g. Cloud Run with a mounted volume and max instances = 1, or a small VM). Needs HTTPS in front, so `COOKIE_SECURE` stays on; set `TRUSTED_PROXY_HOPS` to match the proxy.
+- [ ] **poe.ninja as a second price source** (optional). ADR 0003 lists it as a complement; only worth adding if PoE2 Scout's coverage turns out to have gaps.

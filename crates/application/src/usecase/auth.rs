@@ -31,10 +31,17 @@ impl AuthUseCase {
     }
 }
 
+/// Emails are stored and looked up trimmed and lowercased, so one address
+/// can't hold two accounts and logging in doesn't depend on case.
+fn normalize_email(email: &str) -> String {
+    email.trim().to_lowercase()
+}
+
 #[async_trait]
 impl RegisterUser for AuthUseCase {
     async fn register(&self, req: RegisterRequest) -> Result<User, AuthError> {
-        if !req.email.contains('@') || req.email.len() < 3 {
+        let email = normalize_email(&req.email);
+        if !email.contains('@') || email.len() < 3 {
             return Err(AuthError::InvalidEmail);
         }
         if req.password.len() < 8 {
@@ -47,7 +54,7 @@ impl RegisterUser for AuthUseCase {
 
         let existing = self
             .user_repo
-            .find_by_email(&req.email)
+            .find_by_email(&email)
             .await
             .map_err(|e| AuthError::Internal(e.to_string()))?;
         if existing.is_some() {
@@ -55,7 +62,7 @@ impl RegisterUser for AuthUseCase {
         }
 
         let password_hash = self.password_hasher.hash_password(&req.password)?;
-        let user = User::register(req.email, password_hash, display_name);
+        let user = User::register(email, password_hash, display_name);
 
         self.user_repo
             .save(&user)
@@ -72,7 +79,7 @@ impl AuthenticateUser for AuthUseCase {
     async fn authenticate(&self, req: LoginRequest) -> Result<AuthenticatedUser, AuthError> {
         let user = self
             .user_repo
-            .find_by_email(&req.email)
+            .find_by_email(&normalize_email(&req.email))
             .await
             .map_err(|e| AuthError::Internal(e.to_string()))?
             .ok_or(AuthError::InvalidCredentials)?;

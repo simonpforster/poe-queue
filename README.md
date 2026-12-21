@@ -12,8 +12,8 @@ Built as a single Rust binary backed by SQLite, with server-rendered HTML that f
 | 2. Groups | Create/join/leave, invite codes, public/private visibility, kick, delete, activity log | Done |
 | 3. Items + pricing | Item search and live prices from [PoE2 Scout](https://poe2scout.com) | Done |
 | 4. Queue + staging | Ordered purchase queue, staging area, drag-and-drop | Done |
-| 5. Real-time sync | WebSocket updates between group members | Next |
-| 6. Polish | Docker, CSRF, rate limiting, error pages | Planned |
+| 5. Real-time sync | WebSocket updates between group members | Done |
+| 6. Polish | Docker, CSRF, rate limiting, error pages, integration tests | Done |
 
 The full requirements and roadmap are in [`docs/PRD.md`](docs/PRD.md).
 
@@ -44,6 +44,15 @@ Set these as environment variables or in a `.env` file:
 | `POE_LEAGUE` | current softcore league | League to price items in, e.g. `Standard` |
 | `PRICE_REFRESH_MINUTES` | `30` | How often to refresh prices from PoE2 Scout |
 | `POE2SCOUT_URL` | `https://api.poe2scout.com` | PoE2 Scout API base URL |
+| `TRUSTED_PROXY_HOPS` | `0` | Reverse proxies in front of the server that append to `X-Forwarded-For`. Used to find the client address for login rate limits; `0` uses the connection's address |
+
+### Docker
+
+```bash
+docker compose up --build
+```
+
+Open http://localhost:8080. The image holds just the binary and `static/` on a distroless base, running as a non-root user. The database lives in the `data` volume at `/app/data`. Set the variables above under `environment:` in [`docker-compose.yml`](docker-compose.yml). Behind a TLS-terminating proxy, keep `COOKIE_SECURE=true` and set `TRUSTED_PROXY_HOPS`.
 
 ## Architecture
 
@@ -64,7 +73,7 @@ Architecture Decision Records are in [`docs/adr/`](docs/adr/).
 ## Development
 
 ```bash
-cargo test --workspace                          # unit tests
+cargo test --workspace                          # unit and integration tests
 cargo clippy --workspace --all-targets          # lints
 cargo fmt --all                                 # format
 ```
@@ -92,7 +101,9 @@ Checks run cheapest first, both in the git hooks and in CI ([`.github/workflows/
 | 1 | `pre-commit` | `cargo fmt --check`, then `cargo clippy` with warnings as errors |
 | 2 | `pre-push` | `cargo test` |
 
-In CI each job waits for the one before it, so a cheap failure stops the slower jobs. CI also checks the PR title.
+In CI each job waits for the one before it, so a cheap failure stops the slower jobs. CI also checks the PR title, and finally builds the Docker image.
+
+Integration tests in [`crates/adapter/tests/`](crates/adapter/tests/) start the real app on a random port with a fresh SQLite file per test and drive it over HTTP and WebSocket.
 
 ## Project layout
 
@@ -103,7 +114,7 @@ crates/
   adapter/       HTTP, persistence, composition root
 migrations/      SQLite schema, applied on startup
 templates/       Askama page templates and partials
-static/          JS loaded after first paint (fixi.js, app.js, dragula)
+static/          JS loaded after first paint (fixi.js, app.js, ws.js, dragula)
 docs/            PRD and ADRs
 .githooks/       local quality-gate hooks
 scripts/         shared scripts (commit message check)

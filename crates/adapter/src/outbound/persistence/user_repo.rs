@@ -57,8 +57,10 @@ impl UserRepository for SqliteUserRepository {
     }
 
     async fn find_by_email(&self, email: &str) -> Result<Option<User>, RepoError> {
+        // NOCASE also finds accounts registered before emails were lowercased.
         let row = sqlx::query_as::<_, UserRow>(
-            "SELECT id, email, password_hash, display_name, created_at FROM users WHERE email = ?",
+            "SELECT id, email, password_hash, display_name, created_at FROM users
+             WHERE email = ? COLLATE NOCASE",
         )
         .bind(email)
         .fetch_optional(&self.pool)

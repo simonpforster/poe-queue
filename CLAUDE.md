@@ -21,7 +21,8 @@ Dependencies always point inward: adapter → application → domain.
 
 ## Key Files
 
-- `crates/adapter/src/main.rs` — Composition root, wires all ports to adapters
+- `crates/adapter/src/lib.rs` — Composition root (`build_app`), wires all ports to adapters; `main.rs` runs it
+- `crates/adapter/tests/` — Integration tests: real server + SQLite per test, over HTTP and WebSocket
 - `crates/adapter/src/inbound/http/router.rs` — All HTTP routes
 - `crates/domain/src/queue/aggregate.rs` — `GroupQueue` aggregate: queue ordering and entry state changes (ADR 0007)
 - `crates/adapter/src/inbound/http/live.rs` — WebSocket handler pushing per-viewer group page updates (ADR 0008)
@@ -34,6 +35,7 @@ Dependencies always point inward: adapter → application → domain.
 cargo build
 cargo run
 # Server starts on http://127.0.0.1:8080
+docker compose up --build   # same, in a container
 ```
 
 The toolchain (stable, with rustfmt and clippy) is pinned in `rust-toolchain.toml`, so plain `cargo` picks it up.
@@ -63,6 +65,5 @@ CI (`.github/workflows/ci.yml`) chains the jobs so that a failure stops the more
 
 ## Implementation Status
 
-Phases 1–5 are complete: foundation, groups, items + pricing, queue + staging, real-time sync.
-Next: Phase 6 (Polish + Docker).
+All six phases are complete: foundation, groups, items + pricing, queue + staging, real-time sync, polish + Docker.
 See `docs/PRD.md` for the full roadmap.
