@@ -483,6 +483,29 @@ async fn registration_checks_the_email_and_counts_name_characters() {
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn racing_registrations_create_one_account() {
+    let app = spawn().await;
+    let form = [
+        ("display_name", "A"),
+        ("email", "a@example.test"),
+        ("password", PASSWORD),
+    ];
+    let post = || app.post("/register", None, Via::Page, &form);
+    let (a, b, c, d) = tokio::join!(post(), post(), post(), post());
+    let mut registered = 0;
+    for res in [a, b, c, d] {
+        if res.status() == StatusCode::SEE_OTHER {
+            registered += 1;
+            continue;
+        }
+        assert_eq!(res.status(), StatusCode::OK);
+        let page = res.text().await.unwrap();
+        assert!(page.contains("email already registered"));
+    }
+    assert_eq!(registered, 1);
+}
+
 #[tokio::test]
 async fn auth_pages_hide_internal_errors() {
     let app = spawn().await;

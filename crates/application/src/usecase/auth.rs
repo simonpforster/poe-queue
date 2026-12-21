@@ -8,7 +8,7 @@ use tracing::info;
 use crate::port::inbound::auth::{
     AuthError, AuthenticateUser, AuthenticatedUser, LoginRequest, RegisterRequest, RegisterUser,
 };
-use crate::port::outbound::user_repo::UserRepository;
+use crate::port::outbound::user_repo::{RepoError, UserRepository};
 
 pub trait PasswordHasher: Send + Sync {
     fn hash_password(&self, password: &str) -> Result<String, AuthError>;
@@ -54,10 +54,11 @@ impl RegisterUser for AuthUseCase {
         let password_hash = self.password_hasher.hash_password(&req.password)?;
         let user = User::register(email, password_hash, display_name);
 
-        self.user_repo
-            .save(&user)
-            .await
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
+        self.user_repo.save(&user).await.map_err(|e| match e {
+            // Another registration took the email since the check above.
+            RepoError::Duplicate => AuthError::EmailAlreadyExists,
+            e => AuthError::Internal(e.to_string()),
+        })?;
 
         info!(user_id = %user.id().as_uuid(), "user registered");
         Ok(user)

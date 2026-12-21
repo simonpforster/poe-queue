@@ -37,7 +37,10 @@ impl UserRepository for SqliteUserRepository {
         .bind(&created_at)
         .execute(&self.pool)
         .await
-        .map_err(|e| RepoError::Database(e.to_string()))?;
+        .map_err(|e| match e.as_database_error() {
+            Some(db) if db.is_unique_violation() => RepoError::Duplicate,
+            _ => RepoError::Database(e.to_string()),
+        })?;
 
         Ok(())
     }
