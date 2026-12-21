@@ -133,8 +133,7 @@ proptest! {
     }
 
     #[test]
-    #[ignore = "finding F8: a huge Retry-After or restriction overflows Instant"]
-    fn waits_can_be_added_to_now(secs in any::<u64>()) {
+        fn waits_can_be_added_to_now(secs in any::<u64>()) {
         let mut h = HeaderMap::new();
         h.insert("retry-after", secs.to_string().parse().unwrap());
         let wait = retry_after(&h).unwrap();
@@ -155,7 +154,6 @@ fn decompression_bombs_are_refused() {
 }
 
 #[test]
-#[ignore = "finding F11: one malformed listing discards the whole search"]
 fn one_malformed_listing_does_not_lose_the_others() {
     let good = json!({"listing": {"price": {"amount": 1, "currency": "divine"}}, "item": {}});
     for bad in [

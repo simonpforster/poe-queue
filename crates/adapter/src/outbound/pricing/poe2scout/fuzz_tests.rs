@@ -78,7 +78,6 @@ proptest! {
 }
 
 #[test]
-#[ignore = "finding F16: one malformed item discards the whole catalogue"]
 fn one_malformed_item_does_not_lose_the_others() {
     for bad in [
         json!({"CategoryApiId": "currency", "Text": "Bad", "ApiId": "bad", "CurrentPrice": ""}),
@@ -87,8 +86,8 @@ fn one_malformed_item_does_not_lose_the_others() {
         json!({"CategoryApiId": "currency", "Text": null, "ApiId": "bad"}),
     ] {
         let good = json!({"CategoryApiId": "currency", "Text": "Divine Orb", "ApiId": "divine", "CurrentPrice": 310.5});
-        let body = json!([good, bad]).to_string();
-        let items: Result<Vec<ItemDto>, _> = serde_json::from_str(&body);
+        let items = parse_items(vec![good, bad.clone()]);
         assert!(items.is_ok(), "{bad}: {}", items.err().unwrap());
+        assert!(!items.unwrap().is_empty(), "{bad}");
     }
 }

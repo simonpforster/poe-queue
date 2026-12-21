@@ -567,7 +567,6 @@ async fn concurrent_queue_changes_keep_positions_contiguous() {
 // --- Findings: each fails until its fix lands. ---
 
 #[tokio::test]
-#[ignore = "finding F14: SQLite refuses LIKE patterns over 50,000 bytes, giving a 500"]
 async fn long_searches_are_not_server_errors() {
     let app = spawn().await;
     seed_item(&app, "divine", "Divine Orb", 300.0).await; // LIKE only runs against rows
@@ -578,16 +577,14 @@ async fn long_searches_are_not_server_errors() {
 }
 
 #[tokio::test]
-#[ignore = "finding F15: a NUL ends the LIKE pattern early, so it matches everything"]
 async fn a_nul_in_a_search_does_not_match_everything() {
     let app = spawn().await;
-    seed_item(&app, "divine", "Divine Orb", 300.0).await;
+    seed_item(&app, "divine", "Zorb Stone", 300.0).await;
     let page = app.page("/items?q=%00zzz", None).await;
-    assert!(!page.contains("Divine Orb"));
+    assert!(!page.contains("Zorb Stone"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "finding F1: concurrent joins overwrite each other's member list"]
 async fn concurrent_joins_all_count() {
     let app = std::sync::Arc::new(spawn_with(|c| c.trusted_proxy_hops = 1).await);
     let owner = register_from(&app, 0).await;
@@ -626,7 +623,6 @@ async fn concurrent_joins_all_count() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "finding F1: a concurrent save brings back a kicked member"]
 async fn a_kicked_member_stays_out() {
     let app = std::sync::Arc::new(spawn().await);
     let owner = app.register("Owner", "owner@example.test").await;
@@ -667,7 +663,6 @@ async fn a_kicked_member_stays_out() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "finding F1: a concurrent save recreates a deleted group"]
 async fn a_deleted_group_stays_deleted() {
     let app = std::sync::Arc::new(spawn().await);
     let owner = app.register("Owner", "owner@example.test").await;
@@ -852,7 +847,6 @@ async fn invisible_group_names_are_refused() {
 }
 
 #[tokio::test]
-#[ignore = "finding F19: sockets accept 12 MB messages, though clients never send any"]
 async fn huge_socket_messages_close_the_socket() {
     let app = spawn().await;
     let alice = app.register("Alice", "alice@example.test").await;
@@ -881,7 +875,6 @@ async fn huge_socket_messages_close_the_socket() {
 }
 
 #[tokio::test]
-#[ignore = "finding F17: tiny prices show as 0 and huge ones as inf"]
 async fn extreme_prices_are_shown_sensibly() {
     let app = spawn().await;
     seed_item(&app, "tiny", "Tiny Shard", 0.004).await;
@@ -896,7 +889,6 @@ async fn extreme_prices_are_shown_sensibly() {
 }
 
 #[tokio::test]
-#[ignore = "finding F18: purchased entries can still be edited; they should be refused"]
 async fn purchased_entries_cannot_be_edited() {
     let app = spawn().await;
     let alice = app.register("Alice", "alice@example.test").await;

@@ -181,21 +181,18 @@ proptest! {
 }
 
 #[test]
-#[ignore = "finding F17: the median of two huge prices overflows"]
 fn buy_prices_are_finite() {
     let p = typical_buy_price(&[1.7e308, 1.7e308]).unwrap();
     assert!(p.is_finite(), "{p}");
 }
 
 #[test]
-#[ignore = "finding F12: signed hex such as %+1 is decoded"]
 fn percent_escapes_need_two_hex_digits() {
     let url = "https://www.pathofexile.com/trade2/search/poe2/x%+1/abc";
     assert!(TradeSearchLink::parse(url).is_err());
 }
 
 #[test]
-#[ignore = "finding F9: dot segments escape the trade API path"]
 fn dot_segments_are_not_leagues() {
     for l in ["..", ".", "%2E%2E"] {
         let url = format!("https://www.pathofexile.com/trade2/search/poe2/{l}/abc");

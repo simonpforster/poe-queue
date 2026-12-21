@@ -241,8 +241,7 @@ proptest! {
     }
 
     #[test]
-    #[ignore = "finding F18: purchased entries can still be edited; they should be refused"]
-    fn purchased_entries_cannot_be_edited(ops in ops()) {
+        fn purchased_entries_cannot_be_edited(ops in ops()) {
         run(ops, true);
     }
 }
