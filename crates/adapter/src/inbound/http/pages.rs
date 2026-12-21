@@ -4,9 +4,10 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 
 use poe_queue_application::port::inbound::auth::AuthenticatedUser;
-use poe_queue_application::port::inbound::group::{GroupView, QueryGroups};
+use poe_queue_application::port::inbound::group::{AuditView, GroupView, MemberView, QueryGroups};
 use poe_queue_domain::audit::value::AuditAction;
 use poe_queue_domain::group::value::{Role, Visibility};
+use poe_queue_domain::user::value::UserId;
 
 use super::error::AppError;
 use super::queue::{AddResultRow, BoardRows};
@@ -167,32 +168,13 @@ impl GroupPage {
         let self_id = user.as_ref().map(|u| u.user_id.clone());
         Self {
             id: view.id.as_uuid().to_string(),
-            name: view.name,
             is_public: view.visibility == Visibility::Public,
-            invite_code: view.invite_code,
             can_modify: view.access.can_modify(),
             is_owner: view.access.is_owner(),
-            members: view
-                .members
-                .into_iter()
-                .map(|m| MemberRow {
-                    is_self: self_id.as_ref() == Some(&m.user_id),
-                    user_id: m.user_id.as_uuid().to_string(),
-                    display_name: m.display_name,
-                    is_owner: m.role == Role::Owner,
-                })
-                .collect(),
-            audit: view
-                .audit
-                .into_iter()
-                .map(|a| AuditRow {
-                    actor_name: a.actor_name,
-                    label: audit_label(a.action),
-                    details: a.details,
-                    timestamp: a.created_at.to_rfc3339(),
-                    display_time: a.created_at.format("%Y-%m-%d %H:%M UTC").to_string(),
-                })
-                .collect(),
+            members: member_rows(view.members, self_id.as_ref()),
+            audit: audit_rows(view.audit),
+            name: view.name,
+            invite_code: view.invite_code,
             user,
             error,
             board,
@@ -201,6 +183,58 @@ impl GroupPage {
             min_query_len: MIN_QUERY_LEN,
         }
     }
+}
+
+/// The parts of the group page that change while it is open, pushed to
+/// viewers over the WebSocket. Field names match `GroupPage` because both
+/// render the same partials.
+#[derive(Template)]
+#[template(path = "partials/live.html")]
+pub struct GroupLive {
+    pub id: String,
+    pub invite_code: Option<String>,
+    pub is_owner: bool,
+    pub members: Vec<MemberRow>,
+    pub audit: Vec<AuditRow>,
+    pub board: BoardRows,
+}
+
+impl GroupLive {
+    pub fn from_view(view: GroupView, viewer: Option<&UserId>, board: BoardRows) -> Self {
+        Self {
+            id: view.id.as_uuid().to_string(),
+            is_owner: view.access.is_owner(),
+            members: member_rows(view.members, viewer),
+            audit: audit_rows(view.audit),
+            invite_code: view.invite_code,
+            board,
+        }
+    }
+}
+
+fn member_rows(members: Vec<MemberView>, viewer: Option<&UserId>) -> Vec<MemberRow> {
+    members
+        .into_iter()
+        .map(|m| MemberRow {
+            is_self: viewer == Some(&m.user_id),
+            user_id: m.user_id.as_uuid().to_string(),
+            display_name: m.display_name,
+            is_owner: m.role == Role::Owner,
+        })
+        .collect()
+}
+
+fn audit_rows(audit: Vec<AuditView>) -> Vec<AuditRow> {
+    audit
+        .into_iter()
+        .map(|a| AuditRow {
+            actor_name: a.actor_name,
+            label: audit_label(a.action),
+            details: a.details,
+            timestamp: a.created_at.to_rfc3339(),
+            display_time: a.created_at.format("%Y-%m-%d %H:%M UTC").to_string(),
+        })
+        .collect()
 }
 
 fn audit_label(action: AuditAction) -> &'static str {

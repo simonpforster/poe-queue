@@ -5,10 +5,13 @@ use poe_queue_application::usecase::group::GroupUseCase;
 use poe_queue_application::usecase::item::ItemUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
 
+use crate::outbound::realtime::GroupBroadcaster;
+
 #[derive(Clone)]
 pub struct AppState {
     pub auth: Arc<AuthUseCase>,
     pub groups: Arc<GroupUseCase>,
     pub items: Arc<ItemUseCase>,
     pub queue: Arc<QueueUseCase>,
+    pub events: Arc<GroupBroadcaster>,
 }

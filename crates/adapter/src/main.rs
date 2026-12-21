@@ -27,6 +27,7 @@ use crate::outbound::persistence::item_repo::SqliteItemRepository;
 use crate::outbound::persistence::queue_repo::SqliteQueueRepository;
 use crate::outbound::persistence::user_repo::SqliteUserRepository;
 use crate::outbound::pricing::poe2scout::Poe2ScoutClient;
+use crate::outbound::realtime::GroupBroadcaster;
 use crate::password::Argon2PasswordHasher;
 use crate::state::AppState;
 
@@ -88,6 +89,7 @@ async fn main() {
             .expect("failed to build PoE2 Scout client"),
     );
     let password_hasher = Arc::new(Argon2PasswordHasher);
+    let events = Arc::new(GroupBroadcaster::new());
 
     // Wire use cases
     let auth_use_case = Arc::new(AuthUseCase::new(user_repo.clone(), password_hasher));
@@ -95,17 +97,24 @@ async fn main() {
         group_repo.clone(),
         user_repo.clone(),
         audit_repo.clone(),
+        events.clone(),
     ));
     let refresh_every = std::time::Duration::from_secs(config.price_refresh_minutes * 60);
     // Prices count as stale once a scheduled refresh has been missed.
     let stale_after = chrono::Duration::minutes(config.price_refresh_minutes as i64 * 2);
-    let item_use_case = Arc::new(ItemUseCase::new(item_repo.clone(), pricing, stale_after));
+    let item_use_case = Arc::new(ItemUseCase::new(
+        item_repo.clone(),
+        pricing,
+        events.clone(),
+        stale_after,
+    ));
     let queue_use_case = Arc::new(QueueUseCase::new(
         group_repo,
         queue_repo,
         item_repo,
         user_repo,
         audit_repo,
+        events.clone(),
         stale_after,
     ));
 
@@ -118,6 +127,7 @@ async fn main() {
         groups: group_use_case,
         items: item_use_case,
         queue: queue_use_case,
+        events,
     };
 
     // Build router

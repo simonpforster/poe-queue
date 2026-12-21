@@ -1,0 +1,15 @@
+<div class="card" id="activity">
+  <h2>Activity</h2>
+  {% if audit.is_empty() %}
+    <p class="dim">No activity yet.</p>
+  {% else %}
+  <ul class="list">
+    {% for a in audit %}
+    <li>
+      <strong>{{ a.actor_name }}</strong> {{ a.label }}{% if let Some(d) = a.details %} <span class="dim">&middot; {{ d }}</span>{% endif %}
+      <time class="dim small" datetime="{{ a.timestamp }}" style="float:right">{{ a.display_time }}</time>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>

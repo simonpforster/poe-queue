@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use chrono::Duration;
 use poe_queue_domain::audit::entity::AuditEntry;
 use poe_queue_domain::audit::value::AuditAction;
+use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::item::value::PoeItemId;
@@ -20,6 +21,7 @@ use crate::port::inbound::queue::{
     BoardView, EntryEdit, EntryView, ManageQueue, NewEntry, QueryQueue, QueueServiceError,
 };
 use crate::port::outbound::audit_repo::AuditRepository;
+use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::group_repo::GroupRepository;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
@@ -41,6 +43,7 @@ pub struct QueueUseCase {
     items: Arc<dyn ItemRepository>,
     users: Arc<dyn UserRepository>,
     audit: Arc<dyn AuditRepository>,
+    events: Arc<dyn EventPublisher>,
     stale_after: Duration,
     /// Serialises read-modify-write cycles per group within this process.
     locks: Mutex<HashMap<GroupId, Arc<tokio::sync::Mutex<()>>>>,
@@ -53,6 +56,7 @@ impl QueueUseCase {
         items: Arc<dyn ItemRepository>,
         users: Arc<dyn UserRepository>,
         audit: Arc<dyn AuditRepository>,
+        events: Arc<dyn EventPublisher>,
         stale_after: Duration,
     ) -> Self {
         Self {
@@ -61,6 +65,7 @@ impl QueueUseCase {
             items,
             users,
             audit,
+            events,
             stale_after,
             locks: Mutex::new(HashMap::new()),
         }
@@ -108,6 +113,9 @@ impl QueueUseCase {
         if let Err(e) = self.audit.append(&entry).await {
             warn!(%action, error = %e, "failed to write audit entry");
         }
+        self.events.publish(DomainEvent::QueueChanged {
+            group_id: queue.group_id().clone(),
+        });
         Ok(())
     }
 
@@ -364,6 +372,7 @@ mod tests {
     use poe_queue_domain::user::entity::User;
 
     use super::*;
+    use crate::port::outbound::events::RecordedEvents;
 
     #[derive(Default)]
     struct Groups(StdMutex<HashMap<GroupId, Group>>);
@@ -496,6 +505,7 @@ mod tests {
     struct Fixture {
         uc: QueueUseCase,
         audit: Arc<Audit>,
+        events: Arc<RecordedEvents>,
         group: GroupId,
         owner: UserId,
         hh: PoeItemId,
@@ -510,17 +520,20 @@ mod tests {
         let hh = priced("unique/hh", "Headhunter", 120_000.0);
         let hh_id = hh.id().clone();
         let audit = Arc::new(Audit::default());
+        let events = Arc::new(RecordedEvents::default());
         let uc = QueueUseCase::new(
             groups,
             Arc::new(Queues::default()),
             Arc::new(Items(vec![divine, hh])),
             Arc::new(Users),
             audit.clone(),
+            events.clone(),
             Duration::minutes(60),
         );
         Fixture {
             uc,
             audit,
+            events,
             group: group.id().clone(),
             owner,
             hh: hh_id,
@@ -623,10 +636,12 @@ mod tests {
         assert_eq!(*last.action(), AuditAction::QueueReordered);
         assert_eq!(last.details(), Some("B: #2 \u{2192} #1"));
 
-        // A no-op move writes nothing.
+        // A no-op move writes and publishes nothing.
         let before = f.audit.0.lock().unwrap().len();
+        f.events.take();
         f.uc.move_entry(&f.owner, &f.group, &b, 0).await.unwrap();
         assert_eq!(f.audit.0.lock().unwrap().len(), before);
+        assert!(f.events.take().is_empty());
 
         f.uc.mark_purchased(&f.owner, &f.group, &b).await.unwrap();
         f.uc.demote(&f.owner, &f.group, &a).await.unwrap();
@@ -637,6 +652,10 @@ mod tests {
 
         f.uc.promote(&f.owner, &f.group, &a).await.unwrap();
         f.uc.remove(&f.owner, &f.group, &b).await.unwrap();
+        let changed = DomainEvent::QueueChanged {
+            group_id: f.group.clone(),
+        };
+        assert_eq!(f.events.take(), vec![changed; 4]);
         let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
         assert_eq!(board.queued.len(), 1);
         assert!(board.purchased.is_empty());
@@ -671,6 +690,11 @@ mod tests {
                 QueueError::InvalidTradeLink { .. }
             ))
         ));
+
+        assert!(
+            f.events.take().is_empty(),
+            "rejected changes publish nothing"
+        );
 
         let id =
             f.uc.add(

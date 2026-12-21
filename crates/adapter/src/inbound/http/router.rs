@@ -8,6 +8,7 @@ use tower_http::trace::TraceLayer;
 use super::auth;
 use super::groups;
 use super::items;
+use super::live;
 use super::middleware::{auth_optional, auth_required};
 use super::pages;
 use super::queue;
@@ -30,6 +31,7 @@ pub fn build_router(state: AppState) -> Router {
     // access) and price check needs no account.
     let optional_auth = Router::new()
         .route("/groups/{id}", get(queue::view_group))
+        .route("/groups/{id}/ws", get(live::group_socket))
         .route("/items", get(items::search_items))
         .layer(middleware::from_fn(auth_optional));
 

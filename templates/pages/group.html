@@ -11,9 +11,10 @@
   {% endif %}
 {% endblock %}
 {% block content %}
-<div class="row" style="margin-bottom:1rem">
+<div class="row" style="margin-bottom:1rem" data-live="/groups/{{ id }}/ws">
   <h1 style="margin:0">{{ name }}</h1>
   <span class="badge">{% if is_public %}public{% else %}private{% endif %}</span>
+  <span class="badge" id="live-status" hidden>offline</span>
 </div>
 
 {% if let Some(msg) = error %}
@@ -51,36 +52,9 @@
 </section>
 {% endif %}
 
-{% if let Some(code) = invite_code %}
-<div class="card">
-  <h2>Invite code</h2>
-  <div class="row">
-    <code class="code">{{ code }}</code>
-    {% if is_owner %}
-    <form method="post" action="/groups/{{ id }}/invite/regenerate" class="inline" onsubmit="return confirm('Regenerate the invite code? The old code will stop working.')">
-      <button type="submit" class="btn btn-secondary btn-sm">Regenerate</button>
-    </form>
-    {% endif %}
-  </div>
-</div>
-{% endif %}
+{% include "partials/invite.html" %}
 
-<div class="card">
-  <h2>Members ({{ members.len() }})</h2>
-  <ul class="list">
-    {% for m in members %}
-    <li class="row">
-      <span>{{ m.display_name }}{% if m.is_self %} <span class="dim">(you)</span>{% endif %}</span>
-      {% if m.is_owner %}<span class="badge">owner</span>{% endif %}
-      {% if is_owner && !m.is_self %}
-      <form method="post" action="/groups/{{ id }}/members/{{ m.user_id }}/kick" class="inline push" onsubmit="return confirm('Remove this member from the group?')">
-        <button type="submit" class="btn btn-secondary btn-sm">Kick</button>
-      </form>
-      {% endif %}
-    </li>
-    {% endfor %}
-  </ul>
-</div>
+{% include "partials/members.html" %}
 
 {% if is_owner %}
 <div class="card">
@@ -105,19 +79,5 @@
 </form>
 {% endif %}
 
-<div class="card">
-  <h2>Activity</h2>
-  {% if audit.is_empty() %}
-    <p class="dim">No activity yet.</p>
-  {% else %}
-  <ul class="list">
-    {% for a in audit %}
-    <li>
-      <strong>{{ a.actor_name }}</strong> {{ a.label }}{% if let Some(d) = a.details %} <span class="dim">&middot; {{ d }}</span>{% endif %}
-      <time class="dim small" datetime="{{ a.timestamp }}" style="float:right">{{ a.display_time }}</time>
-    </li>
-    {% endfor %}
-  </ul>
-  {% endif %}
-</div>
+{% include "partials/activity.html" %}
 {% endblock %}
