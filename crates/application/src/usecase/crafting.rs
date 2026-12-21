@@ -32,6 +32,9 @@ const PERFECT_JEWELLERS_ORB: &str = "perfect-jewellers-orb";
 const VAAL_ORB: &str = "vaal";
 /// Trade prices in exalted need no conversion.
 const EXALTED: &str = "exalted";
+/// How long an unknown gem's record outlives its last search. Gems still
+/// queued are searched again long before this.
+const UNKNOWN_KEPT_FOR: Duration = Duration::days(1);
 
 impl From<RepoError> for CraftServiceError {
     fn from(e: RepoError) -> Self {
@@ -114,8 +117,8 @@ impl GemCraftUseCase {
             }))
     }
 
-    /// Search trade and store the result. An unknown gem is stored too, so
-    /// it isn't searched again until the cache expires.
+    /// Search trade without storing the result. An unknown gem gives a record
+    /// that says so.
     async fn search(
         &self,
         league: &League,
@@ -157,18 +160,40 @@ impl GemCraftUseCase {
             },
             Err(e) => return Ok(Err(e)),
         };
-        self.gem_prices.save(&record).await?;
+        Ok(Ok(record))
+    }
+
+    /// Store a search for `target`, and its image on the entries for it.
+    async fn store(
+        &self,
+        target: &GemTarget,
+        record: &GemPriceRecord,
+    ) -> Result<(), CraftServiceError> {
+        self.gem_prices.save(record).await?;
         if let Some(icon) = &record.icon {
             remember_found(self.queues.as_ref(), icon, |in_league, e| {
-                in_league == league
+                *in_league == record.league
                     && e.custom_name()
                         .and_then(GemTarget::from_entry_name)
                         .is_some_and(|t| t.key() == target.key())
             })
             .await?;
         }
-        info!(%league, gem = %record.target, price = ?record.price_exalted, "gem trade price stored");
-        Ok(Ok(record))
+        info!(league = %record.league, gem = %record.target, price = ?record.price_exalted, "gem trade price stored");
+        Ok(())
+    }
+
+    /// Search for a gem in someone's queue and store the outcome, unknown
+    /// gems included, so the queue can say so.
+    async fn search_and_store(
+        &self,
+        league: &League,
+        target: &GemTarget,
+    ) -> Result<Result<(), TradeError>, CraftServiceError> {
+        match self.search(league, target).await? {
+            Ok(record) => Ok(Ok(self.store(target, &record).await?)),
+            Err(e) => Ok(Err(e)),
+        }
     }
 
     async fn inputs(
@@ -223,6 +248,11 @@ impl CompareGemCraft for GemCraftUseCase {
         if stale && lookup == TradeLookup::IfStale {
             match self.search(league, target).await? {
                 Ok(mut r) => {
+                    // Anyone can ask for any name, so a made-up one must not
+                    // add a row.
+                    if r.known || record.is_some() {
+                        self.store(target, &r).await?;
+                    }
                     // The cache keeps the last image when a search has none.
                     r.icon = r.icon.or(record.and_then(|old| old.icon));
                     record = Some(r)
@@ -291,8 +321,8 @@ impl RefreshGemPrices for GemCraftUseCase {
         if self.fresh_record(league, target).await?.is_some() {
             return Ok(false);
         }
-        match self.search(league, target).await? {
-            Ok(_) => {
+        match self.search_and_store(league, target).await? {
+            Ok(()) => {
                 self.events.publish(DomainEvent::PricesRefreshed);
                 Ok(true)
             }
@@ -304,6 +334,9 @@ impl RefreshGemPrices for GemCraftUseCase {
     }
 
     async fn refresh_queued(&self) -> Result<usize, CraftServiceError> {
+        self.gem_prices
+            .delete_unknown_before(Utc::now() - UNKNOWN_KEPT_FOR)
+            .await?;
         let mut seen = HashSet::new();
         let mut searched = 0;
         for (league, name) in self.queues.open_custom_names().await? {
@@ -315,8 +348,8 @@ impl RefreshGemPrices for GemCraftUseCase {
             {
                 continue;
             }
-            match self.search(&league, &target).await? {
-                Ok(_) => searched += 1,
+            match self.search_and_store(&league, &target).await? {
+                Ok(()) => searched += 1,
                 Err(TradeError::RateLimited { retry_after_secs }) => {
                     info!(
                         retry_after_secs,
@@ -339,6 +372,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
+    use chrono::DateTime;
     use poe_queue_domain::crafting::gem::GemKind;
     use poe_queue_domain::group::value::GroupId;
     use poe_queue_domain::item::category::ItemCategory;
@@ -383,6 +417,13 @@ mod tests {
                 .lock()
                 .unwrap()
                 .insert((r.league.clone(), r.target.key()), r.clone());
+            Ok(())
+        }
+        async fn delete_unknown_before(&self, cutoff: DateTime<Utc>) -> Result<(), RepoError> {
+            self.0
+                .lock()
+                .unwrap()
+                .retain(|_, r| r.known || r.fetched_at >= cutoff);
             Ok(())
         }
     }
@@ -653,10 +694,10 @@ mod tests {
                 .unwrap();
         assert_eq!(v.problem, Some(TradeProblem::UnknownGem));
         assert_eq!(v.search_url, None);
-        f.uc.compare(&l(), &gem("Not A Gem"), TradeLookup::IfStale)
-            .await
-            .unwrap();
-        assert_eq!(f.searches(), 1, "unknown names are cached too");
+        assert!(
+            f.gem_prices.0.lock().unwrap().is_empty(),
+            "a name anyone can type isn't stored"
+        );
 
         let v =
             f.uc.compare(&l(), &gem("Arc"), TradeLookup::IfStale)
@@ -714,6 +755,33 @@ mod tests {
                 .await
                 .unwrap();
         assert!(v.buy.is_some());
+    }
+
+    #[tokio::test]
+    async fn unknown_gems_in_queues_are_stored_until_they_leave() {
+        let f = fixture(false, vec![]).await;
+        assert!(f.uc.refresh_one(&l(), &gem("Not A Gem")).await.unwrap());
+        assert!(!f.uc.refresh_one(&l(), &gem("Not A Gem")).await.unwrap());
+        let cached = || async {
+            f.uc.compare(&l(), &gem("Not A Gem"), TradeLookup::CachedOnly)
+                .await
+                .unwrap()
+                .problem
+        };
+        f.uc.refresh_queued().await.unwrap();
+        assert_eq!(cached().await, Some(TradeProblem::UnknownGem));
+
+        f.uc.refresh_one(&l(), &gem("Spark")).await.unwrap();
+        for r in f.gem_prices.0.lock().unwrap().values_mut() {
+            r.fetched_at -= Duration::days(2);
+        }
+        f.uc.refresh_queued().await.unwrap();
+        assert_eq!(cached().await, Some(TradeProblem::NotSearched));
+        assert_eq!(
+            f.gem_prices.0.lock().unwrap().len(),
+            1,
+            "old prices of real gems stay"
+        );
     }
 
     #[tokio::test]

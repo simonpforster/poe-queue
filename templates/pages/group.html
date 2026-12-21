@@ -1,15 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ name }} - poe-queue{% endblock %}
-{% block nav_user %}
-  {% if let Some(u) = user %}
-    <span style="font-size:0.875rem">{{ u.display_name }}</span>
-    <form method="post" action="/logout" class="inline">
-      <button type="submit" class="btn btn-secondary btn-sm">Logout</button>
-    </form>
-  {% else %}
-    <a href="/login" class="btn btn-secondary btn-sm">Login</a>
-  {% endif %}
-{% endblock %}
+{% import "partials/nav_user.html" as nav %}
+{% block nav_user %}{% call nav::or_login(user) %}{% endcall %}{% endblock %}
 {% import "partials/leagues.html" as leagues %}
 {% block content %}
 <div class="row" style="margin-bottom:1rem" data-live="/groups/{{ id }}/ws">
@@ -19,9 +11,7 @@
   <span class="badge" id="live-status" hidden>offline</span>
 </div>
 
-{% if let Some(msg) = error %}
-  <p class="error" role="alert">{{ msg }}</p>
-{% endif %}
+{% include "partials/error.html" %}
 
 {% if !can_modify %}
   <div class="card"><p class="dim">You are viewing this public group read-only. Ask a member for an invite link to join.</p></div>
@@ -74,14 +64,14 @@
     {% call leagues::select(leagues, league, "", "") %}{% endcall %}
     <button type="submit" class="btn btn-sm">Save</button>
   </form>
-  <form method="post" action="/groups/{{ id }}/delete" onsubmit="return confirm('Delete this group and all its data? This cannot be undone.')">
+  <form method="post" action="/groups/{{ id }}/delete" data-confirm="Delete this group and all its data? This cannot be undone.">
     <button type="submit" class="btn btn-sm">Delete group</button>
   </form>
 </div>
 {% endif %}
 
 {% if can_modify %}
-<form method="post" action="/groups/{{ id }}/leave" style="margin-bottom:1rem" onsubmit="return confirm('Leave this group?')">
+<form method="post" action="/groups/{{ id }}/leave" style="margin-bottom:1rem" data-confirm="Leave this group?">
   <button type="submit" class="btn btn-secondary btn-sm">Leave group</button>
 </form>
 {% endif %}

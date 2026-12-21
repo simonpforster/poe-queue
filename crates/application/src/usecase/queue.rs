@@ -564,6 +564,9 @@ mod tests {
     struct Groups(StdMutex<HashMap<GroupId, Group>>);
     #[async_trait]
     impl GroupRepository for Groups {
+        async fn create(&self, g: &Group) -> Result<(), RepoError> {
+            self.save(g).await
+        }
         async fn save(&self, g: &Group) -> Result<(), RepoError> {
             self.0.lock().unwrap().insert(g.id().clone(), g.clone());
             Ok(())

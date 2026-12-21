@@ -11,6 +11,8 @@ pub enum QueueError {
         from: QueueStatus,
         action: &'static str,
     },
+    #[error("purchased items can't be edited: undo the purchase first")]
+    EditPurchased,
     #[error("choose an item or enter a name")]
     MissingItem,
     #[error("name must be at most {max} characters")]

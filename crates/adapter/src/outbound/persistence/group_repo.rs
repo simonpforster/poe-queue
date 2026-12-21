@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use sqlx::{AssertSqlSafe, SqlitePool};
+use sqlx::{AssertSqlSafe, SqliteConnection, SqlitePool};
 
 use poe_queue_application::port::outbound::group_repo::GroupRepository;
 use poe_queue_application::port::outbound::RepoError;
@@ -81,18 +81,13 @@ impl SqliteGroupRepository {
 
 #[async_trait]
 impl GroupRepository for SqliteGroupRepository {
-    async fn save(&self, group: &Group) -> Result<(), RepoError> {
+    async fn create(&self, group: &Group) -> Result<(), RepoError> {
         let id = group.id().as_uuid().to_string();
         let mut tx = self.pool.begin().await.map_err(db_err)?;
 
         sqlx::query(
             "INSERT INTO groups (id, name, invite_code, visibility, league, created_at)
-             VALUES (?, ?, ?, ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                invite_code = excluded.invite_code,
-                visibility = excluded.visibility,
-                league = excluded.league",
+             VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(group.name())
@@ -103,6 +98,30 @@ impl GroupRepository for SqliteGroupRepository {
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
+        insert_members(&mut tx, group).await?;
+
+        tx.commit().await.map_err(db_err)
+    }
+
+    async fn save(&self, group: &Group) -> Result<(), RepoError> {
+        let id = group.id().as_uuid().to_string();
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+
+        let updated = sqlx::query(
+            "UPDATE groups SET name = ?, invite_code = ?, visibility = ?, league = ?
+             WHERE id = ?",
+        )
+        .bind(group.name())
+        .bind(group.invite_code())
+        .bind(group.visibility().to_string())
+        .bind(group.league().as_str())
+        .bind(&id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if updated.rows_affected() == 0 {
+            return Err(RepoError::NotFound);
+        }
 
         // Groups are small (2-6 members): replacing the member set is simplest.
         sqlx::query("DELETE FROM group_members WHERE group_id = ?")
@@ -111,19 +130,7 @@ impl GroupRepository for SqliteGroupRepository {
             .await
             .map_err(db_err)?;
 
-        for m in group.members() {
-            sqlx::query(
-                "INSERT INTO group_members (group_id, user_id, role, joined_at)
-                 VALUES (?, ?, ?, ?)",
-            )
-            .bind(&id)
-            .bind(m.user_id().as_uuid().to_string())
-            .bind(m.role().to_string())
-            .bind(m.joined_at().to_rfc3339())
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        }
+        insert_members(&mut tx, group).await?;
 
         tx.commit().await.map_err(db_err)
     }
@@ -166,6 +173,23 @@ impl GroupRepository for SqliteGroupRepository {
             .map_err(db_err)?;
         Ok(())
     }
+}
+
+async fn insert_members(conn: &mut SqliteConnection, group: &Group) -> Result<(), RepoError> {
+    for m in group.members() {
+        sqlx::query(
+            "INSERT INTO group_members (group_id, user_id, role, joined_at)
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(group.id().as_uuid().to_string())
+        .bind(m.user_id().as_uuid().to_string())
+        .bind(m.role().to_string())
+        .bind(m.joined_at().to_rfc3339())
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    }
+    Ok(())
 }
 
 #[derive(sqlx::FromRow)]
