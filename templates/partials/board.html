@@ -1,28 +1,19 @@
-{%- macro act(url, action, label, confirm_msg) -%}
-<form method="post" action="{{ url }}/{{ action }}" class="inline" fx-action="{{ url }}/{{ action }}" fx-method="post" fx-target="#board" fx-swap="innerHTML"{% if !confirm_msg.is_empty() %} onsubmit="return confirm('{{ confirm_msg }}')"{% endif %}><button type="submit" class="btn btn-secondary btn-sm">{{ label }}</button></form>
+{#- One form per entry: each button posts to its own action with formaction,
+    which app.js also applies to fixi requests. -#}
+{%- macro actions_open(url, default) -%}
+<form method="post" action="{{ url }}/{{ default }}" class="inline" fx-action="{{ url }}/{{ default }}" fx-method="post" fx-target="#board" fx-swap="innerHTML">
 {%- endmacro -%}
 
-{%- macro entry_main(e) -%}
-{% if e.icon_url.is_empty() %}<span class="item-icon"></span>{% else %}<img class="item-icon" src="{{ e.icon_url }}" alt="" width="32" height="32" loading="lazy">{% endif %}
-<div class="entry-main">
-  <strong class="entry-name">{{ e.display_name }}</strong>
-  {%- if let Some(n) = e.item_name %} <span class="dim small">{{ n }}</span>{% else if let Some(b) = e.base_type %} <span class="dim small">{{ b }}</span>{% endif %}
-  {%- if let Some(link) = e.trade_link %} <a href="{{ link }}" class="small" target="_blank" rel="noopener noreferrer nofollow">trade &#8599;</a>{% endif %}
-  {% if let Some(n) = e.notes %}<div class="small">{{ n }}</div>{% endif %}
-  <div class="small dim">added by {{ e.added_by }}</div>
-</div>
-<span class="price{% if e.stale %} stale{% endif %}"{% if let Some(x) = e.price_exact %} title="{{ x }}{% if e.stale %} (may be out of date){% endif %}"{% endif %}>{% if let Some(p) = e.price %}{{ p.amount }} <img class="cur" src="{{ p.icon() }}" alt="{{ p.name() }}" width="20" height="20">{% endif %}</span>
+{%- macro act(url, action, label) -%}
+<button formaction="{{ url }}/{{ action }}" class="btn btn-secondary btn-sm"{% if action == "remove" %} onclick="return confirm('Remove this item?')"{% endif %}>{{ label }}</button>
 {%- endmacro -%}
+
+{%- import "partials/entry.html" as entry -%}
 
 {%- macro edit_form(e) -%}
-<details class="edit" data-keep="{{ e.url }}">
+<details class="edit" data-keep="{{ e.url }}" data-edit="{{ e.url }}/edit">
   <summary class="small">Edit</summary>
-  <form method="post" action="{{ e.url }}/edit" fx-action="{{ e.url }}/edit" fx-method="post" fx-target="#board" fx-swap="innerHTML">
-    <div class="form-group"><label>Name</label><input type="text" name="custom_name" value="{{ e.custom_name }}" maxlength="64"{% if e.name_required %} required{% else %} placeholder="Leave blank to use the item name"{% endif %}></div>
-    <div class="form-group"><label>Trade link</label><input type="url" name="trade_link" value="{% if let Some(l) = e.trade_link %}{{ l }}{% endif %}" maxlength="500" placeholder="https://www.pathofexile.com/trade2/..."></div>
-    <div class="form-group"><label>Notes</label><textarea name="notes" maxlength="500" rows="2">{% if let Some(n) = e.notes %}{{ n }}{% endif %}</textarea></div>
-    <button type="submit" class="btn btn-sm">Save</button>
-  </form>
+  <p class="small"><a href="{{ e.url }}/edit">Open the edit form</a></p>
 </details>
 {%- endmacro -%}
 
@@ -41,14 +32,15 @@
     <li class="entry" data-move-url="{{ e.url }}/move">
       {% if board.can_modify %}<span class="drag-handle" title="Drag to reorder" aria-hidden="true">&#8942;&#8942;</span>{% endif %}
       <span class="pos">{{ loop.index }}</span>
-      {% call entry_main(e) %}{% endcall %}
+      {% call entry::main(e) %}{% endcall %}
       {% if board.can_modify %}
       <div class="entry-actions">
-        {% if let Some(to) = e.up_to %}<form method="post" action="{{ e.url }}/move" class="inline" fx-action="{{ e.url }}/move" fx-method="post" fx-target="#board" fx-swap="innerHTML"><input type="hidden" name="to" value="{{ to }}"><button type="submit" class="btn btn-secondary btn-sm" aria-label="Move up">&#8593;</button></form>{% endif %}
-        {% if let Some(to) = e.down_to %}<form method="post" action="{{ e.url }}/move" class="inline" fx-action="{{ e.url }}/move" fx-method="post" fx-target="#board" fx-swap="innerHTML"><input type="hidden" name="to" value="{{ to }}"><button type="submit" class="btn btn-secondary btn-sm" aria-label="Move down">&#8595;</button></form>{% endif %}
-        {% call act(e.url, "purchase", "Purchased", "") %}{% endcall %}
-        {% call act(e.url, "demote", "To staging", "") %}{% endcall %}
-        {% call act(e.url, "remove", "Remove", "Remove this item?") %}{% endcall %}
+        {% call actions_open(e.url, "purchase") %}{% endcall %}
+        {%- if let Some(to) = e.up_to %}<button formaction="{{ e.url }}/move" name="to" value="{{ to }}" class="btn btn-secondary btn-sm" aria-label="Move up">&#8593;</button>{% endif %}
+        {%- if let Some(to) = e.down_to %}<button formaction="{{ e.url }}/move" name="to" value="{{ to }}" class="btn btn-secondary btn-sm" aria-label="Move down">&#8595;</button>{% endif %}
+        {%- call act(e.url, "purchase", "Purchased") %}{% endcall %}
+        {%- call act(e.url, "demote", "To staging") %}{% endcall %}
+        {%- call act(e.url, "remove", "Remove") %}{% endcall %}</form>
         {% call edit_form(e) %}{% endcall %}
       </div>
       {% endif %}
@@ -66,11 +58,12 @@
   <ul class="list">
     {% for e in board.staged %}
     <li class="entry">
-      {% call entry_main(e) %}{% endcall %}
+      {% call entry::main(e) %}{% endcall %}
       {% if board.can_modify %}
       <div class="entry-actions">
-        {% call act(e.url, "promote", "Add to queue", "") %}{% endcall %}
-        {% call act(e.url, "remove", "Remove", "Remove this item?") %}{% endcall %}
+        {% call actions_open(e.url, "promote") %}{% endcall %}
+        {%- call act(e.url, "promote", "Add to queue") %}{% endcall %}
+        {%- call act(e.url, "remove", "Remove") %}{% endcall %}</form>
         {% call edit_form(e) %}{% endcall %}
       </div>
       {% endif %}
@@ -80,23 +73,25 @@
   {% endif %}
 </section>
 
-{% if !board.purchased.is_empty() %}
+{% if board.purchased_count > 0 %}
 <section class="card" id="purchased">
-  <details data-keep="purchased"{% if board.purchased.len() <= 5 %} open{% endif %}>
-    <summary><h2 style="display:inline">Purchased ({{ board.purchased.len() }})</h2></summary>
+  <details data-keep="purchased"{% if board.purchased_count <= 5 %} open{% endif %}>
+    <summary><h2 style="display:inline">Purchased ({{ board.purchased_count }})</h2></summary>
     <ul class="list">
       {% for e in board.purchased %}
       <li class="entry purchased">
-        {% call entry_main(e) %}{% endcall %}
+        {% call entry::main(e) %}{% endcall %}
         {% if board.can_modify %}
         <div class="entry-actions">
-          {% call act(e.url, "demote", "Undo", "") %}{% endcall %}
-          {% call act(e.url, "remove", "Remove", "Remove this item?") %}{% endcall %}
+          {% call actions_open(e.url, "demote") %}{% endcall %}
+          {%- call act(e.url, "demote", "Undo") %}{% endcall %}
+          {%- call act(e.url, "remove", "Remove") %}{% endcall %}</form>
         </div>
         {% endif %}
       </li>
       {% endfor %}
     </ul>
+    {% if board.purchased_count > board.purchased.len() %}<p class="small"><a href="{{ board.purchased_url }}">Show all {{ board.purchased_count }} purchased items</a></p>{% endif %}
   </details>
 </section>
 {% endif %}

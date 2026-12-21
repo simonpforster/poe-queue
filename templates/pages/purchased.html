@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{%- import "partials/entry.html" as entry -%}
+{% block title %}Purchased - {{ name }} - poe-queue{% endblock %}
+{% block nav_user %}
+  {% if let Some(u) = user %}
+    <span style="font-size:0.875rem">{{ u.display_name }}</span>
+    <form method="post" action="/logout" class="inline">
+      <button type="submit" class="btn btn-secondary btn-sm">Logout</button>
+    </form>
+  {% else %}
+    <a href="/login" class="btn btn-secondary btn-sm">Login</a>
+  {% endif %}
+{% endblock %}
+{% block content %}
+<p class="small"><a href="/groups/{{ id }}#purchased">&larr; Back to {{ name }}</a></p>
+<section class="card">
+  <h1>Purchased ({{ purchased.len() }})</h1>
+  {% if purchased.is_empty() %}
+    <p class="dim">Nothing purchased yet.</p>
+  {% else %}
+  <ul class="list">
+    {% for e in purchased %}
+    <li class="entry purchased">{% call entry::main(e) %}{% endcall %}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endblock %}

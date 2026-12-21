@@ -2,6 +2,7 @@ pub mod auth;
 pub mod error;
 pub mod error_page;
 pub mod groups;
+pub mod history;
 pub mod items;
 pub mod live;
 pub mod middleware;

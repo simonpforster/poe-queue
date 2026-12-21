@@ -1,0 +1,7 @@
+{#- The entry edit form, loaded when someone opens Edit (ADR 0004). -#}
+<form method="post" action="{{ e.url }}/edit" fx-action="{{ e.url }}/edit" fx-method="post" fx-target="#board" fx-swap="innerHTML">
+  <div class="form-group"><label>Name</label><input type="text" name="custom_name" value="{{ e.custom_name }}" maxlength="64"{% if e.name_required %} required{% else %} placeholder="Leave blank to use the item name"{% endif %}></div>
+  <div class="form-group"><label>Trade link</label><input type="url" name="trade_link" value="{% if let Some(l) = e.trade_link %}{{ l }}{% endif %}" maxlength="500" placeholder="https://www.pathofexile.com/trade2/..."></div>
+  <div class="form-group"><label>Notes</label><textarea name="notes" maxlength="500" rows="2">{% if let Some(n) = e.notes %}{{ n }}{% endif %}</textarea></div>
+  <button type="submit" class="btn btn-sm">Save</button>
+</form>

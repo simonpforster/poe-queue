@@ -125,7 +125,6 @@ pub struct GroupPage {
     pub can_modify: bool,
     pub is_owner: bool,
     pub members: Vec<MemberRow>,
-    pub audit: Vec<AuditRow>,
     pub error: Option<String>,
     pub board: BoardRows,
     pub add_query: String,
@@ -172,7 +171,6 @@ impl GroupPage {
             can_modify: view.access.can_modify(),
             is_owner: view.access.is_owner(),
             members: member_rows(view.members, self_id.as_ref()),
-            audit: audit_rows(view.audit),
             name: view.name,
             invite_code: view.invite_code,
             user,
@@ -224,7 +222,7 @@ fn member_rows(members: Vec<MemberView>, viewer: Option<&UserId>) -> Vec<MemberR
         .collect()
 }
 
-fn audit_rows(audit: Vec<AuditView>) -> Vec<AuditRow> {
+pub(crate) fn audit_rows(audit: Vec<AuditView>) -> Vec<AuditRow> {
     audit
         .into_iter()
         .map(|a| AuditRow {

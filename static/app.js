@@ -9,6 +9,11 @@
       e.preventDefault();
       return;
     }
+    // A button with formaction posts to its own URL, as it does without JS.
+    var submitter = cfg.trigger && cfg.trigger.submitter;
+    if (submitter && submitter.hasAttribute("formaction")) {
+      cfg.action = submitter.getAttribute("formaction");
+    }
     // fixi sends FormData (multipart); the server's form handlers expect
     // application/x-www-form-urlencoded, as a plain HTML form would send.
     if (cfg.body instanceof FormData) {
@@ -84,6 +89,25 @@
   document.addEventListener("fx:swapped", initSortable);
   document.addEventListener("live:swapped", initSortable);
   initSortable();
+
+  // Edit forms load when opened, keeping them out of the first round trip.
+  // Live updates restore open <details>, which fires toggle and reloads them.
+  function loadEdit(d){
+    if (!d.open || d.dataset.loaded) return;
+    d.dataset.loaded = "1";
+    fetch(d.dataset.edit, {headers: {"FX-Request": "true"}})
+      .then(function(r){ return r.ok ? r.text() : Promise.reject(r.status); })
+      .then(function(html){
+        Array.prototype.forEach.call(d.querySelectorAll(":scope > :not(summary)"), function(c){ c.remove(); });
+        d.insertAdjacentHTML("beforeend", html);
+        var first = d.querySelector("input:not([type=hidden])");
+        if (first) first.focus();
+      })
+      .catch(function(){ delete d.dataset.loaded; });
+  }
+  document.addEventListener("toggle", function(e){
+    if (e.target.matches && e.target.matches("details[data-edit]")) loadEdit(e.target);
+  }, true);
 
   // Live updates over WebSocket, only on pages that ask for them.
   if (document.querySelector("[data-live]")) {

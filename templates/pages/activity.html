@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Activity - {{ name }} - poe-queue{% endblock %}
+{% block nav_user %}
+  {% if let Some(u) = user %}
+    <span style="font-size:0.875rem">{{ u.display_name }}</span>
+    <form method="post" action="/logout" class="inline">
+      <button type="submit" class="btn btn-secondary btn-sm">Logout</button>
+    </form>
+  {% else %}
+    <a href="/login" class="btn btn-secondary btn-sm">Login</a>
+  {% endif %}
+{% endblock %}
+{% block content %}
+<p class="small"><a href="/groups/{{ id }}">&larr; Back to {{ name }}</a></p>
+{% include "partials/activity.html" %}
+{% endblock %}
