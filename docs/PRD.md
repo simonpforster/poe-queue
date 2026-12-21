@@ -182,15 +182,15 @@ See [ADR 0003](adr/0003-poe-data-sources.md) for details. Summary:
 - [x] Drag-and-drop reordering (Dragula, lazy-loaded) with up/down buttons as the no-JS fallback
 - [x] fixi.js integration: actions swap the board in place; every form also works without JS
 
-### Phase 5: Real-time Sync (NEXT)
+### Phase 5: Real-time Sync (COMPLETE)
 
-- [ ] WebSocket broadcaster (tokio::sync::broadcast per group)
-- [ ] WebSocket upgrade handler with auth
-- [ ] ws.js client with reconnection
-- [ ] Server-side HTML fragment rendering for broadcast
-- [ ] Integration with all mutation use cases
+- [x] WebSocket broadcaster: one `tokio::sync::broadcast` channel per watched group (see ADR 0008)
+- [x] WebSocket upgrade handler behind optional auth, with an Origin check; viewers without access get a 404
+- [x] ws.js client: reconnects with exponential backoff, holds updates while the user is typing or dragging, keeps open `<details>`
+- [x] Server-side HTML fragment rendering per viewer (board, invite code, members, activity); reload when access or layout changes
+- [x] Domain events published by every queue and group mutation and by the price refresh
 
-### Phase 6: Polish + Docker
+### Phase 6: Polish + Docker (NEXT)
 
 - [ ] Dockerfile (multi-stage build)
 - [ ] docker-compose.yml
