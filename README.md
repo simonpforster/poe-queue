@@ -39,6 +39,7 @@ Set these as environment variables or in a `.env` file:
 | `DATABASE_URL` | `sqlite://data/poe-queue.db?mode=rwc` | SQLite database location |
 | `HOST` | `127.0.0.1` | Address to bind |
 | `PORT` | `8080` | Port to listen on |
+| `COOKIE_SECURE` | `true` | Mark the session cookie `Secure`. Set to `false` when reaching a dev server over plain HTTP from another machine (e.g. `HOST=0.0.0.0` and `http://<host>:8080`); otherwise login won't stick |
 | `RUST_LOG` | (none) | Log filter, e.g. `poe_queue=debug,tower_http=debug` |
 | `POE_LEAGUE` | current softcore league | League to price items in, e.g. `Standard` |
 | `PRICE_REFRESH_MINUTES` | `30` | How often to refresh prices from PoE2 Scout |

@@ -6,6 +6,9 @@ pub struct AppConfig {
     /// `None` uses the current softcore league reported by PoE2 Scout.
     pub poe_league: Option<String>,
     pub price_refresh_minutes: u64,
+    /// Mark the session cookie `Secure`. Browsers then only send it over HTTPS
+    /// (or to localhost), so turn it off to use plain HTTP on a LAN in development.
+    pub cookie_secure: bool,
 }
 
 impl AppConfig {
@@ -29,6 +32,9 @@ impl AppConfig {
                 .and_then(|m| m.parse().ok())
                 .filter(|m| *m > 0)
                 .unwrap_or(30),
+            cookie_secure: std::env::var("COOKIE_SECURE")
+                .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no"))
+                .unwrap_or(true),
         }
     }
 

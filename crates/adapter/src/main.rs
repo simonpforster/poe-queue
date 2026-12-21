@@ -69,7 +69,11 @@ async fn main() {
 
     let session_layer = SessionManagerLayer::new(session_store)
         .with_expiry(Expiry::OnInactivity(Duration::days(7)))
-        .with_same_site(tower_sessions::cookie::SameSite::Lax);
+        .with_same_site(tower_sessions::cookie::SameSite::Lax)
+        .with_secure(config.cookie_secure);
+    if !config.cookie_secure {
+        tracing::warn!("COOKIE_SECURE=false: session cookies will be sent over plain HTTP");
+    }
 
     // Wire outbound adapters
     let user_repo = Arc::new(SqliteUserRepository::new(pool.clone()));
