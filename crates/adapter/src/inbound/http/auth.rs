@@ -3,8 +3,8 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::Form;
 use tower_sessions::Session;
 
-use crate::state::AppState;
 use super::middleware::{clear_session, set_session_user};
+use crate::state::AppState;
 use poe_queue_application::port::inbound::auth::{
     AuthenticateUser, LoginRequest, RegisterRequest, RegisterUser,
 };

@@ -60,7 +60,10 @@ impl Group {
 
     /// Resolve what a (possibly anonymous) viewer may do with this group.
     pub fn access_for(&self, user_id: Option<&UserId>) -> Access {
-        match user_id.and_then(|id| self.find_member(id)).map(|m| *m.role()) {
+        match user_id
+            .and_then(|id| self.find_member(id))
+            .map(|m| *m.role())
+        {
             Some(Role::Owner) => Access::Owner,
             Some(Role::Member) => Access::Member,
             None if self.is_public() => Access::Viewer,
@@ -232,7 +235,10 @@ mod tests {
             g.kick(&member, &owner).unwrap_err(),
             GroupError::InsufficientPermission
         );
-        assert_eq!(g.kick(&owner, &owner).unwrap_err(), GroupError::CannotKickSelf);
+        assert_eq!(
+            g.kick(&owner, &owner).unwrap_err(),
+            GroupError::CannotKickSelf
+        );
         g.kick(&owner, &member).unwrap();
         assert!(!g.is_member(&member));
     }

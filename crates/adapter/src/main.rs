@@ -90,9 +90,7 @@ async fn main() {
     let bind_addr = config.bind_addr();
     tracing::info!("listening on {}", bind_addr);
 
-    let listener = TcpListener::bind(&bind_addr)
-        .await
-        .expect("failed to bind");
+    let listener = TcpListener::bind(&bind_addr).await.expect("failed to bind");
 
     axum::serve(listener, app).await.expect("server error");
 }

@@ -65,7 +65,8 @@ pub enum LeaveOutcome {
 
 #[async_trait]
 pub trait QueryGroups: Send + Sync {
-    async fn list_for_user(&self, user_id: &UserId) -> Result<Vec<GroupSummary>, GroupServiceError>;
+    async fn list_for_user(&self, user_id: &UserId)
+        -> Result<Vec<GroupSummary>, GroupServiceError>;
     async fn view(
         &self,
         group_id: &GroupId,
@@ -77,8 +78,11 @@ pub trait QueryGroups: Send + Sync {
 pub trait ManageGroups: Send + Sync {
     async fn create(&self, actor: &UserId, name: &str) -> Result<GroupId, GroupServiceError>;
     async fn join(&self, actor: &UserId, invite_code: &str) -> Result<GroupId, GroupServiceError>;
-    async fn leave(&self, actor: &UserId, group_id: &GroupId)
-        -> Result<LeaveOutcome, GroupServiceError>;
+    async fn leave(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+    ) -> Result<LeaveOutcome, GroupServiceError>;
     async fn kick(
         &self,
         actor: &UserId,

@@ -128,7 +128,8 @@ impl GroupRepository for SqliteGroupRepository {
         self.find_one(
             "SELECT id, name, invite_code, visibility, created_at FROM groups WHERE id = ?",
             &id.as_uuid().to_string(),
-        ).await
+        )
+        .await
     }
 
     async fn find_by_invite_code(&self, code: &str) -> Result<Option<Group>, RepoError> {

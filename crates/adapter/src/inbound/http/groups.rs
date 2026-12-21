@@ -61,7 +61,10 @@ async fn group_result(
         Ok(()) => return Redirect::to(&group_url(&group_id)).into_response(),
         Err(e) => e,
     };
-    if matches!(err, GroupServiceError::NotFound | GroupServiceError::Internal(_)) {
+    if matches!(
+        err,
+        GroupServiceError::NotFound | GroupServiceError::Internal(_)
+    ) {
         return AppError::from(err).into_response();
     }
     let status = group_error_status(&err);
@@ -157,8 +160,11 @@ pub async fn set_visibility(
     Form(form): Form<VisibilityForm>,
 ) -> Response {
     let Ok(visibility) = form.visibility.parse::<Visibility>() else {
-        return AppError(axum::http::StatusCode::BAD_REQUEST, "invalid visibility".into())
-            .into_response();
+        return AppError(
+            axum::http::StatusCode::BAD_REQUEST,
+            "invalid visibility".into(),
+        )
+        .into_response();
     };
     let group_id = GroupId::from_uuid(id);
     let result = state

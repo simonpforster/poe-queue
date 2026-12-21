@@ -21,9 +21,10 @@ impl From<AuthError> for AppError {
             AuthError::InvalidEmail | AuthError::WeakPassword | AuthError::InvalidDisplayName => {
                 AppError(StatusCode::BAD_REQUEST, err.to_string())
             }
-            AuthError::Internal(_) => {
-                AppError(StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string())
-            }
+            AuthError::Internal(_) => AppError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal error".to_string(),
+            ),
         }
     }
 }

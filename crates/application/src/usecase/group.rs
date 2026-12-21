@@ -10,8 +10,8 @@ use poe_queue_domain::user::value::UserId;
 use tracing::{info, warn};
 
 use crate::port::inbound::group::{
-    AuditView, GroupServiceError, GroupSummary, GroupView, LeaveOutcome, ManageGroups,
-    MemberView, QueryGroups,
+    AuditView, GroupServiceError, GroupSummary, GroupView, LeaveOutcome, ManageGroups, MemberView,
+    QueryGroups,
 };
 use crate::port::outbound::audit_repo::AuditRepository;
 use crate::port::outbound::group_repo::GroupRepository;
@@ -130,7 +130,11 @@ impl QueryGroups for GroupUseCase {
 
         let audit = self.audit.list_for_group(group_id, AUDIT_PAGE_SIZE).await?;
 
-        let mut ids: Vec<UserId> = group.members().iter().map(|m| m.user_id().clone()).collect();
+        let mut ids: Vec<UserId> = group
+            .members()
+            .iter()
+            .map(|m| m.user_id().clone())
+            .collect();
         ids.extend(audit.iter().map(|a| a.actor_id().clone()));
         ids.sort_by_key(|id| *id.as_uuid());
         ids.dedup();
@@ -153,7 +157,12 @@ impl QueryGroups for GroupUseCase {
             })
             .collect();
         // Owner first, then by join date.
-        members.sort_by_key(|m| (m.role != poe_queue_domain::group::value::Role::Owner, m.joined_at));
+        members.sort_by_key(|m| {
+            (
+                m.role != poe_queue_domain::group::value::Role::Owner,
+                m.joined_at,
+            )
+        });
 
         let audit = audit
             .iter()
@@ -169,9 +178,7 @@ impl QueryGroups for GroupUseCase {
             id: group.id().clone(),
             name: group.name().to_string(),
             visibility: *group.visibility(),
-            invite_code: access
-                .can_modify()
-                .then(|| group.invite_code().to_string()),
+            invite_code: access.can_modify().then(|| group.invite_code().to_string()),
             members,
             audit,
             access,
@@ -184,8 +191,13 @@ impl ManageGroups for GroupUseCase {
     async fn create(&self, actor: &UserId, name: &str) -> Result<GroupId, GroupServiceError> {
         let group = Group::create(name, actor.clone())?;
         self.groups.save(&group).await?;
-        self.record(group.id(), actor, AuditAction::GroupCreated, Some(group.name().to_string()))
-            .await;
+        self.record(
+            group.id(),
+            actor,
+            AuditAction::GroupCreated,
+            Some(group.name().to_string()),
+        )
+        .await;
         info!(group_id = %group.id().as_uuid(), "group created");
         Ok(group.id().clone())
     }
@@ -202,7 +214,8 @@ impl ManageGroups for GroupUseCase {
             .ok_or(GroupServiceError::InvalidInviteCode)?;
         group.join(actor.clone())?;
         self.groups.save(&group).await?;
-        self.record(group.id(), actor, AuditAction::MemberJoined, None).await;
+        self.record(group.id(), actor, AuditAction::MemberJoined, None)
+            .await;
         info!(group_id = %group.id().as_uuid(), user_id = %actor.as_uuid(), "member joined");
         Ok(group.id().clone())
     }
@@ -220,7 +233,8 @@ impl ManageGroups for GroupUseCase {
             return Ok(LeaveOutcome::GroupDeleted);
         }
         self.groups.save(&group).await?;
-        self.record(group_id, actor, AuditAction::MemberLeft, None).await;
+        self.record(group_id, actor, AuditAction::MemberLeft, None)
+            .await;
         Ok(LeaveOutcome::Left)
     }
 
@@ -234,8 +248,13 @@ impl ManageGroups for GroupUseCase {
         group.kick(actor, target)?;
         self.groups.save(&group).await?;
         let target_name = self.display_name(target).await;
-        self.record(group_id, actor, AuditAction::MemberKicked, Some(target_name))
-            .await;
+        self.record(
+            group_id,
+            actor,
+            AuditAction::MemberKicked,
+            Some(target_name),
+        )
+        .await;
         Ok(())
     }
 
@@ -298,7 +317,10 @@ mod tests {
     #[async_trait]
     impl GroupRepository for MemGroups {
         async fn save(&self, group: &Group) -> Result<(), RepoError> {
-            self.0.lock().unwrap().insert(group.id().clone(), group.clone());
+            self.0
+                .lock()
+                .unwrap()
+                .insert(group.id().clone(), group.clone());
             Ok(())
         }
         async fn find_by_id(&self, id: &GroupId) -> Result<Option<Group>, RepoError> {
@@ -349,7 +371,12 @@ mod tests {
         ) -> Result<HashMap<UserId, String>, RepoError> {
             Ok(ids
                 .iter()
-                .map(|id| (id.clone(), format!("user-{}", &id.as_uuid().to_string()[..4])))
+                .map(|id| {
+                    (
+                        id.clone(),
+                        format!("user-{}", &id.as_uuid().to_string()[..4]),
+                    )
+                })
                 .collect())
         }
     }
@@ -392,7 +419,13 @@ mod tests {
     }
 
     async fn invite_code(groups: &MemGroups, id: &GroupId) -> String {
-        groups.find_by_id(id).await.unwrap().unwrap().invite_code().to_string()
+        groups
+            .find_by_id(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .invite_code()
+            .to_string()
     }
 
     #[tokio::test]
@@ -403,7 +436,10 @@ mod tests {
         let id = uc.create(&owner, "Raiders").await.unwrap();
         let code = invite_code(&groups, &id).await;
 
-        let joined = uc.join(&member, &format!("  {}  ", code.to_uppercase())).await.unwrap();
+        let joined = uc
+            .join(&member, &format!("  {}  ", code.to_uppercase()))
+            .await
+            .unwrap();
         assert_eq!(joined, id);
 
         let view = uc.view(&id, Some(&member)).await.unwrap();
@@ -435,17 +471,28 @@ mod tests {
         let stranger = UserId::new();
         let id = uc.create(&owner, "G").await.unwrap();
 
-        assert!(matches!(uc.view(&id, None).await, Err(GroupServiceError::NotFound)));
+        assert!(matches!(
+            uc.view(&id, None).await,
+            Err(GroupServiceError::NotFound)
+        ));
         assert!(matches!(
             uc.leave(&stranger, &id).await,
             Err(GroupServiceError::NotFound)
         ));
 
-        uc.set_visibility(&owner, &id, Visibility::Public).await.unwrap();
+        uc.set_visibility(&owner, &id, Visibility::Public)
+            .await
+            .unwrap();
         let view = uc.view(&id, None).await.unwrap();
         assert_eq!(view.access, Access::Viewer);
-        assert!(view.invite_code.is_none(), "invite code must not leak to non-members");
-        assert_eq!(view.audit[0].details.as_deref(), Some("private \u{2192} public"));
+        assert!(
+            view.invite_code.is_none(),
+            "invite code must not leak to non-members"
+        );
+        assert_eq!(
+            view.audit[0].details.as_deref(),
+            Some("private \u{2192} public")
+        );
 
         assert!(matches!(
             uc.regenerate_invite_code(&stranger, &id).await,
@@ -459,7 +506,9 @@ mod tests {
         let owner = UserId::new();
         let member = UserId::new();
         let id = uc.create(&owner, "G").await.unwrap();
-        uc.join(&member, &invite_code(&groups, &id).await).await.unwrap();
+        uc.join(&member, &invite_code(&groups, &id).await)
+            .await
+            .unwrap();
 
         for res in [
             uc.set_visibility(&member, &id, Visibility::Public).await,
@@ -469,14 +518,19 @@ mod tests {
         ] {
             assert!(matches!(
                 res,
-                Err(GroupServiceError::Domain(GroupError::InsufficientPermission))
+                Err(GroupServiceError::Domain(
+                    GroupError::InsufficientPermission
+                ))
             ));
         }
 
         uc.kick(&owner, &id, &member).await.unwrap();
         assert!(uc.list_for_user(&member).await.unwrap().is_empty());
         uc.delete(&owner, &id).await.unwrap();
-        assert!(matches!(uc.view(&id, Some(&owner)).await, Err(GroupServiceError::NotFound)));
+        assert!(matches!(
+            uc.view(&id, Some(&owner)).await,
+            Err(GroupServiceError::NotFound)
+        ));
     }
 
     #[tokio::test]
@@ -485,14 +539,21 @@ mod tests {
         let owner = UserId::new();
         let member = UserId::new();
         let id = uc.create(&owner, "G").await.unwrap();
-        uc.join(&member, &invite_code(&groups, &id).await).await.unwrap();
+        uc.join(&member, &invite_code(&groups, &id).await)
+            .await
+            .unwrap();
 
         assert!(matches!(
             uc.leave(&owner, &id).await,
-            Err(GroupServiceError::Domain(GroupError::OwnerCannotLeaveWithMembers))
+            Err(GroupServiceError::Domain(
+                GroupError::OwnerCannotLeaveWithMembers
+            ))
         ));
         assert_eq!(uc.leave(&member, &id).await.unwrap(), LeaveOutcome::Left);
-        assert_eq!(uc.leave(&owner, &id).await.unwrap(), LeaveOutcome::GroupDeleted);
+        assert_eq!(
+            uc.leave(&owner, &id).await.unwrap(),
+            LeaveOutcome::GroupDeleted
+        );
         assert!(groups.find_by_id(&id).await.unwrap().is_none());
     }
 }
