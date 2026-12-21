@@ -21,6 +21,7 @@ use tower_sessions_sqlx_store::SqliteStore;
 
 use poe_queue_application::usecase::auth::AuthUseCase;
 use poe_queue_application::usecase::crafting::GemCraftUseCase;
+use poe_queue_application::usecase::entry_icon::EntryIconUseCase;
 use poe_queue_application::usecase::group::GroupUseCase;
 use poe_queue_application::usecase::item::ItemUseCase;
 use poe_queue_application::usecase::league::LeagueUseCase;
@@ -72,6 +73,7 @@ pub struct App {
     pub items: Arc<ItemUseCase>,
     pub crafting: Arc<GemCraftUseCase>,
     pub trade_links: Arc<TradeLinkPriceUseCase>,
+    pub icons: Arc<EntryIconUseCase>,
     pub limits: Arc<AuthLimits>,
     /// Send `true` when shutting down, to close live sockets.
     pub shutdown: tokio::sync::watch::Sender<bool>,
@@ -134,9 +136,18 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
         events.clone(),
         stale_after,
     ));
+    let gem_price_repo = Arc::new(SqliteGemPriceRepository::new(pool.clone()));
+    let link_price_repo = Arc::new(SqliteTradeLinkPriceRepository::new(pool.clone()));
+    let icon_use_case = Arc::new(EntryIconUseCase::new(
+        queue_repo.clone(),
+        item_repo.clone(),
+        gem_price_repo.clone(),
+        link_price_repo.clone(),
+        events.clone(),
+    ));
     let crafting_use_case = Arc::new(GemCraftUseCase::new(
         item_repo.clone(),
-        Arc::new(SqliteGemPriceRepository::new(pool.clone())),
+        gem_price_repo,
         trade.clone(),
         queue_repo.clone(),
         events.clone(),
@@ -144,7 +155,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
     ));
     let trade_link_use_case = Arc::new(TradeLinkPriceUseCase::new(
         item_repo.clone(),
-        Arc::new(SqliteTradeLinkPriceRepository::new(pool.clone())),
+        link_price_repo,
         trade,
         queue_repo.clone(),
         events.clone(),
@@ -161,7 +172,8 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
             stale_after,
         )
         .with_gem_craft(crafting_use_case.clone())
-        .with_trade_links(trade_link_use_case.clone()),
+        .with_trade_links(trade_link_use_case.clone())
+        .with_icons(icon_use_case.clone()),
     );
 
     // Before serving: know the leagues, and give groups and prices from
@@ -195,6 +207,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
         items: item_use_case,
         crafting: crafting_use_case,
         trade_links: trade_link_use_case,
+        icons: icon_use_case,
         limits,
         shutdown,
     })

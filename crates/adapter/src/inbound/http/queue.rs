@@ -29,7 +29,8 @@ use poe_queue_domain::queue::value::{Destination, QueueItemId, QueueStatus};
 
 use super::crafting::{spawn_lookup, GemCraftNote};
 use super::error::{group_error_status, AppError};
-use super::items::{format_price, PriceTag};
+use super::item_icons::icon_ref;
+use super::items::{catalogue_icon_ref, format_price, PriceTag};
 use super::pages::{render_template, GroupPage};
 use crate::state::AppState;
 
@@ -63,6 +64,8 @@ pub struct EntryRow {
     pub item_name: Option<String>,
     pub base_type: Option<String>,
     pub icon_url: String,
+    /// Shown without an image: see `item_icons::icon_ref`.
+    pub fallback_icon: String,
     pub price: Option<PriceTag>,
     pub price_exact: Option<String>,
     pub stale: bool,
@@ -88,6 +91,8 @@ pub struct AddResultRow {
     pub name: String,
     pub base_type: Option<String>,
     pub icon_url: String,
+    /// Shown without an image: see `item_icons::icon_ref`.
+    pub fallback_icon: String,
     pub price: Option<PriceTag>,
 }
 
@@ -96,6 +101,7 @@ impl From<ItemView> for AddResultRow {
         Self {
             poe_item_id: v.id.as_uuid().to_string(),
             price: v.price_exalted.map(|ex| format_price(ex, v.price_divine)),
+            fallback_icon: catalogue_icon_ref(&v),
             name: v.name,
             base_type: v.base_type,
             icon_url: v.icon_url,
@@ -142,6 +148,7 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
             .map(|i| i.name.clone())
             .or_else(|| listed_name(&e)),
         base_type: item.and_then(|i| i.base_type.clone()),
+        fallback_icon: icon_ref(e.category),
         icon_url: e.icon_url,
         price: e.value.map(|v| format_price(v.exalted, v.divine)),
         price_exact: e.value.map(|v| match v.source {

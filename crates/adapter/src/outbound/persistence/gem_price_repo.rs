@@ -4,8 +4,8 @@ use sqlx::SqlitePool;
 use poe_queue_application::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
 use poe_queue_application::port::outbound::RepoError;
 use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
+use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
-use poe_queue_domain::trade::ListingIcon;
 
 use super::{db_err, parse_ts};
 
@@ -47,7 +47,7 @@ impl GemPriceRepository for SqliteGemPriceRepository {
              ON CONFLICT(league, gem) DO UPDATE SET
                  name = excluded.name, known = excluded.known, kind = excluded.kind,
                  price_exalted = excluded.price_exalted, listings = excluded.listings,
-                 search_url = excluded.search_url, icon_url = excluded.icon_url,
+                 search_url = excluded.search_url, icon_url = COALESCE(excluded.icon_url, gem_prices.icon_url),
                  fetched_at = excluded.fetched_at",
         )
         .bind(r.league.as_str())
@@ -58,7 +58,7 @@ impl GemPriceRepository for SqliteGemPriceRepository {
         .bind(r.price_exalted)
         .bind(i64::from(r.listings))
         .bind(&r.search_url)
-        .bind(r.icon.as_ref().map(ListingIcon::as_str))
+        .bind(r.icon.as_ref().map(ItemIcon::as_str))
         .bind(r.fetched_at.to_rfc3339())
         .execute(&self.pool)
         .await
@@ -92,7 +92,7 @@ impl GemPriceRow {
             listings: u32::try_from(self.listings).unwrap_or(0),
             search_url: self.search_url,
             // Checked again on the way out, as on the way in.
-            icon: self.icon_url.as_deref().and_then(ListingIcon::parse),
+            icon: self.icon_url.as_deref().and_then(ItemIcon::parse),
             fetched_at: parse_ts(&self.fetched_at)?,
         })
     }

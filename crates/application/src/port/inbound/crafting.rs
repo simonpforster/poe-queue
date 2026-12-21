@@ -3,8 +3,8 @@ use chrono::{DateTime, Utc};
 use poe_queue_domain::crafting::gem::{
     CorruptionRecipe, CraftEstimate, GemKind, GemTarget, Verdict,
 };
+use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
-use poe_queue_domain::trade::ListingIcon;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CraftServiceError {
@@ -69,7 +69,7 @@ pub struct GemCraftView {
     /// The search on the trade website, once searched.
     pub search_url: Option<String>,
     /// The gem's image, from the cached trade search.
-    pub icon: Option<ListingIcon>,
+    pub icon: Option<ItemIcon>,
     pub problem: Option<TradeProblem>,
     pub verdict: Option<Verdict>,
 }

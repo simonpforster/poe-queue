@@ -2,20 +2,11 @@
 // and without JavaScript, and the note a queue entry gets once its trade
 // price arrives. Trade listings come from the stub (stub-pricing.js).
 const { test, expect } = require("@playwright/test");
+const { stubItemImages } = require("../item-images");
 
 const PASSWORD = "password123";
 
-// A 1x1 PNG served for listing images, so tests never reach the game's
-// image server.
-const PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
-  "base64",
-);
-test.beforeEach(async ({ context }) => {
-  await context.route("https://web.poecdn.com/**", (route) =>
-    route.fulfill({ contentType: "image/png", body: PNG }),
-  );
-});
+test.beforeEach(({ context }) => stubItemImages(context));
 
 test.beforeAll(async ({ request }) => {
   await expect
@@ -118,8 +109,9 @@ test("a 21/20 gem in the queue shows craft versus buy once priced", async ({ pag
   await expect(herald.locator(".gem-craft")).toContainText("Nobody is selling one");
   await expect(herald.locator(".price").first()).toHaveText(/^\s*~\d/);
   await expect(herald.locator(".price").first()).toHaveAttribute("title", /expected craft cost/);
-  // Nobody sells it, so no listing gives it an image.
+  // Nobody sells it, so no listing gives it an image: it shows a gem icon.
   await expect(herald.locator("img.item-icon")).toHaveCount(0);
+  await expect(herald.locator("svg.item-icon use")).toHaveAttribute("href", /item-icons\.svg\?v=\w+#gem$/);
 
   // Gem entries show the gem's image from their trade listings.
   await page.evaluate(() => { document.querySelector("#add details.edit").open = true; });

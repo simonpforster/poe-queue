@@ -4,6 +4,7 @@
 // without JavaScript.
 // Steps build on each other, so they run in order.
 const { test, expect } = require("@playwright/test");
+const { stubItemImages } = require("../item-images");
 
 test.describe.configure({ mode: "serial" });
 
@@ -81,10 +82,12 @@ test.beforeAll(async ({ browser, request }) => {
     .toContain("Divine Orb");
 
   const alice = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+  await stubItemImages(alice);
   await alice.grantPermissions(["clipboard-read", "clipboard-write"]);
   a = await alice.newPage();
   watch(a, "alice");
   const bob = await browser.newContext({ viewport: { width: 420, height: 860 }, isMobile: true, hasTouch: true });
+  await stubItemImages(bob);
   b = await bob.newPage();
   watch(b, "bob");
 
@@ -114,7 +117,7 @@ test("search shows priced results with currency icons", async () => {
   await expect(row).toBeVisible();
   const cur = row.locator("img.cur");
   await expect(cur).toHaveAttribute("alt", /^(divine|exalted)$/);
-  // Item icons come from the stub and must actually load.
+  // Item icons must actually load.
   await expect
     .poll(() => row.locator("img.item-icon").evaluate((i) => i.complete && i.naturalWidth > 0))
     .toBe(true);
@@ -353,7 +356,9 @@ test.describe("without JavaScript", () => {
   /** @type {import('@playwright/test').Page} */ let n;
 
   test.beforeAll(async ({ browser }) => {
-    n = await (await browser.newContext({ javaScriptEnabled: false })).newPage();
+    const plain = await browser.newContext({ javaScriptEnabled: false });
+    await stubItemImages(plain);
+    n = await plain.newPage();
     await n.goto("/login");
     await n.fill("#email", aliceEmail);
     await n.fill("#password", PASSWORD);

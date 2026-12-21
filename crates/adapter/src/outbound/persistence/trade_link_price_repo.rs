@@ -5,7 +5,8 @@ use poe_queue_application::port::outbound::trade_link_price_repo::{
     LinkSearchOutcome, TradeLinkPriceRecord, TradeLinkPriceRepository,
 };
 use poe_queue_application::port::outbound::RepoError;
-use poe_queue_domain::trade::{ListingIcon, TradeSearchLink};
+use poe_queue_domain::item::icon::ItemIcon;
+use poe_queue_domain::trade::TradeSearchLink;
 
 use super::{db_err, parse_ts};
 
@@ -52,7 +53,7 @@ impl TradeLinkPriceRepository for SqliteTradeLinkPriceRepository {
             outcome,
             price_exalted,
             listings: u32::try_from(listings).unwrap_or(0),
-            icon: icon_url.as_deref().and_then(ListingIcon::parse),
+            icon: icon_url.as_deref().and_then(ItemIcon::parse),
             unique_name,
             fetched_at: parse_ts(&fetched_at)?,
         }))
@@ -66,7 +67,7 @@ impl TradeLinkPriceRepository for SqliteTradeLinkPriceRepository {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(league, search_id) DO UPDATE SET
                  outcome = excluded.outcome, price_exalted = excluded.price_exalted,
-                 listings = excluded.listings, icon_url = excluded.icon_url,
+                 listings = excluded.listings, icon_url = COALESCE(excluded.icon_url, trade_link_prices.icon_url),
                  unique_name = excluded.unique_name, fetched_at = excluded.fetched_at",
         )
         .bind(r.link.league().as_str())
@@ -74,7 +75,7 @@ impl TradeLinkPriceRepository for SqliteTradeLinkPriceRepository {
         .bind(r.outcome.as_str())
         .bind(r.price_exalted)
         .bind(i64::from(r.listings))
-        .bind(r.icon.as_ref().map(ListingIcon::as_str))
+        .bind(r.icon.as_ref().map(ItemIcon::as_str))
         .bind(r.unique_name.as_deref())
         .bind(r.fetched_at.to_rfc3339())
         .execute(&self.pool)

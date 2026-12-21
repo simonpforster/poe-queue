@@ -15,7 +15,7 @@ use super::RepoError;
 pub trait ItemRepository: Send + Sync {
     /// Insert or update items keyed by `api_id`, and set their prices in
     /// `league`. Existing rows keep their id so queue entries that reference
-    /// them stay valid. Returns the number written.
+    /// them stay valid, and keep their icon when the new one is empty. Returns the number written.
     async fn upsert_catalogue(
         &self,
         league: &League,
@@ -30,6 +30,8 @@ pub trait ItemRepository: Send + Sync {
     ) -> Result<Vec<PoeItem>, RepoError>;
     /// The item without a price, e.g. to check it exists.
     async fn find_by_id(&self, id: &PoeItemId) -> Result<Option<PoeItem>, RepoError>;
+    /// The whole catalogue, without prices.
+    async fn all(&self) -> Result<Vec<PoeItem>, RepoError>;
     /// Batch lookup; unknown ids are omitted.
     async fn find_by_ids(
         &self,

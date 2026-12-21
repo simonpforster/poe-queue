@@ -1,6 +1,5 @@
 //! Links to searches on the official PoE2 trade site (ADR 0012), e.g.
 //! `https://www.pathofexile.com/trade2/search/poe2/Standard/<id>`.
-//! Also the item images its listings show.
 
 use crate::league::League;
 
@@ -71,37 +70,6 @@ impl TradeSearchLink {
 
     pub fn search_id(&self) -> &str {
         &self.search_id
-    }
-}
-
-/// Longest listing icon URL accepted; real ones are about 150 characters.
-const MAX_ICON_URL_LEN: usize = 1000;
-/// The only host listing icons are accepted from: the game's image server.
-const ICON_HOST: &str = "web.poecdn.com";
-
-/// The image of an item, from a trade site listing (ADR 0011, ADR 0012).
-/// Listings are written by sellers' clients, so only `https` URLs on the
-/// game's image server are accepted: a listing can't put an arbitrary image
-/// on the page.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ListingIcon(String);
-
-impl ListingIcon {
-    /// `https://web.poecdn.com/<path>`, or `None` for anything else.
-    pub fn parse(url: &str) -> Option<Self> {
-        let rest = strip_prefix_ignore_case(url, "https://")?;
-        let (host, path) = rest.split_at(rest.find('/')?);
-        let valid = host.eq_ignore_ascii_case(ICON_HOST)
-            && path.len() > 1
-            && url.len() <= MAX_ICON_URL_LEN
-            && url
-                .bytes()
-                .all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b'"' | b'\'' | b'<' | b'>'));
-        valid.then(|| Self(url.to_string()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
     }
 }
 
@@ -183,41 +151,5 @@ mod tests {
         ] {
             assert_eq!(parse(url), Err(NotATradeSearch), "{url}");
         }
-    }
-
-    #[test]
-    fn listing_icons_come_from_the_image_server() {
-        let spark = "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvR2Vtcy9TcGFyayJ9XQ/abc/Spark.png";
-        assert_eq!(
-            ListingIcon::parse(spark).map(|i| i.as_str().to_string()),
-            Some(spark.into())
-        );
-        assert!(ListingIcon::parse("HTTPS://WEB.POECDN.COM/image/x.png").is_some());
-    }
-
-    #[test]
-    fn listing_icons_elsewhere_are_refused() {
-        for url in [
-            "",
-            "http://web.poecdn.com/image/x.png",
-            "//web.poecdn.com/image/x.png",
-            "web.poecdn.com/image/x.png",
-            "https://web.poecdn.com",
-            "https://web.poecdn.com/",
-            "https://evil.test/image/x.png",
-            "https://web.poecdn.com.evil.test/x.png",
-            "https://evilweb.poecdn.com/x.png",
-            "https://web.poecdn.com@evil.test/x.png",
-            "https://web.poecdn.com:8443/x.png",
-            "https://web.poecdn.com\\@evil.test/x.png",
-            "https://web.poecdn.com/x.png\" onerror=\"alert(1)",
-            "https://web.poecdn.com/x y.png",
-            "javascript:alert(1)",
-            "data:image/png;base64,AAAA",
-        ] {
-            assert_eq!(ListingIcon::parse(url), None, "{url}");
-        }
-        let long = format!("https://web.poecdn.com/{}", "a".repeat(MAX_ICON_URL_LEN));
-        assert_eq!(ListingIcon::parse(&long), None);
     }
 }

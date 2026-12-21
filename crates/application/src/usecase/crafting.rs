@@ -13,6 +13,7 @@ use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::league::League;
 use tracing::{info, warn};
 
+use super::entry_icon::remember_found;
 use super::item::divine_rate;
 use crate::port::inbound::crafting::{
     BuyPrice, CompareGemCraft, CraftInput, CraftServiceError, GemCraftView, RefreshGemPrices,
@@ -157,6 +158,15 @@ impl GemCraftUseCase {
             Err(e) => return Ok(Err(e)),
         };
         self.gem_prices.save(&record).await?;
+        if let Some(icon) = &record.icon {
+            remember_found(self.queues.as_ref(), icon, |in_league, e| {
+                in_league == league
+                    && e.custom_name()
+                        .and_then(GemTarget::from_entry_name)
+                        .is_some_and(|t| t.key() == target.key())
+            })
+            .await?;
+        }
         info!(%league, gem = %record.target, price = ?record.price_exalted, "gem trade price stored");
         Ok(Ok(record))
     }
@@ -212,7 +222,11 @@ impl CompareGemCraft for GemCraftUseCase {
         let stale = record.as_ref().is_none_or(|r| !self.is_fresh(r));
         if stale && lookup == TradeLookup::IfStale {
             match self.search(league, target).await? {
-                Ok(r) => record = Some(r),
+                Ok(mut r) => {
+                    // The cache keeps the last image when a search has none.
+                    r.icon = r.icon.or(record.and_then(|old| old.icon));
+                    record = Some(r)
+                }
                 Err(TradeError::RateLimited { retry_after_secs }) => {
                     problem = Some(TradeProblem::RateLimited { retry_after_secs })
                 }
@@ -327,16 +341,18 @@ mod tests {
 
     use poe_queue_domain::crafting::gem::GemKind;
     use poe_queue_domain::group::value::GroupId;
+    use poe_queue_domain::item::category::ItemCategory;
     use poe_queue_domain::item::entity::PoeItem;
     use poe_queue_domain::item::value::Price;
     use poe_queue_domain::queue::aggregate::GroupQueue;
     use poe_queue_domain::queue::entity::QueueItem;
+    use poe_queue_domain::queue::value::QueueItemId;
 
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
     use crate::port::outbound::trade::{GemListings, TradeListing};
     use crate::testing::MemItems;
-    use poe_queue_domain::trade::ListingIcon;
+    use poe_queue_domain::item::icon::ItemIcon;
 
     fn l() -> League {
         League::new("Conquerors").unwrap()
@@ -396,6 +412,12 @@ mod tests {
                 .cloned()
                 .ok_or(TradeError::UnknownGem)
         }
+        fn link_category(
+            &self,
+            _: &poe_queue_domain::trade::TradeSearchLink,
+        ) -> Option<ItemCategory> {
+            None
+        }
         async fn link_listings(
             &self,
             _: &poe_queue_domain::trade::TradeSearchLink,
@@ -416,6 +438,12 @@ mod tests {
         async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError> {
             Ok(self.0.clone())
         }
+        async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError> {
+            Ok(vec![])
+        }
+        async fn remember_icons(&self, _: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError> {
+            Ok(())
+        }
         async fn open_trade_links(&self) -> Result<Vec<String>, RepoError> {
             Ok(vec![])
         }
@@ -434,7 +462,7 @@ mod tests {
                 })
                 .collect(),
             search_url: format!("https://trade.test/{name}"),
-            icon: ListingIcon::parse(&format!("https://web.poecdn.com/gen/{name}.png")),
+            icon: ItemIcon::parse(&format!("https://web.poecdn.com/gen/{name}.png")),
         }
     }
 
@@ -539,7 +567,7 @@ mod tests {
         assert_eq!(v.problem, None);
         assert_eq!(v.search_url.as_deref(), Some("https://trade.test/Spark"));
         assert_eq!(
-            v.icon.as_ref().map(ListingIcon::as_str),
+            v.icon.as_ref().map(ItemIcon::as_str),
             Some("https://web.poecdn.com/gen/Spark.png"),
             "the gem's image from its listings"
         );

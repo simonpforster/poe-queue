@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
+use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
-use poe_queue_domain::trade::ListingIcon;
 
 use super::RepoError;
 
@@ -23,7 +23,7 @@ pub struct GemPriceRecord {
     pub search_url: String,
     /// The gem's image from the listings; `None` for searches stored before
     /// images were kept.
-    pub icon: Option<ListingIcon>,
+    pub icon: Option<ItemIcon>,
     pub fetched_at: DateTime<Utc>,
 }
 
@@ -35,6 +35,7 @@ pub trait GemPriceRepository: Send + Sync {
         league: &League,
         target: &GemTarget,
     ) -> Result<Option<GemPriceRecord>, RepoError>;
-    /// Insert or replace the record for its league and gem.
+    /// Insert or replace the record for its league and gem; without an icon it
+    /// keeps the stored one.
     async fn save(&self, record: &GemPriceRecord) -> Result<(), RepoError>;
 }

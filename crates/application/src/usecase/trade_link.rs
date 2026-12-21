@@ -13,6 +13,7 @@ use poe_queue_domain::league::League;
 use poe_queue_domain::trade::TradeSearchLink;
 use tracing::{info, warn};
 
+use super::entry_icon::remember_found;
 use crate::port::inbound::trade_link::{
     PriceTradeLinks, RefreshTradeLinkPrices, TradeLinkPrice, TradeLinkProblem,
     TradeLinkServiceError,
@@ -132,6 +133,13 @@ impl TradeLinkPriceUseCase {
             fetched_at: Utc::now(),
         };
         self.prices.save(&record).await?;
+        if let Some(icon) = &record.icon {
+            let of_link = |url: &str| TradeSearchLink::parse(url).is_ok_and(|l| l == record.link);
+            remember_found(self.queues.as_ref(), icon, |_, e| {
+                e.trade_link().is_some_and(of_link)
+            })
+            .await?;
+        }
         info!(%league, search = link.search_id(), ?outcome, price = ?price_exalted, "trade link price stored");
         Ok(Ok(record))
     }
@@ -147,6 +155,7 @@ impl PriceTradeLinks for TradeLinkPriceUseCase {
                 listings: 0,
                 fetched_at: None,
                 icon: None,
+                category: None,
                 unique_name: None,
                 problem: Some(TradeLinkProblem::NotASearch),
             });
@@ -169,6 +178,7 @@ impl PriceTradeLinks for TradeLinkPriceUseCase {
             exalted,
             listings: record.as_ref().map_or(0, |r| r.listings),
             icon: record.as_ref().and_then(|r| r.icon.clone()),
+            category: self.trade.link_category(&link),
             unique_name: record.as_ref().and_then(|r| r.unique_name.clone()),
             fetched_at: record.map(|r| r.fetched_at),
         })
@@ -232,16 +242,18 @@ mod tests {
 
     use poe_queue_domain::crafting::gem::GemTarget;
     use poe_queue_domain::group::value::GroupId;
+    use poe_queue_domain::item::category::ItemCategory;
     use poe_queue_domain::item::entity::PoeItem;
     use poe_queue_domain::item::value::Price;
     use poe_queue_domain::queue::aggregate::GroupQueue;
     use poe_queue_domain::queue::entity::QueueItem;
+    use poe_queue_domain::queue::value::QueueItemId;
 
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
     use crate::port::outbound::trade::{GemListings, SearchListings, TradeListing};
     use crate::testing::MemItems;
-    use poe_queue_domain::trade::ListingIcon;
+    use poe_queue_domain::item::icon::ItemIcon;
 
     const PRICED: &str = "https://www.pathofexile.com/trade2/search/poe2/Conquerors/priced";
     const HEADHUNTER_ICON: &str = "https://web.poecdn.com/gen/image/Headhunter.png";
@@ -275,6 +287,9 @@ mod tests {
     impl TradeSearch for FakeTrade {
         async fn gem_listings(&self, _: &League, _: &GemTarget) -> Result<GemListings, TradeError> {
             unreachable!("trade links don't search gems")
+        }
+        fn link_category(&self, _: &TradeSearchLink) -> Option<ItemCategory> {
+            Some(ItemCategory::Belt)
         }
         async fn link_listings(
             &self,
@@ -313,7 +328,7 @@ mod tests {
                     })
                     .collect(),
                 icon: (!prices.is_empty())
-                    .then(|| ListingIcon::parse(HEADHUNTER_ICON))
+                    .then(|| ItemIcon::parse(HEADHUNTER_ICON))
                     .flatten(),
                 unique_name: (!prices.is_empty()).then(|| "Headhunter".to_string()),
             })
@@ -331,6 +346,12 @@ mod tests {
         }
         async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError> {
             Ok(vec![])
+        }
+        async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError> {
+            Ok(vec![])
+        }
+        async fn remember_icons(&self, _: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError> {
+            Ok(())
         }
         async fn open_trade_links(&self) -> Result<Vec<String>, RepoError> {
             Ok(self.0.clone())
@@ -413,7 +434,7 @@ mod tests {
         assert_eq!(p.problem, None);
         assert_eq!(p.league, Some(League::new("Conquerors").unwrap()));
         assert_eq!(
-            p.icon.as_ref().map(ListingIcon::as_str),
+            p.icon.as_ref().map(ItemIcon::as_str),
             Some(HEADHUNTER_ICON),
             "the item's image from the cached search"
         );

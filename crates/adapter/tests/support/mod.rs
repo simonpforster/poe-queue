@@ -16,6 +16,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use poe_queue_adapter::config::AppConfig;
 use poe_queue_adapter::{build_app, connect_database};
+use poe_queue_application::usecase::entry_icon::EntryIconUseCase;
 
 pub const PASSWORD: &str = "password123";
 
@@ -29,6 +30,8 @@ pub struct TestApp {
     pub db: sqlx::SqlitePool,
     /// Send `true` to start shutting down, as SIGTERM does.
     pub shutdown: tokio::sync::watch::Sender<bool>,
+    /// Keeps entry images, as the background jobs do.
+    pub icons: std::sync::Arc<EntryIconUseCase>,
     _dir: tempfile::TempDir,
 }
 
@@ -73,6 +76,7 @@ pub async fn spawn_with(configure: impl FnOnce(&mut AppConfig)) -> TestApp {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let shutdown = app.shutdown.clone();
+    let icons = app.icons.clone();
     tokio::spawn(async move {
         axum::serve(
             listener,
@@ -91,6 +95,7 @@ pub async fn spawn_with(configure: impl FnOnce(&mut AppConfig)) -> TestApp {
             .unwrap(),
         db: pool,
         shutdown,
+        icons,
         _dir: dir,
     }
 }

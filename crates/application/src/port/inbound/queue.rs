@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use poe_queue_domain::group::value::GroupId;
+use poe_queue_domain::item::category::ItemCategory;
 use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;
 use poe_queue_domain::queue::error::QueueError;
@@ -46,9 +47,12 @@ pub struct EntryView {
     /// cached trade searches only.
     pub trade_price: Option<TradeLinkPrice>,
     /// The entry's image: the catalogue item's, else the item's on the
-    /// trade link's listings, else the 21/20 gem's on trade. Empty when
-    /// nothing has one yet.
+    /// trade link's listings, else the 21/20 gem's on trade, else the last
+    /// one the entry had (ADR 0013). Empty when there has never been one.
     pub icon_url: String,
+    /// What kind of item it is, as far as anything tells: pictures entries
+    /// without an image.
+    pub category: Option<ItemCategory>,
     /// The unique's name from the trade link's listings, for custom entries
     /// (no catalogue item) whose link lists a unique.
     pub listed_name: Option<String>,
