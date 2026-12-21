@@ -230,6 +230,17 @@ impl TestApp {
     }
 
     /// GET a page and return its HTML, asserting 200.
+    /// Marks the first queued entry on `board` purchased; returns the new board.
+    pub async fn purchase_first(&self, user: &User, board: &str) -> String {
+        let entry = between(board, r#"<form method="post" action=""#, r#"/purchase""#);
+        let entry = &entry[entry.rfind("/groups/").unwrap()..];
+        let res = self
+            .post(&format!("{entry}/purchase"), Some(user), Via::Fixi, &[])
+            .await;
+        assert_eq!(res.status(), StatusCode::OK, "purchase");
+        res.text().await.unwrap()
+    }
+
     pub async fn page(&self, path: &str, user: Option<&User>) -> String {
         let res = self.get(path, user).await;
         assert_eq!(res.status(), StatusCode::OK, "GET {path}");

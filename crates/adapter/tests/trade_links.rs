@@ -168,3 +168,38 @@ async fn entries_show_the_listed_items_image_and_unique_name() {
     let board = add_linked(&app, &alice, &group, "Rogue", &link("rogue")).await;
     assert!(!board.contains("evil.test"), "{board}");
 }
+
+#[tokio::test]
+async fn purchased_entries_keep_their_trade_link_image_and_price() {
+    let app = spawn().await;
+    seed_listed(
+        &app,
+        "belt",
+        "priced",
+        Some(1200.0),
+        3,
+        Some(BELT_ICON),
+        Some("Headhunter"),
+    )
+    .await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let group = app.create_group(&alice, "Raid").await;
+
+    let board = add_linked(&app, &alice, &group, "Chase belt", &link("belt")).await;
+    let board = app.purchase_first(&alice, &board).await;
+    let page = app
+        .page(&format!("/groups/{group}/purchased"), Some(&alice))
+        .await;
+    for (place, html) in [("board", board.as_str()), ("purchased page", page.as_str())] {
+        let purchased = &html[html.find(r#"<li class="entry purchased""#).expect(place)..];
+        assert!(
+            purchased.contains(&format!(r#"src="{BELT_ICON}""#)),
+            "{place}: {purchased}"
+        );
+        assert!(purchased.contains("Headhunter"), "{place}: {purchased}");
+        assert!(
+            purchased.contains("1200 <img"),
+            "{place} keeps the price: {purchased}"
+        );
+    }
+}
