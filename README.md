@@ -129,7 +129,7 @@ Integration tests in [`crates/adapter/tests/`](crates/adapter/tests/) start the 
 
 ### Browser tests
 
-[`e2e/`](e2e/) holds [Playwright](https://playwright.dev) tests that drive Chromium through a group's life: queueing from search, every entry action, drag-and-drop, edit forms, invite links, live updates between two members, a phone layout, and the same flows with JavaScript off. They start the app on a fresh database with a stub price source ([`e2e/stub-pricing.js`](e2e/stub-pricing.js)), so they need no network.
+[`e2e/`](e2e/) holds [Playwright](https://playwright.dev) tests that drive Chromium through a group's life: queueing from search, every entry action, drag-and-drop within and between lists (by mouse and by touch), edit forms, invite links, live updates between two members, a phone layout, and the same flows with JavaScript off. They start the app on a fresh database with a stub price source ([`e2e/stub-pricing.js`](e2e/stub-pricing.js)), so they need no network.
 
 ```bash
 cd e2e
