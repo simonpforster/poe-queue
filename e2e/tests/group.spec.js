@@ -191,7 +191,22 @@ test("only the 5 newest purchases are shown; Show all opens the history", async 
 });
 
 let inviteUrl;
+test("activity shows the 5 latest; older entries expand on demand", async () => {
+  // By now the group has well over 5 actions.
+  await expect(a.locator("#activity > ul.list > li")).toHaveCount(5);
+  const more = a.locator('#activity details[data-keep="activity-more"]');
+  await expect(more).not.toHaveAttribute("open", "");
+  await expect(more.locator("li").first()).toBeHidden();
+  await more.locator("summary").click();
+  await expect(more.locator("li").first()).toBeVisible();
+  await expect(more).toContainText("created the group");
+});
+
 test("invite card shows the full link and copies it", async ({ baseURL }) => {
+  // Collapsed until asked for.
+  const card = a.locator('#invite details[data-keep="invite"]');
+  await expect(card.locator("[data-invite-link]")).toBeHidden();
+  await card.locator("summary").click();
   const input = a.locator("[data-invite-link]");
   await expect(input).toHaveValue(new RegExp(`^${baseURL}/invite/[0-9a-f]+$`));
   inviteUrl = await input.inputValue();
