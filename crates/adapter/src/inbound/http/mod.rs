@@ -2,6 +2,7 @@ pub mod auth;
 pub mod error;
 pub mod error_page;
 pub mod groups;
+pub mod history;
 pub mod invite;
 pub mod items;
 pub mod live;

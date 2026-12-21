@@ -34,12 +34,19 @@ pub struct BoardRows {
     pub can_modify: bool,
     pub queued: Vec<EntryRow>,
     pub staged: Vec<EntryRow>,
+    /// The most recent purchases only; the rest are on `purchased_url`.
     pub purchased: Vec<EntryRow>,
+    pub purchased_count: usize,
+    pub purchased_url: String,
     /// Priced total of the queue; `None` when nothing is priced.
     pub total: Option<PriceTag>,
     pub unpriced: usize,
     pub error: Option<String>,
 }
+
+/// Purchased entries shown on the group page; older ones have their own page,
+/// keeping the page (and its first round trip) small as history grows.
+pub const RECENT_PURCHASED: usize = 5;
 
 pub struct EntryRow {
     /// Base URL for this entry's actions: `/groups/{g}/entries/{e}`.
@@ -101,14 +108,16 @@ impl BoardRows {
             unpriced: view.queued_unpriced,
             queued: rows(view.queued),
             staged: rows(view.staged),
-            purchased: rows(view.purchased),
+            purchased_count: view.purchased.len(),
+            purchased_url: format!("/groups/{group_id}/purchased"),
+            purchased: rows(view.purchased.into_iter().take(RECENT_PURCHASED).collect()),
             can_modify: view.can_modify,
             error,
         }
     }
 }
 
-fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) -> EntryRow {
+pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) -> EntryRow {
     let queued = e.position.is_some();
     let item = e.item.as_ref();
     EntryRow {
@@ -158,7 +167,7 @@ pub struct PageErrors {
     pub queue: Option<String>,
 }
 
-fn is_fixi(headers: &HeaderMap) -> bool {
+pub(crate) fn is_fixi(headers: &HeaderMap) -> bool {
     headers.contains_key("fx-request")
 }
 

@@ -9,6 +9,7 @@ use tower_http::trace::TraceLayer;
 use super::auth;
 use super::error_page::{error_pages, not_found};
 use super::groups;
+use super::history;
 use super::invite;
 use super::items;
 use super::live;
@@ -36,6 +37,8 @@ pub fn build_router(state: AppState) -> Router {
     let optional_auth = Router::new()
         .route("/groups/{id}", get(queue::view_group))
         .route("/groups/{id}/ws", get(live::group_socket))
+        .route("/groups/{id}/purchased", get(history::purchased_page))
+        .route("/groups/{id}/activity", get(history::activity))
         .route("/items", get(items::search_items))
         .route("/invite/{code}", get(invite::view_invite))
         .layer(middleware::from_fn(auth_optional));
@@ -59,7 +62,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/groups/{id}/entries", post(queue::add_entry))
         .route("/groups/{id}/entries/{entry}/move", post(queue::move_entry))
-        .route("/groups/{id}/entries/{entry}/edit", post(queue::edit_entry))
+        .route(
+            "/groups/{id}/entries/{entry}/edit",
+            get(history::edit_form).post(queue::edit_entry),
+        )
         .route(
             "/groups/{id}/entries/{entry}/{action}",
             post(queue::entry_action),

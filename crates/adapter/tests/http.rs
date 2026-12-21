@@ -137,9 +137,102 @@ async fn queue_lifecycle_through_forms_and_fixi() {
     let board = res.text().await.unwrap();
     assert!(board.contains(r#"role="alert""#) && board.contains("Queue (1)"));
 
+    // The activity log loads after first paint: a fragment for fixi, a page
+    // without JS, and only a placeholder on the group page.
     let page = app.page(&format!("/groups/{group}"), Some(&alice)).await;
-    assert!(page.contains("marked an item purchased"));
-    assert!(page.contains("promoted an item to the queue"));
+    assert!(!page.contains("marked an item purchased"));
+    assert!(page.contains(&format!(r#"fx-action="/groups/{group}/activity""#)));
+    let activity = format!("/groups/{group}/activity");
+    let fragment = app
+        .get_with(&activity, Some(&alice), fixi_headers())
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(fragment.starts_with(r#"<div class="card" id="activity">"#));
+    assert!(fragment.contains("marked an item purchased"));
+    assert!(fragment.contains("promoted an item to the queue"));
+    let page = app.page(&activity, Some(&alice)).await;
+    assert!(page.contains("<html") && page.contains("marked an item purchased"));
+}
+
+fn fixi_headers() -> HeaderMap {
+    let mut h = HeaderMap::new();
+    h.insert("fx-request", HeaderValue::from_static("true"));
+    h
+}
+
+#[tokio::test]
+async fn group_page_shows_recent_purchases_and_links_the_rest() {
+    let app = spawn().await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let group = app.create_group(&alice, "Raid").await;
+    for i in 1..=7 {
+        let board = app
+            .add_entry(&alice, &group, &format!("Item {i}"), false)
+            .await;
+        let purchase = between(&board, r#"formaction=""#, r#"/purchase""#).to_string();
+        let res = app
+            .post(
+                &format!("{purchase}/purchase"),
+                Some(&alice),
+                Via::Fixi,
+                &[],
+            )
+            .await;
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    let page = app.page(&format!("/groups/{group}"), Some(&alice)).await;
+    assert!(page.contains("Purchased (7)"));
+    assert!(page.contains("Item 7") && page.contains("Item 3"));
+    assert!(!page.contains("Item 2<") && !page.contains("Item 1<"));
+    assert!(page.contains("Show all 7 purchased items"));
+
+    let all = app
+        .page(&format!("/groups/{group}/purchased"), Some(&alice))
+        .await;
+    for i in 1..=7 {
+        assert!(all.contains(&format!("Item {i}<")), "item {i}");
+    }
+
+    // Same access rules as the group page.
+    let bob = app.register("Bob", "bob@example.test").await;
+    for path in ["purchased", "activity"] {
+        let res = app
+            .get(&format!("/groups/{group}/{path}"), Some(&bob))
+            .await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn edit_forms_load_on_demand() {
+    let app = spawn().await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let group = app.create_group(&alice, "Raid").await;
+    let board = app.add_entry(&alice, &group, "Doom Visor", false).await;
+    let entry = between(&board, r#"data-edit=""#, r#"""#).to_string();
+    assert!(entry.ends_with("/edit"));
+    assert!(!board.contains(r#"name="notes""#), "no inline edit form");
+
+    let fragment = app
+        .get_with(&entry, Some(&alice), fixi_headers())
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(fragment.starts_with("<form") && fragment.contains(r#"value="Doom Visor""#));
+    let page = app.page(&entry, Some(&alice)).await;
+    assert!(page.contains("<html") && page.contains("Edit Doom Visor"));
+
+    let bob = app.register("Bob", "bob@example.test").await;
+    let res = app.get(&entry, Some(&bob)).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let entry_id = entry.trim_end_matches("/edit").rsplit('/').next().unwrap();
+    let missing = entry.replace(entry_id, "00000000-0000-0000-0000-000000000000");
+    let res = app.get(&missing, Some(&alice)).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -306,7 +399,10 @@ async fn group_page_fits_the_14kb_budget() {
     let app = spawn().await;
     let alice = app.register("Alice", "alice@example.test").await;
     let group = app.create_group(&alice, "Raid").await;
-    for i in 0..30 {
+    // A lived-in group: 60 entries across the queue, staging and purchased,
+    // with trade links and notes. Purchases past the most recent few and the
+    // activity log are off the page.
+    for i in 0..60 {
         let name = format!("Rare helmet number {i}");
         let link = format!("https://www.pathofexile.com/trade2/search/poe2/Standard/abc{i}");
         let notes = format!("Needs life and resistances, budget {i} div");
@@ -319,11 +415,25 @@ async fn group_page_fits_the_14kb_budget() {
                     ("custom_name", name.as_str()),
                     ("trade_link", link.as_str()),
                     ("notes", notes.as_str()),
-                    ("destination", if i % 5 == 0 { "staging" } else { "queue" }),
+                    ("destination", if i % 3 == 0 { "staging" } else { "queue" }),
                 ],
             )
             .await;
         assert_eq!(res.status(), StatusCode::OK);
+        if i >= 40 && i % 3 != 0 {
+            let board = res.text().await.unwrap();
+            let end = board.rfind(r#"/purchase""#).unwrap();
+            let start = board[..end].rfind('"').unwrap() + 1;
+            let res = app
+                .post(
+                    &format!("{}/purchase", &board[start..end]),
+                    Some(&alice),
+                    Via::Fixi,
+                    &[],
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::OK);
+        }
     }
 
     let mut gzip = HeaderMap::new();

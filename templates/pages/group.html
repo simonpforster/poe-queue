@@ -79,5 +79,9 @@
 </form>
 {% endif %}
 
-{% include "partials/activity.html" %}
+{#- Loaded after first paint (ADR 0004); live updates also fill it in. -#}
+<div class="card" id="activity" fx-action="/groups/{{ id }}/activity" fx-trigger="fx:inited" fx-swap="outerHTML">
+  <h2>Activity</h2>
+  <p class="small"><a href="/groups/{{ id }}/activity">Show activity</a></p>
+</div>
 {% endblock %}
