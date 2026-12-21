@@ -60,3 +60,23 @@ The 14KB rule stems from TCP slow start: the first ~14KB of compressed response 
 Each queue entry adds about 4 KB of HTML (its action and edit forms) but only about 140 bytes gzipped, so the group page stays under 14 KB up to roughly 65 entries. Past that, first paint is still one round trip: the inline CSS, nav and the top of the queue are in the first ~3 KB, and the browser renders streamed HTML as it arrives. An integration test holds the group page with 30 entries under the budget.
 
 If long-lived groups pile up purchased entries, render only the most recent ones and link to the rest.
+
+## Deferral review (after Phase 6)
+
+Measured on a realistic group: 65 catalogue items with icons and prices (20 queued, 20 staged, 25 purchased), a third with notes and trade links, and a full activity log. The group page was **16.1 KB gzipped** (207 KB raw), over budget. Everything not needed for first paint now loads later:
+
+| Change | Saved (gzip) | Without JS |
+|--------|-------------|------------|
+| Activity log loads after first paint (`fx-trigger="fx:inited"` on a placeholder; live updates fill it too) | ~1.6 KB | "Show activity" link to `/groups/{id}/activity` |
+| Only the 5 most recent purchases are on the page | ~3 KB (grows with history) | "Show all" link to `/groups/{id}/purchased` |
+| Edit forms load when Edit is opened | ~1.2 KB (~40 KB raw) | Link to `/groups/{id}/entries/{e}/edit` |
+| One form per entry, buttons post via `formaction` (app.js applies it to fixi requests) instead of a form per button | ~1.4 KB (~65 KB raw) | Unchanged: `formaction` is plain HTML |
+
+Result: **11.7 KB gzipped, 11.0 KB Brotli** (117 KB raw) for the same group. Login, register and the dashboard are ~2.4 KB; price check ~3.9 KB. The integration test now holds a 60-entry group with purchases under 14 KB.
+
+Deliberately kept in the first response:
+
+- **Inline CSS** (~1.4 KB): needed to paint anything without a flash of unstyled content.
+- **Queue and staging**: the content people open the page for.
+- **Item icon URLs** (~2.4 KB): each is a long, unique PoE CDN URL that compresses poorly. Images already load lazily; only the `src` text costs bytes. Shortening it would need a redirect or proxy route per icon, adding a request per image, which costs more than it saves.
+- **Exact price tooltips** (~0.5 KB): useful on hover and for assistive technology.
