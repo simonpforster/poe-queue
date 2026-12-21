@@ -31,7 +31,7 @@ use poe_queue_domain::queue::value::{Destination, QueueItemId, QueueStatus};
 use super::crafting::{spawn_lookup, GemCraftNote};
 use super::error::{group_error_status, AppError};
 use super::item_icons::icon_ref;
-use super::items::{catalogue_icon_ref, format_price, PriceTag};
+use super::items::{catalogue_icon_ref, exact_price, format_price, PriceTag};
 use super::pages::{render_template, GroupPage};
 use crate::state::AppState;
 
@@ -154,18 +154,18 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
         price: e.value.map(|v| format_price(v.exalted, v.divine)),
         price_exact: e.value.map(|v| match v.source {
             ValueSource::TradeLink => format!(
-                "{:.2} exalted, the median of the 5 cheapest instant buyout listings{}",
-                v.exalted,
+                "{}, the median of the 5 cheapest instant buyout listings{}",
+                exact_price(v.exalted),
                 e.trade_price
                     .as_ref()
                     .map(listings_on_link)
                     .unwrap_or_default()
             ),
-            ValueSource::Catalogue => format!("{:.2} exalted", v.exalted),
-            ValueSource::Market => format!("{:.2} exalted, from trade listings", v.exalted),
+            ValueSource::Catalogue => exact_price(v.exalted),
+            ValueSource::Market => format!("{}, from trade listings", exact_price(v.exalted)),
             ValueSource::Craft => format!(
-                "{:.2} exalted, the expected craft cost: nobody is selling one",
-                v.exalted
+                "{}, the expected craft cost: nobody is selling one",
+                exact_price(v.exalted)
             ),
         }),
         stale: e.value.is_some_and(|v| v.source == ValueSource::Catalogue)
