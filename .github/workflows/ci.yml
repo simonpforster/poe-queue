@@ -2,7 +2,7 @@ name: CI
 
 # Gates run cheapest first; each job needs the previous one, so a failure
 # stops the more expensive jobs from starting.
-#   commits (no toolchain) → fmt → clippy → test → docker
+#   commits (no toolchain) → fmt → clippy → test → docker and e2e (browser tests)
 
 on:
   pull_request:
@@ -88,6 +88,38 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
+
+  e2e:
+    name: Browser tests
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: e2e
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      # Built ahead so Playwright's server start doesn't wait on compilation.
+      - name: Build the app
+        working-directory: .
+        run: cargo build --locked --bin poe-queue
+      - run: npx playwright test
+      - name: Upload report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: e2e/playwright-report
+          retention-days: 7
 
   docker:
     name: Docker image
