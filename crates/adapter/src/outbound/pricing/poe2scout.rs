@@ -95,12 +95,33 @@ impl PricingService for Poe2ScoutClient {
             "/poe2/Leagues/{}/Items",
             encode_path_segment(league.as_str())
         );
-        let items: Vec<ItemDto> = self.get(&path).await?;
-        Ok(items
-            .into_iter()
-            .filter_map(ItemDto::into_external)
-            .collect())
+        parse_items(self.get(&path).await?)
     }
+}
+
+/// Skips malformed items, so one of them doesn't cost the league its prices.
+fn parse_items(raw: Vec<serde_json::Value>) -> Result<Vec<ExternalPricedItem>, PricingError> {
+    let total = raw.len();
+    let mut skipped = 0;
+    let mut last_error = None;
+    let mut items = Vec::with_capacity(total);
+    for value in raw {
+        match serde_json::from_value::<ItemDto>(value) {
+            Ok(dto) => items.extend(dto.into_external()),
+            Err(e) => {
+                skipped += 1;
+                last_error = Some(e);
+            }
+        }
+    }
+    if let Some(error) = last_error {
+        // Nothing readable means the API changed, not that a few items are bad.
+        if skipped == total {
+            return Err(PricingError::InvalidResponse(error.to_string()));
+        }
+        tracing::warn!(skipped, total, %error, "skipped malformed catalogue items");
+    }
+    Ok(items)
 }
 
 /// Percent-encode a URL path segment (league names contain spaces).
@@ -191,6 +212,8 @@ fn number_or_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::E
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     const ITEMS: &str = r#"[
@@ -206,11 +229,7 @@ mod tests {
     ]"#;
 
     fn parse() -> Vec<ExternalPricedItem> {
-        serde_json::from_str::<Vec<ItemDto>>(ITEMS)
-            .unwrap()
-            .into_iter()
-            .filter_map(ItemDto::into_external)
-            .collect()
+        parse_items(serde_json::from_str(ITEMS).unwrap()).unwrap()
     }
 
     #[test]
@@ -236,6 +255,29 @@ mod tests {
         let unpriced = &items[2];
         assert_eq!(unpriced.price_exalted, None, "a 0 price means no price");
         assert_eq!(unpriced.icon_url, "", "only the game's image server");
+    }
+
+    #[test]
+    fn malformed_items_are_skipped() {
+        let good = json!({"CategoryApiId": "currency", "Text": "Divine Orb", "ApiId": "divine", "CurrentPrice": 310.5});
+        let bad = [
+            json!({"CategoryApiId": "currency", "Text": "Bad", "ApiId": "bad", "CurrentPrice": ""}),
+            json!({"CategoryApiId": "currency", "Text": "Bad", "ApiId": "bad", "CurrentPrice": "N/A"}),
+            json!({"CategoryApiId": null, "Text": "Bad", "ApiId": "bad"}),
+            json!({"CategoryApiId": "currency", "Text": null, "ApiId": "bad"}),
+            json!(null),
+        ];
+        let mut all = bad.to_vec();
+        all.insert(2, good);
+        let items = parse_items(all).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].api_id, "divine");
+
+        assert!(matches!(
+            parse_items(bad.to_vec()),
+            Err(PricingError::InvalidResponse(_))
+        ));
+        assert!(parse_items(vec![]).unwrap().is_empty());
     }
 
     #[test]
