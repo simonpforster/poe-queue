@@ -1,10 +1,12 @@
 pub mod audit_repo;
 pub mod events;
+pub mod gem_price_repo;
 pub mod group_repo;
 pub mod item_repo;
 pub mod league_repo;
 pub mod pricing;
 pub mod queue_repo;
+pub mod trade;
 pub mod user_repo;
 
 pub use user_repo::RepoError;

@@ -23,6 +23,7 @@ use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;
 use poe_queue_domain::queue::value::{Destination, QueueItemId, QueueStatus};
 
+use super::crafting::{spawn_lookup, GemCraftNote};
 use super::error::{group_error_status, AppError};
 use super::items::{format_price, PriceTag};
 use super::pages::{render_template, GroupPage};
@@ -63,6 +64,8 @@ pub struct EntryRow {
     pub stale: bool,
     pub trade_link: Option<String>,
     pub notes: Option<String>,
+    /// Craft versus buy, for entries named like `Spark 21/20`.
+    pub gem_craft: Option<GemCraftNote>,
     pub added_by: String,
     /// Current custom name, for the edit form.
     pub custom_name: String,
@@ -137,6 +140,7 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
         display_name: e.display_name,
         trade_link: e.trade_link,
         notes: e.notes,
+        gem_craft: e.gem_craft.map(GemCraftNote::from),
         added_by: e.added_by_name,
         up_to: (queued && index > 0).then(|| index - 1),
         down_to: (queued && index + 1 < len).then_some(index + 1),
@@ -415,9 +419,11 @@ pub async fn add_entry(
         Destination::Staging => "staging",
         Destination::Queue => "queue",
     };
+    let custom_name = non_empty(form.custom_name);
+    let lookup_name = custom_name.clone();
     let entry = NewEntry {
         poe_item_id,
-        custom_name: non_empty(form.custom_name),
+        custom_name,
         trade_link: non_empty(form.trade_link),
         notes: non_empty(form.notes),
         destination,
@@ -427,6 +433,9 @@ pub async fn add_entry(
         .add(&user.user_id, &group_id, entry)
         .await
         .map(|_| ());
+    if result.is_ok() {
+        spawn_lookup(&state, &user.user_id, &group_id, lookup_name.as_deref());
+    }
     respond(&state, &headers, user, group_id, anchor, result).await
 }
 
@@ -518,6 +527,7 @@ pub async fn edit_entry(
     Form(form): Form<EditForm>,
 ) -> Response {
     let group_id = GroupId::from_uuid(id);
+    let lookup_name = form.custom_name.clone();
     let edit = EntryEdit {
         custom_name: form.custom_name,
         trade_link: form.trade_link,
@@ -532,5 +542,8 @@ pub async fn edit_entry(
             edit,
         )
         .await;
+    if result.is_ok() {
+        spawn_lookup(&state, &user.user_id, &group_id, lookup_name.as_deref());
+    }
     respond(&state, &headers, user, group_id, "queue", result).await
 }

@@ -49,6 +49,10 @@ The live API differs from the assumptions above:
 - The translation to `ExternalPricedItem` lives in `crates/adapter/src/outbound/pricing/poe2scout.rs`; the port is `PricingService` in the application crate.
 - poe.ninja isn't integrated yet; PoE2 Scout already covers every category the app needs.
 
+## Update (21/20 gems, December 2026)
+
+Neither PoE2 Scout nor poe.ninja prices cut gems by level, quality, sockets or corruption. For the craft-versus-buy comparison the app now also searches the official trade site, on demand and cached, within its rate limits. See [ADR 0011](0011-gem-craft-vs-buy.md).
+
 ## Consequences
 
 - No dependency on official GGG trade API (stricter limits, authentication required, risk of access revocation)

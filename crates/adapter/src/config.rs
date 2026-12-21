@@ -16,6 +16,11 @@ pub struct AppConfig {
     /// Address people use to reach the site, e.g. `https://queue.example.com`,
     /// used to build invite links. `None` uses the address in the browser.
     pub public_url: Option<String>,
+    /// Official trade site, searched for 21/20 gem prices (ADR 0011).
+    pub trade_url: String,
+    /// Contact (e.g. an email address) added to the trade site User-Agent,
+    /// as GGG asks of API clients. `None` sends the plain User-Agent.
+    pub trade_contact: Option<String>,
 }
 
 impl AppConfig {
@@ -62,6 +67,9 @@ impl AppConfig {
                 .and_then(|h| h.parse().ok())
                 .unwrap_or(usize::from(cloud_run)),
             public_url: set("PUBLIC_URL").and_then(|u| parse_public_url(&u)),
+            trade_url: set("TRADE_URL")
+                .unwrap_or_else(|| "https://www.pathofexile.com".to_string()),
+            trade_contact: set("TRADE_CONTACT"),
         })
     }
 

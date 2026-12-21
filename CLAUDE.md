@@ -23,9 +23,10 @@ Dependencies always point inward: adapter → application → domain.
 
 - `crates/adapter/src/lib.rs` — Composition root (`build_app`), wires all ports to adapters; `main.rs` runs it
 - `crates/adapter/tests/` — Integration tests: real server + SQLite per test, over HTTP and WebSocket
-- `e2e/` — Playwright browser tests: starts the app on a fresh database with a stub price source (`stub-pricing.js`)
+- `e2e/` — Playwright browser tests: starts the app on a fresh database with a stub price source and trade site (`stub-pricing.js`)
 - `crates/adapter/src/inbound/http/router.rs` — All HTTP routes
 - `crates/domain/src/queue/aggregate.rs` — `GroupQueue` aggregate: queue ordering and entry state changes (ADR 0007)
+- `crates/domain/src/crafting/gem.rs` — 21/20 gem craft-versus-buy model (ADR 0011); trade site client in `crates/adapter/src/outbound/trade.rs`
 - `crates/adapter/src/inbound/http/live.rs` — WebSocket handler pushing per-viewer group page updates (ADR 0008)
 - `templates/base.html` — Base template with inline CSS, dark/light mode, lazy-load bootstrap
 - `migrations/` — SQLite migrations (run automatically on startup)

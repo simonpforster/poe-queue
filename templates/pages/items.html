@@ -25,5 +25,16 @@
 <div class="card" id="item-results" aria-live="polite">
   {% include "partials/item_results.html" %}
 </div>
-<p class="dim small">Prices from <a href="https://poe2scout.com">PoE2 Scout</a> in {{ league }}, in Exalted Orbs or Divine Orbs.</p>
+<details class="card" id="craft"{% if !panel.gem.is_empty() %} open{% endif %}>
+  <summary><strong>Craft vs buy: 21/20 gem</strong></summary>
+  <form method="get" action="/items/gem-craft" class="row" style="margin-top:.75rem"
+    fx-action="/items/gem-craft" fx-target="#gem-craft" fx-swap="innerHTML">
+    <input type="text" name="gem" value="{{ panel.gem }}" placeholder="Gem, e.g. Spark" aria-label="Gem name"
+      autocomplete="off" required style="flex:1">
+    <input type="hidden" name="league" id="gem-league" value="{{ league }}">
+    <button type="submit" class="btn">Compare</button>
+  </form>
+  <div id="gem-craft" aria-live="polite">{% include "partials/gem_craft.html" %}</div>
+</details>
+<p class="dim small">Prices from <a href="https://poe2scout.com">PoE2 Scout</a> in {{ league }}, in Exalted Orbs or Divine Orbs; 21/20 gem prices from the trade site.</p>
 {% endblock %}

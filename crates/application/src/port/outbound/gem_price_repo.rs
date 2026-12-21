@@ -1,0 +1,36 @@
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
+use poe_queue_domain::league::League;
+
+use super::RepoError;
+
+/// The last trade search for a target gem in a league.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GemPriceRecord {
+    pub league: League,
+    /// The gem as searched: the trade site's spelling when it knows the gem.
+    pub target: GemTarget,
+    /// `false` when the trade site has no gem by that name.
+    pub known: bool,
+    pub kind: Option<GemKind>,
+    /// Typical buy price in exalted; `None` without convertible listings.
+    pub price_exalted: Option<f64>,
+    /// Listings matching the search.
+    pub listings: u32,
+    /// Empty when the gem is unknown.
+    pub search_url: String,
+    pub fetched_at: DateTime<Utc>,
+}
+
+/// Cached trade searches, keyed by league and `GemTarget::key`.
+#[async_trait]
+pub trait GemPriceRepository: Send + Sync {
+    async fn find(
+        &self,
+        league: &League,
+        target: &GemTarget,
+    ) -> Result<Option<GemPriceRecord>, RepoError>;
+    /// Insert or replace the record for its league and gem.
+    async fn save(&self, record: &GemPriceRecord) -> Result<(), RepoError>;
+}

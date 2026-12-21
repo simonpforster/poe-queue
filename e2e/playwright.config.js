@@ -1,5 +1,6 @@
 // Browser tests against a real server: `npm test` here builds and starts the
-// app on a fresh SQLite database, with a stub price source (stub-pricing.js).
+// app on a fresh SQLite database, with a stub price source and trade site
+// (stub-pricing.js).
 const { defineConfig, devices } = require("@playwright/test");
 const os = require("os");
 const path = require("path");
@@ -45,6 +46,8 @@ module.exports = defineConfig({
         PORT: String(APP_PORT),
         COOKIE_SECURE: "false",
         POE2SCOUT_URL: `http://127.0.0.1:${STUB_PORT}`,
+        TRADE_URL: `http://127.0.0.1:${STUB_PORT}`,
+        TRADE_CONTACT: "",
         TRUSTED_PROXY_HOPS: "0",
         // Set here so a developer's .env can't change them (the app loads it,
         // but variables already set win).

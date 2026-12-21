@@ -1,0 +1,92 @@
+// Craft versus buy for 21/20 gems (ADR 0011): the price check panel, with
+// and without JavaScript, and the note a queue entry gets once its trade
+// price arrives. Trade listings come from the stub (stub-pricing.js).
+const { test, expect } = require("@playwright/test");
+
+const PASSWORD = "password123";
+
+test.beforeAll(async ({ request }) => {
+  await expect
+    .poll(async () => (await request.get("/items?q=vaal")).text(), { timeout: 30_000 })
+    .toContain("Vaal Orb");
+});
+
+/** fixi and app.js load after first paint; wait until they're running. */
+async function jsReady(page) {
+  await expect(page.locator("html.js")).toHaveCount(1);
+  await page.waitForFunction(() => document.readyState === "complete");
+}
+
+test("price check compares crafting a 21/20 gem with buying one", async ({ page }) => {
+  const problems = [];
+  page.on("pageerror", (e) => problems.push(e.message));
+  await page.goto("/items");
+  await jsReady(page);
+  const panel = page.locator("#craft");
+  await panel.locator("summary").click();
+  await panel.getByLabel("Gem name").fill("spark");
+  await panel.getByRole("button", { name: "Compare" }).click();
+
+  const result = page.locator("#gem-craft");
+  await expect(result.locator("h2")).toContainText("Spark 21/20");
+  // 3000 - 2354 = 646 exalted ≈ 2.15 divine saved.
+  await expect(result.locator(".verdict")).toContainText("Craft it");
+  await expect(result.locator(".verdict")).toContainText("2.15");
+  await expect(result).toContainText("3 listed");
+  expect(page.url()).toMatch(/\/items$/); // swapped in place
+  await expect(result.getByRole("link", { name: /Listings on trade/ })).toHaveAttribute(
+    "href",
+    /\/trade2\/search\/poe2\/E2E%20League\/Spark$/,
+  );
+
+  // The panel follows the league picked for the search.
+  await page.locator("#league").selectOption("HC E2E League");
+  await panel.getByRole("button", { name: "Compare" }).click();
+  await expect(result.getByRole("link", { name: /Listings on trade/ })).toHaveAttribute(
+    "href",
+    /HC%20E2E%20League/,
+  );
+
+  await panel.getByLabel("Gem name").fill("Not A Gem");
+  await panel.getByRole("button", { name: "Compare" }).click();
+  await expect(result).toContainText("The trade site has no gem called");
+  expect(problems).toEqual([]);
+});
+
+test("the panel works without JavaScript", async ({ browser }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  const page = await context.newPage();
+  await page.goto("/items");
+  await page.locator("#craft summary").click();
+  await page.getByLabel("Gem name").fill("Arc");
+  await page.getByRole("button", { name: "Compare" }).click();
+  await expect(page).toHaveURL(/\/items\?gem=Arc&league=/);
+  await expect(page.locator("#craft")).toHaveAttribute("open", "");
+  await expect(page.locator("#gem-craft .verdict")).toContainText("Buy it");
+  await context.close();
+});
+
+test("a 21/20 gem in the queue shows craft versus buy once priced", async ({ page }) => {
+  const stamp = Date.now();
+  await page.goto("/register");
+  await page.fill("#display_name", "Crafter");
+  await page.fill("#email", `crafter${stamp}@example.test`);
+  await page.fill("#password", PASSWORD);
+  await Promise.all([page.waitForURL(/\/dashboard$/), page.click("button[type=submit]")]);
+  await page.fill('input[name="name"]', "Gem Group");
+  await Promise.all([page.waitForURL(/\/groups\//), page.click('form[action="/groups"] button[type=submit]')]);
+  await jsReady(page);
+
+  await page.evaluate(() => { document.querySelector("#add details.edit").open = true; });
+  await page.fill("#custom_name", "Arc 21/20");
+  await page.locator("#add").getByRole("button", { name: "Add to queue" }).click();
+
+  // The trade search runs in the background; the live board updates when it lands.
+  const note = page.locator("#queue-list .gem-craft");
+  await expect(note).toContainText("buy 5");
+  await expect(note).toContainText("craft ~7.85");
+  await expect(note.locator("strong")).toHaveText("buy");
+  await note.getByRole("link", { name: "details" }).click();
+  await expect(page).toHaveURL(/\/items\?gem=Arc&league=E2E%20League#craft$/);
+  await expect(page.locator("#gem-craft .verdict")).toContainText("Buy it");
+});

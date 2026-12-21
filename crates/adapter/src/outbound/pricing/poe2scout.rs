@@ -103,7 +103,7 @@ impl PricingService for Poe2ScoutClient {
 }
 
 /// Percent-encode a URL path segment (league names contain spaces).
-fn encode_path_segment(s: &str) -> String {
+pub(crate) fn encode_path_segment(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {

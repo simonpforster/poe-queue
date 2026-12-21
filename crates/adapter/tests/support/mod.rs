@@ -52,6 +52,9 @@ pub fn config(database_url: &str) -> AppConfig {
         cookie_secure: false,
         trusted_proxy_hops: 0,
         public_url: None,
+        // Nothing listens here either: tests seed trade prices in SQLite.
+        trade_url: "http://127.0.0.1:1".into(),
+        trade_contact: None,
     }
 }
 
