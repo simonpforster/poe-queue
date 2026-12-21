@@ -200,3 +200,12 @@ See [ADR 0003](adr/0003-poe-data-sources.md) for details. Summary:
 - [x] CSRF protection: cross-origin form posts are refused by `Sec-Fetch-Site` / `Origin` (see ADR 0009)
 - [x] Rate limiting on login (per address and per email) and register (per address)
 - [x] Integration tests: a real server and SQLite database per test, over HTTP and WebSocket (`crates/adapter/tests/`)
+
+## Backlog
+
+Follow-ups after Phase 6, roughly in priority order.
+
+- [ ] **Hide internal errors on the auth pages.** Login and register render `AuthError::Internal` verbatim, which can show raw database messages (e.g. "no such table: users"). Show a generic message and log the details, as the other handlers do.
+- [ ] **Browser QA pass.** Drag-and-drop reordering, in-place board swaps and live updates between two signed-in members have only been tested over HTTP and WebSocket from code, not in a browser. Check desktop and mobile (touch drag uses the handle).
+- [ ] **Deployment.** Pick a host and deploy. The app must run as a single instance: the per-group queue lock and the live-update broadcaster are in-process, and SQLite is a local file. That means one instance with a persistent disk (e.g. Cloud Run with a mounted volume and max instances = 1, or a small VM). Needs HTTPS in front, so `COOKIE_SECURE` stays on; set `TRUSTED_PROXY_HOPS` to match the proxy.
+- [ ] **poe.ninja as a second price source** (optional). ADR 0003 lists it as a complement; only worth adding if PoE2 Scout's coverage turns out to have gaps.
