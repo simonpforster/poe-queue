@@ -181,7 +181,7 @@ fn run(ops: Vec<Op>, edit_purchased: bool) {
                 let name = (!blank).then_some("y");
                 assert_eq!(
                     q.update_details(&id, details(name)).is_ok(),
-                    status.is_some() && !blank
+                    matches!(status, Some(QueueStatus::Queued | QueueStatus::Staged)) && !blank
                 );
             }
             Op::Move(i, target, to) => {
@@ -241,8 +241,8 @@ proptest! {
     }
 
     #[test]
-    #[ignore = "finding F18: editing a purchased entry makes it the latest purchase"]
-    fn editing_a_purchased_entry_keeps_the_purchase_order(ops in ops()) {
+    #[ignore = "finding F18: purchased entries can still be edited; they should be refused"]
+    fn purchased_entries_cannot_be_edited(ops in ops()) {
         run(ops, true);
     }
 }

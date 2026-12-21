@@ -894,3 +894,28 @@ async fn extreme_prices_are_shown_sensibly() {
     let page = app.page("/items?q=Tiny", None).await;
     assert!(!page.contains(">inf "), "{page}");
 }
+
+#[tokio::test]
+#[ignore = "finding F18: purchased entries can still be edited; they should be refused"]
+async fn purchased_entries_cannot_be_edited() {
+    let app = spawn().await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let group = app.create_group(&alice, "Raid").await;
+    let board = app.add_entry(&alice, &group, "Belt", false).await;
+    app.purchase_first(&alice, &board).await;
+    let entry = entry_ids(&app, &group).await.remove(0);
+    let url = format!("/groups/{group}/entries/{entry}/edit");
+    let form = [("custom_name", "Renamed")];
+    for via in [Via::Page, Via::Fixi] {
+        let res = app.post(&url, Some(&alice), via, &form).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+    }
+    let res = app.get(&url, Some(&alice)).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let name: String = sqlx::query_scalar("SELECT custom_name FROM queue_items WHERE id = ?")
+        .bind(&entry)
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(name, "Belt");
+}
