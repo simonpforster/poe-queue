@@ -9,6 +9,11 @@
       e.preventDefault();
       return;
     }
+    // fixi sends FormData (multipart); the server's form handlers expect
+    // application/x-www-form-urlencoded, as a plain HTML form would send.
+    if (cfg.body instanceof FormData) {
+      cfg.body = new URLSearchParams(cfg.body);
+    }
     // fx-latest (search-as-you-type): cancel the request in flight instead of
     // dropping the new one, so the last keystroke always wins.
     if (e.target.hasAttribute("fx-latest")) {
