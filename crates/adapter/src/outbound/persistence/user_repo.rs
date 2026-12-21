@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use sqlx::SqlitePool;
 
@@ -64,6 +66,26 @@ impl UserRepository for SqliteUserRepository {
         .map_err(|e| RepoError::Database(e.to_string()))?;
 
         Ok(row.map(|r| r.into_entity()))
+    }
+
+    async fn display_names(&self, ids: &[UserId]) -> Result<HashMap<UserId, String>, RepoError> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let placeholders = vec!["?"; ids.len()].join(",");
+        let sql = format!("SELECT id, display_name FROM users WHERE id IN ({placeholders})");
+        // Only `?` placeholders are interpolated; values are bound.
+        let mut query = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sql));
+        for id in ids {
+            query = query.bind(id.as_uuid().to_string());
+        }
+        let rows = query
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| RepoError::Database(e.to_string()))?;
+        rows.into_iter()
+            .map(|(id, name)| Ok((UserId::from_uuid(super::parse_uuid(&id)?), name)))
+            .collect()
     }
 }
 

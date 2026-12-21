@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-#[derive(Debug, Error)]
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum GroupError {
     #[error("user is already a member of this group")]
     AlreadyMember,
@@ -10,6 +10,8 @@ pub enum GroupError {
     OwnerCannotLeaveWithMembers,
     #[error("insufficient permission")]
     InsufficientPermission,
-    #[error("invalid group name")]
+    #[error("group name must be 1-64 characters")]
     InvalidGroupName,
+    #[error("you cannot kick yourself")]
+    CannotKickSelf,
 }

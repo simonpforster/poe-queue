@@ -2,38 +2,44 @@
 {% block title %}Dashboard - poe-queue{% endblock %}
 {% block nav_user %}
   <span style="font-size:0.875rem">{{ user.display_name }}</span>
-  <form method="post" action="/logout" style="display:inline">
-    <button type="submit" class="btn btn-secondary" style="padding:0.25rem 0.5rem;font-size:0.75rem">Logout</button>
+  <form method="post" action="/logout" class="inline">
+    <button type="submit" class="btn btn-secondary btn-sm">Logout</button>
   </form>
 {% endblock %}
 {% block content %}
 <h1>Your Groups</h1>
 
+{% if let Some(msg) = error %}
+  <p class="error" role="alert">{{ msg }}</p>
+{% endif %}
+
 {% if groups.is_empty() %}
   <div class="card">
-    <p style="color:var(--fg-dim)">No groups yet. Create one or join with an invite code.</p>
+    <p class="dim">No groups yet. Create one or join with an invite code.</p>
   </div>
 {% else %}
   {% for group in groups %}
-    <a href="/groups/{{ group.id }}" class="card" style="display:block;text-decoration:none;color:var(--fg)">
+    <a href="/groups/{{ group.id }}" class="card row" style="text-decoration:none;color:var(--fg)">
       <strong>{{ group.name }}</strong>
-      <span style="color:var(--fg-dim);font-size:0.875rem"> &middot; {{ group.member_count }} member{% if group.member_count != 1 %}s{% endif %}</span>
+      <span class="dim small">{{ group.member_count }} member{% if group.member_count != 1 %}s{% endif %}</span>
+      {% if group.is_owner %}<span class="badge">owner</span>{% endif %}
+      {% if group.is_public %}<span class="badge">public</span>{% endif %}
     </a>
   {% endfor %}
 {% endif %}
 
 <div class="card" style="margin-top:1rem">
   <h2>Create Group</h2>
-  <form method="post" action="/groups" style="display:flex;gap:0.5rem">
-    <input type="text" name="name" placeholder="Group name" required style="flex:1">
+  <form method="post" action="/groups" class="row">
+    <input type="text" name="name" placeholder="Group name" required maxlength="64" style="flex:1">
     <button type="submit" class="btn">Create</button>
   </form>
 </div>
 
 <div class="card">
   <h2>Join Group</h2>
-  <form method="post" action="/groups/join" style="display:flex;gap:0.5rem">
-    <input type="text" name="invite_code" placeholder="Invite code" required style="flex:1">
+  <form method="post" action="/groups/join" class="row">
+    <input type="text" name="invite_code" placeholder="Invite code" required maxlength="8" autocomplete="off" style="flex:1">
     <button type="submit" class="btn">Join</button>
   </form>
 </div>

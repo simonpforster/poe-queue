@@ -1340,8 +1340,10 @@ name = "poe-queue-application"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "poe-queue-domain",
  "thiserror",
+ "tokio",
  "tracing",
  "uuid",
 ]

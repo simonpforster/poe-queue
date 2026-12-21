@@ -6,25 +6,50 @@ use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 
 use super::auth;
-use super::middleware::auth_required;
+use super::groups;
+use super::middleware::{auth_optional, auth_required};
 use super::pages;
 use crate::state::AppState;
 
 pub fn build_router(state: AppState) -> Router {
     let public = Router::new()
-        .route("/login", get(pages::login_page))
-        .route("/login", post(auth::handle_login))
-        .route("/register", get(pages::register_page))
-        .route("/register", post(auth::handle_register))
-        .route("/", get(|| async { axum::response::Redirect::to("/dashboard") }));
+        .route("/login", get(pages::login_page).post(auth::handle_login))
+        .route(
+            "/register",
+            get(pages::register_page).post(auth::handle_register),
+        )
+        .route(
+            "/",
+            get(|| async { axum::response::Redirect::to("/dashboard") }),
+        );
+
+    // Viewable anonymously when the group is public (ADR 0006); the use case
+    // decides access based on the optional session user.
+    let optional_auth = Router::new()
+        .route("/groups/{id}", get(groups::view_group))
+        .layer(middleware::from_fn(auth_optional));
 
     let protected = Router::new()
         .route("/dashboard", get(pages::dashboard_page))
         .route("/logout", post(auth::handle_logout))
+        .route("/groups", post(groups::create_group))
+        .route("/groups/join", post(groups::join_group))
+        .route("/groups/{id}/leave", post(groups::leave_group))
+        .route("/groups/{id}/delete", post(groups::delete_group))
+        .route("/groups/{id}/visibility", post(groups::set_visibility))
+        .route(
+            "/groups/{id}/invite/regenerate",
+            post(groups::regenerate_invite),
+        )
+        .route(
+            "/groups/{id}/members/{user_id}/kick",
+            post(groups::kick_member),
+        )
         .layer(middleware::from_fn(auth_required));
 
     Router::new()
         .merge(public)
+        .merge(optional_auth)
         .merge(protected)
         .nest_service("/static", ServeDir::new("static"))
         .layer(CompressionLayer::new())

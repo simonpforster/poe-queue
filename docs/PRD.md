@@ -150,16 +150,19 @@ See [ADR 0003](adr/0003-poe-data-sources.md) for details. Summary:
 - [x] Dark/light mode with system preference detection
 - [x] Zero clippy warnings, compiles on stable Rust
 
-### Phase 2: Groups (NEXT)
+### Phase 2: Groups (COMPLETE)
 
-- [ ] Group CRUD: create, join via invite code, leave
-- [ ] Group repository (SQLite adapter with member join queries)
-- [ ] Group page template
-- [ ] Membership authorization middleware
-- [ ] Invite code display and regeneration
-- [ ] Visibility toggle (owner only)
+- [x] Group CRUD: create, join via invite code, leave (last member leaving deletes the group)
+- [x] Group repository (SQLite adapter with member join queries)
+- [x] Group page template (members, invite code, settings, activity log)
+- [x] Membership authorization: `auth_optional` middleware + domain `Access` level (None / Viewer / Member / Owner); private groups return 404 to non-members
+- [x] Invite code display (members only) and regeneration (owner only)
+- [x] Visibility toggle (owner only)
+- [x] Kick member and delete group (owner only)
+- [x] Audit repository; group actions written to the audit log and shown on the group page
+- [x] Unit tests for the Group aggregate and group use case
 
-### Phase 3: Items + Pricing
+### Phase 3: Items + Pricing (NEXT)
 
 - [ ] PoE2 Scout API client adapter with rate limiting
 - [ ] Item repository (SQLite, full-text search on name)
