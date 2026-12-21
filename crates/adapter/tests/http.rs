@@ -543,3 +543,24 @@ async fn invite_links_bring_new_users_into_the_group() {
     let res = app.post(&invite, None, Via::Page, &[]).await;
     assert_eq!(location(&res), "/login");
 }
+
+#[tokio::test]
+async fn invite_links_use_the_public_url_when_set() {
+    let app =
+        support::spawn_with(|c| c.public_url = Some("https://queue.example.com".into())).await;
+    let owner = app.register("Owner", "owner@example.test").await;
+    let group = app.create_group(&owner, "Raiders").await;
+    let code = app.invite_code(&owner, &group).await;
+    let page = app.page(&format!("/groups/{group}"), Some(&owner)).await;
+    assert!(page.contains(&format!(
+        r#"value="https://queue.example.com/invite/{code}""#
+    )));
+
+    // Unset, the page carries the path and the browser adds its own address.
+    let app = spawn().await;
+    let owner = app.register("Owner", "owner@example.test").await;
+    let group = app.create_group(&owner, "Raiders").await;
+    let code = app.invite_code(&owner, &group).await;
+    let page = app.page(&format!("/groups/{group}"), Some(&owner)).await;
+    assert!(page.contains(&format!(r#"value="/invite/{code}""#)));
+}

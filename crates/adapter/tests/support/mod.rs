@@ -49,13 +49,20 @@ pub fn config(database_url: &str) -> AppConfig {
         price_refresh_minutes: 30,
         cookie_secure: false,
         trusted_proxy_hops: 0,
+        public_url: None,
     }
 }
 
 pub async fn spawn() -> TestApp {
+    spawn_with(|_| {}).await
+}
+
+/// Like `spawn`, with a chance to change the configuration first.
+pub async fn spawn_with(configure: impl FnOnce(&mut AppConfig)) -> TestApp {
     let dir = tempfile::tempdir().unwrap();
     let database_url = format!("sqlite://{}", dir.path().join("test.db").display());
-    let config = config(&database_url);
+    let mut config = config(&database_url);
+    configure(&mut config);
     let pool = connect_database(&database_url).await.unwrap();
     let app = build_app(&config, pool.clone()).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

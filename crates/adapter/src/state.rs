@@ -20,4 +20,6 @@ pub struct AppState {
     pub limits: Arc<AuthLimits>,
     /// Reverse proxies in front of the server that append to `X-Forwarded-For`.
     pub trusted_proxy_hops: usize,
+    /// Prefix for invite links (`PUBLIC_URL`); empty uses the browser's address.
+    pub invite_base: String,
 }

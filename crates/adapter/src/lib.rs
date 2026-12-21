@@ -145,6 +145,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
         events,
         limits: limits.clone(),
         trusted_proxy_hops: config.trusted_proxy_hops,
+        invite_base: config.public_url.clone().unwrap_or_default(),
     };
 
     Ok(App {

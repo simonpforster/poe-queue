@@ -46,6 +46,10 @@ module.exports = defineConfig({
         COOKIE_SECURE: "false",
         POE2SCOUT_URL: `http://127.0.0.1:${STUB_PORT}`,
         TRUSTED_PROXY_HOPS: "0",
+        // Set here so a developer's .env can't change them (the app loads it,
+        // but variables already set win).
+        PUBLIC_URL: "",
+        PRICE_REFRESH_MINUTES: "30",
         RUST_LOG: "warn",
       },
     },

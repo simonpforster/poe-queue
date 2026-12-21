@@ -159,6 +159,8 @@ pub struct GroupPage {
     /// For the owner's settings; empty for everyone else.
     pub leagues: Vec<League>,
     pub invite_code: Option<String>,
+    /// Prefix for the invite link; empty means the browser's address.
+    pub invite_base: String,
     pub can_modify: bool,
     pub is_owner: bool,
     pub members: Vec<MemberRow>,
@@ -212,6 +214,7 @@ impl GroupPage {
             league: view.league,
             leagues: vec![],
             invite_code: view.invite_code,
+            invite_base: String::new(),
             user,
             error,
             board,
@@ -233,6 +236,8 @@ pub const RECENT_ACTIVITY: usize = 5;
 pub struct GroupLive {
     pub id: String,
     pub invite_code: Option<String>,
+    /// Prefix for the invite link; empty means the browser's address.
+    pub invite_base: String,
     pub is_owner: bool,
     pub members: Vec<MemberRow>,
     pub audit: Vec<AuditRow>,
@@ -250,6 +255,7 @@ impl GroupLive {
             audit: audit_rows(view.audit),
             activity_open: false,
             invite_code: view.invite_code,
+            invite_base: String::new(),
             board,
         }
     }
