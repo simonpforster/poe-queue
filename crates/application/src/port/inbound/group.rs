@@ -56,6 +56,16 @@ pub struct GroupView {
     pub access: Access,
 }
 
+/// What an invite link shows before joining. Holding the code is enough to
+/// join, so it may also reveal the group's name, even for a private group.
+#[derive(Debug, Clone)]
+pub struct InvitePreview {
+    pub group_id: GroupId,
+    pub name: String,
+    pub member_count: usize,
+    pub already_member: bool,
+}
+
 /// Outcome of a member leaving: the group is removed when its last member leaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaveOutcome {
@@ -72,6 +82,12 @@ pub trait QueryGroups: Send + Sync {
         group_id: &GroupId,
         viewer: Option<&UserId>,
     ) -> Result<GroupView, GroupServiceError>;
+    /// The group an invite code leads to, for the invite link page.
+    async fn preview_invite(
+        &self,
+        invite_code: &str,
+        viewer: Option<&UserId>,
+    ) -> Result<InvitePreview, GroupServiceError>;
 }
 
 #[async_trait]

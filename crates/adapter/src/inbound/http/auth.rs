@@ -7,7 +7,7 @@ use axum::Form;
 use tower_sessions::Session;
 
 use super::middleware::{clear_session, set_session_user};
-use super::pages::{LoginPage, RegisterPage};
+use super::pages::{safe_next, LoginPage, RegisterPage};
 use super::rate_limit::{retry_message, ClientIp};
 use crate::state::AppState;
 use poe_queue_application::port::inbound::auth::{
@@ -45,6 +45,8 @@ fn form_error(action: &str, err: AuthError) -> (StatusCode, String) {
 pub struct LoginForm {
     pub email: String,
     pub password: String,
+    #[serde(default)]
+    pub next: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -52,6 +54,8 @@ pub struct RegisterForm {
     pub email: String,
     pub password: String,
     pub display_name: String,
+    #[serde(default)]
+    pub next: Option<String>,
 }
 
 pub async fn handle_login(
@@ -60,6 +64,7 @@ pub async fn handle_login(
     session: Session,
     Form(form): Form<LoginForm>,
 ) -> Response {
+    let next = safe_next(form.next.as_deref());
     // Checked before the password hash, which is deliberately expensive.
     let limits = &state.limits;
     let ip_key = ip.to_string();
@@ -75,6 +80,7 @@ pub async fn handle_login(
         tracing::warn!(%ip, "login rate limited");
         let page = LoginPage {
             error: Some(retry_message(wait)),
+            next,
         };
         return too_many(page, wait);
     }
@@ -87,7 +93,7 @@ pub async fn handle_login(
         Ok(user) => {
             limits.login_per_email.clear(&email_key);
             set_session_user(&session, &user).await;
-            Redirect::to("/dashboard").into_response()
+            Redirect::to(next.as_deref().unwrap_or("/dashboard")).into_response()
         }
         Err(e) => {
             if matches!(e, AuthError::InvalidCredentials) {
@@ -97,6 +103,7 @@ pub async fn handle_login(
             let (status, message) = form_error("login", e);
             let page = LoginPage {
                 error: Some(message),
+                next,
             };
             (status, page).into_response()
         }
@@ -109,11 +116,13 @@ pub async fn handle_register(
     session: Session,
     Form(form): Form<RegisterForm>,
 ) -> Response {
+    let next = safe_next(form.next.as_deref());
     let ip_key = ip.to_string();
     if let Err(wait) = state.limits.register_per_ip.check(&ip_key) {
         tracing::warn!(%ip, "registration rate limited");
         let page = RegisterPage {
             error: Some(retry_message(wait)),
+            next,
         };
         return too_many(page, wait);
     }
@@ -132,12 +141,13 @@ pub async fn handle_register(
                 display_name: user.display_name().to_string(),
             };
             set_session_user(&session, &authenticated).await;
-            Redirect::to("/dashboard").into_response()
+            Redirect::to(next.as_deref().unwrap_or("/dashboard")).into_response()
         }
         Err(e) => {
             let (status, message) = form_error("registration", e);
             let page = RegisterPage {
                 error: Some(message),
+                next,
             };
             (status, page).into_response()
         }
