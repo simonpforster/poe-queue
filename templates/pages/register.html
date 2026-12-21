@@ -5,22 +5,20 @@
   <div class="card">
     <h1>Register</h1>
     {% if next.is_some() %}<p class="dim small">Log in or register to accept your group invite.</p>{% endif %}
-    {% if let Some(msg) = error %}
-      <p class="error">{{ msg }}</p>
-    {% endif %}
+    {% include "partials/error.html" %}
     <form method="post" action="/register">
       {% if let Some(n) = next %}<input type="hidden" name="next" value="{{ n }}">{% endif %}
       <div class="form-group">
         <label for="display_name">Display Name</label>
-        <input type="text" id="display_name" name="display_name" required maxlength="32" autofocus>
+        <input type="text" id="display_name" name="display_name" required maxlength="32" autocomplete="nickname" autofocus>
       </div>
       <div class="form-group">
         <label for="email">Email</label>
-        <input type="email" id="email" name="email" required>
+        <input type="email" id="email" name="email" required autocomplete="email">
       </div>
       <div class="form-group">
         <label for="password">Password</label>
-        <input type="password" id="password" name="password" required minlength="8">
+        <input type="password" id="password" name="password" required minlength="8" autocomplete="new-password">
       </div>
       <button type="submit" class="btn" style="width:100%;justify-content:center">Register</button>
     </form>

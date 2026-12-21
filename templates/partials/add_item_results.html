@@ -1,4 +1,5 @@
 {%- import "partials/item_icon.html" as icons -%}
+{%- import "partials/price.html" as price -%}
 {% if add_query.chars().count() < min_query_len %}
   {% if !add_query.is_empty() %}<p class="dim small">Type at least {{ min_query_len }} characters.</p>{% endif %}
 {% else if add_results.is_empty() %}
@@ -9,7 +10,7 @@
     <li class="row item">
       {% call icons::icon(item.icon_url, item.fallback_icon) %}{% endcall %}
       <span><strong>{{ item.name }}</strong>{% if let Some(b) = item.base_type %} <span class="dim small">{{ b }}</span>{% endif %}</span>
-      <span class="push price">{% if let Some(p) = item.price %}{{ p.amount }} <img class="cur" src="{{ p.icon() }}" alt="{{ p.name() }}" width="20" height="20">{% endif %}</span>
+      <span class="push price">{% if let Some(p) = item.price %}{% call price::amount(p) %}{% endcall %}{% endif %}</span>
       <form method="post" action="/groups/{{ id }}/entries" class="inline" fx-action="/groups/{{ id }}/entries" fx-method="post" fx-target="#board" fx-swap="innerHTML">
         <input type="hidden" name="poe_item_id" value="{{ item.poe_item_id }}">
         <button type="submit" name="destination" value="queue" class="btn btn-sm">Queue</button>

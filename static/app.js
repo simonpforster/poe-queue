@@ -1,6 +1,17 @@
 // Glue loaded after fixi.js (see the loader in templates/base.html).
 (function(){
   document.documentElement.classList.add("js");
+  var urls = document.getElementById("loader").dataset;
+
+  document.addEventListener("click", function(e){
+    if (!e.target.closest(".theme-toggle")) return;
+    var root = document.documentElement;
+    var theme = root.getAttribute("data-theme") ||
+      (matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light");
+    theme = theme === "dark" ? "light" : "dark";
+    root.setAttribute("data-theme", theme);
+    localStorage.setItem("theme", theme);
+  });
 
   // Price check: the gem panel prices in the league picked for the search.
   document.addEventListener("change", function(e){
@@ -10,11 +21,6 @@
 
   document.addEventListener("fx:config", function(e){
     var cfg = e.detail.cfg;
-    // An inline onsubmit="return confirm(...)" that was cancelled: don't send.
-    if (cfg.trigger && cfg.trigger.type === "submit" && cfg.trigger.defaultPrevented) {
-      e.preventDefault();
-      return;
-    }
     // A button with formaction posts to its own URL, as it does without JS.
     var submitter = cfg.trigger && cfg.trigger.submitter;
     if (submitter && submitter.hasAttribute("formaction")) {
@@ -124,7 +130,7 @@
       if (loading) return;
       loading = true;
       var s = document.createElement("script");
-      s.src = "/static/dragula.min.js";
+      s.src = urls.dragula;
       s.onload = function(){ loading = false; initSortable(); };
       document.head.appendChild(s);
       return;
@@ -215,6 +221,9 @@
       setTimeout(function(){ btn.textContent = "Copy"; }, 2000);
     }, function(){ input.focus(); input.select(); });
   });
+  document.addEventListener("focusin", function(e){
+    if (e.target.matches("[data-invite-link]")) e.target.select();
+  });
   document.addEventListener("fx:swapped", initInvite);
   document.addEventListener("live:swapped", initInvite);
   initInvite();
@@ -222,7 +231,7 @@
   // Live updates over WebSocket, only on pages that ask for them.
   if (document.querySelector("[data-live]")) {
     var ws = document.createElement("script");
-    ws.src = "/static/ws.js";
+    ws.src = urls.ws;
     document.head.appendChild(ws);
   }
 

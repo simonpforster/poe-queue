@@ -1,0 +1,10 @@
+{#- The signed-in name and logout button; `or_login` offers a login link to visitors. -#}
+{%- macro signed_in(name) -%}
+<span class="nav-name">{{ name }}</span>
+<form method="post" action="/logout" class="inline">
+  <button type="submit" class="btn btn-secondary btn-sm">Logout</button>
+</form>
+{%- endmacro -%}
+{%- macro or_login(user) -%}
+{% if let Some(u) = user %}{% call signed_in(u.display_name) %}{% endcall %}{% else %}<a href="/login" class="btn btn-secondary btn-sm">Login</a>{% endif %}
+{%- endmacro -%}
