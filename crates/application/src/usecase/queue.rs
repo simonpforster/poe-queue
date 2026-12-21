@@ -21,7 +21,8 @@ use tracing::warn;
 use super::item::{divine_rate, item_view};
 use crate::port::inbound::crafting::{CompareGemCraft, GemCraftView, TradeLookup};
 use crate::port::inbound::queue::{
-    BoardView, EntryEdit, EntryView, ManageQueue, NewEntry, QueryQueue, QueueServiceError,
+    BoardView, EntryEdit, EntryValue, EntryView, ManageQueue, NewEntry, QueryQueue,
+    QueueServiceError,
 };
 use crate::port::outbound::audit_repo::AuditRepository;
 use crate::port::outbound::events::EventPublisher;
@@ -192,7 +193,10 @@ impl QueueUseCase {
             .map(str::to_string)
             .or_else(|| item.as_ref().map(|i| i.name.clone()))
             .unwrap_or_else(|| UNKNOWN_ITEM.to_string());
+        let gem_craft = crafts.get(entry.id()).cloned();
         EntryView {
+            value: EntryValue::of(item.as_ref(), gem_craft.as_ref()),
+            gem_craft,
             id: entry.id().clone(),
             status: *entry.status(),
             position: entry.position().map(|p| p.as_i32()),
@@ -201,7 +205,6 @@ impl QueueUseCase {
             item,
             trade_link: entry.trade_link().map(str::to_string),
             notes: entry.notes().map(str::to_string),
-            gem_craft: crafts.get(entry.id()).cloned(),
             added_by_name: names
                 .get(entry.added_by())
                 .cloned()
@@ -256,10 +259,7 @@ impl QueryQueue for QueueUseCase {
                 .collect()
         };
         let queued = view(queue.queued());
-        let prices: Vec<Option<f64>> = queued
-            .iter()
-            .map(|e| e.item.as_ref().and_then(|i| i.price_exalted))
-            .collect();
+        let prices: Vec<Option<f64>> = queued.iter().map(|e| e.value.map(|v| v.exalted)).collect();
         let queued_total_exalted: f64 = prices.iter().flatten().sum();
 
         Ok(BoardView {
@@ -891,6 +891,80 @@ mod tests {
         assert!(board.queued[1].gem_craft.is_none(), "not a 21/20 gem");
         assert!(board.staged[0].gem_craft.is_some());
         assert!(board.purchased[0].gem_craft.is_none());
+    }
+
+    /// Spark has listings, Arc only a craft estimate, Frost Bomb neither.
+    struct PricedCraft;
+    #[async_trait]
+    impl CompareGemCraft for PricedCraft {
+        async fn compare(
+            &self,
+            league: &League,
+            target: &GemTarget,
+            _: TradeLookup,
+        ) -> Result<GemCraftView, crate::port::inbound::crafting::CraftServiceError> {
+            let estimate = poe_queue_domain::crafting::gem::CraftEstimate {
+                attempt_cost: 1.0,
+                expected_attempts: 8.0,
+                expected_cost: 90.0,
+                unlucky_attempts: 18,
+                unlucky_cost: 190.0,
+            };
+            let name = target.name();
+            Ok(GemCraftView {
+                league: league.clone(),
+                target: target.clone(),
+                kind: Default::default(),
+                recipe: poe_queue_domain::crafting::gem::CorruptionRecipe::LEVEL_21,
+                inputs: vec![],
+                estimate: (name != "Frost Bomb").then_some(estimate),
+                divine_rate: Some(300.0),
+                buy: (name == "Spark").then(|| crate::port::inbound::crafting::BuyPrice {
+                    exalted: 150.0,
+                    divine: Some(0.5),
+                    listings: 5,
+                    fetched_at: chrono::Utc::now(),
+                }),
+                search_url: None,
+                problem: None,
+                verdict: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn gems_are_valued_at_market_price_then_craft_cost() {
+        let f = fixture_with(Some(Arc::new(PricedCraft))).await;
+        for name in ["Spark 21/20", "Arc 21/20", "Frost Bomb 21/20"] {
+            f.uc.add(
+                &f.owner,
+                &f.group,
+                new_entry(None, Some(name), Destination::Queue),
+            )
+            .await
+            .unwrap();
+        }
+        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        let values: Vec<_> = board.queued.iter().map(|e| e.value).collect();
+        assert_eq!(
+            values,
+            [
+                Some(EntryValue {
+                    exalted: 150.0,
+                    divine: Some(0.5),
+                    source: crate::port::inbound::queue::ValueSource::Market,
+                }),
+                Some(EntryValue {
+                    exalted: 90.0,
+                    divine: Some(0.3),
+                    source: crate::port::inbound::queue::ValueSource::Craft,
+                }),
+                None,
+            ],
+            "market first, then the craft estimate"
+        );
+        assert_eq!(board.queued_total_exalted, 240.0);
+        assert_eq!(board.queued_unpriced, 1);
     }
 
     #[tokio::test]

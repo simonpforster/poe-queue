@@ -58,6 +58,7 @@ Spirit gems are cut from uncut spirit gems, which are priced separately. The tra
 
   It uses the page's league select, and without JS it works as a plain form (`/items?gem=`).
 - **Queue entries**: a queued or staged custom entry named `<gem> 21/20` (e.g. `Spark 21/20`) shows a one-line note, for example "21/20: craft ~7.85 · buy 5 → buy". The note links to the full comparison.
+- **Entry value**: such an entry is valued at its market (buy) price. When nobody is selling one, it falls back to the expected craft cost, shown with a `~`. That value is what the entry shows and what the queue total adds up. The market price comes first because it is what the group would actually pay now. The craft cost is an average over many attempts, so one craft can cost far more.
 
 ## Consequences
 

@@ -17,6 +17,7 @@ use poe_queue_application::port::inbound::item::{ItemView, SearchItems, MIN_QUER
 use poe_queue_application::port::inbound::league::QueryLeagues;
 use poe_queue_application::port::inbound::queue::{
     BoardView, EntryEdit, EntryView, ManageQueue, NewEntry, QueryQueue, QueueServiceError,
+    ValueSource,
 };
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::value::PoeItemId;
@@ -62,6 +63,8 @@ pub struct EntryRow {
     pub price: Option<PriceTag>,
     pub price_exact: Option<String>,
     pub stale: bool,
+    /// The price is an expected craft cost, not a market price.
+    pub estimated: bool,
     pub trade_link: Option<String>,
     pub notes: Option<String>,
     /// Craft versus buy, for entries named like `Spark 21/20`.
@@ -132,9 +135,18 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
             .map(|i| i.name.clone()),
         base_type: item.and_then(|i| i.base_type.clone()),
         icon_url: item.map(|i| i.icon_url.clone()).unwrap_or_default(),
-        price: item.and_then(|i| i.price_exalted.map(|ex| format_price(ex, i.price_divine))),
-        price_exact: item.and_then(|i| i.price_exalted.map(|ex| format!("{ex:.2} exalted"))),
-        stale: item.is_some_and(|i| i.price_stale),
+        price: e.value.map(|v| format_price(v.exalted, v.divine)),
+        price_exact: e.value.map(|v| match v.source {
+            ValueSource::Catalogue => format!("{:.2} exalted", v.exalted),
+            ValueSource::Market => format!("{:.2} exalted, from trade listings", v.exalted),
+            ValueSource::Craft => format!(
+                "{:.2} exalted, the expected craft cost: nobody is selling one",
+                v.exalted
+            ),
+        }),
+        stale: e.value.is_some_and(|v| v.source == ValueSource::Catalogue)
+            && item.is_some_and(|i| i.price_stale),
+        estimated: e.value.is_some_and(|v| v.source == ValueSource::Craft),
         name_required: item.is_none(),
         custom_name: e.custom_name.unwrap_or_default(),
         display_name: e.display_name,
