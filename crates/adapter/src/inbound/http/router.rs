@@ -10,6 +10,7 @@ use super::groups;
 use super::items;
 use super::middleware::{auth_optional, auth_required};
 use super::pages;
+use super::queue;
 use crate::state::AppState;
 
 pub fn build_router(state: AppState) -> Router {
@@ -28,7 +29,7 @@ pub fn build_router(state: AppState) -> Router {
     // public groups are viewable read-only (ADR 0006; the use case decides
     // access) and price check needs no account.
     let optional_auth = Router::new()
-        .route("/groups/{id}", get(groups::view_group))
+        .route("/groups/{id}", get(queue::view_group))
         .route("/items", get(items::search_items))
         .layer(middleware::from_fn(auth_optional));
 
@@ -47,6 +48,13 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/groups/{id}/members/{user_id}/kick",
             post(groups::kick_member),
+        )
+        .route("/groups/{id}/entries", post(queue::add_entry))
+        .route("/groups/{id}/entries/{entry}/move", post(queue::move_entry))
+        .route("/groups/{id}/entries/{entry}/edit", post(queue::edit_entry))
+        .route(
+            "/groups/{id}/entries/{entry}/{action}",
+            post(queue::entry_action),
         )
         .layer(middleware::from_fn(auth_required));
 

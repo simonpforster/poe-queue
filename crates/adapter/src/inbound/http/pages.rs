@@ -9,7 +9,9 @@ use poe_queue_domain::audit::value::AuditAction;
 use poe_queue_domain::group::value::{Role, Visibility};
 
 use super::error::AppError;
+use super::queue::{AddResultRow, BoardRows};
 use crate::state::AppState;
+use poe_queue_application::port::inbound::item::MIN_QUERY_LEN;
 
 pub fn render_template(template: &impl Template) -> Response {
     match template.render() {
@@ -124,6 +126,10 @@ pub struct GroupPage {
     pub members: Vec<MemberRow>,
     pub audit: Vec<AuditRow>,
     pub error: Option<String>,
+    pub board: BoardRows,
+    pub add_query: String,
+    pub add_results: Vec<AddResultRow>,
+    pub min_query_len: usize,
 }
 
 impl IntoResponse for GroupPage {
@@ -154,6 +160,9 @@ impl GroupPage {
         view: GroupView,
         user: Option<AuthenticatedUser>,
         error: Option<String>,
+        board: BoardRows,
+        add_query: String,
+        add_results: Vec<AddResultRow>,
     ) -> Self {
         let self_id = user.as_ref().map(|u| u.user_id.clone());
         Self {
@@ -186,6 +195,10 @@ impl GroupPage {
                 .collect(),
             user,
             error,
+            board,
+            add_query,
+            add_results,
+            min_query_len: MIN_QUERY_LEN,
         }
     }
 }

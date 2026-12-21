@@ -4,14 +4,13 @@ use axum::Form;
 use uuid::Uuid;
 
 use poe_queue_application::port::inbound::auth::AuthenticatedUser;
-use poe_queue_application::port::inbound::group::{
-    GroupServiceError, LeaveOutcome, ManageGroups, QueryGroups,
-};
+use poe_queue_application::port::inbound::group::{GroupServiceError, LeaveOutcome, ManageGroups};
 use poe_queue_domain::group::value::{GroupId, Visibility};
 use poe_queue_domain::user::value::UserId;
 
 use super::error::{group_error_status, AppError};
-use super::pages::{build_dashboard, GroupPage};
+use super::pages::build_dashboard;
+use super::queue::group_error_page;
 use crate::state::AppState;
 
 #[derive(serde::Deserialize)]
@@ -57,38 +56,10 @@ async fn group_result(
     group_id: GroupId,
     result: Result<(), GroupServiceError>,
 ) -> Response {
-    let err = match result {
-        Ok(()) => return Redirect::to(&group_url(&group_id)).into_response(),
-        Err(e) => e,
-    };
-    if matches!(
-        err,
-        GroupServiceError::NotFound | GroupServiceError::Internal(_)
-    ) {
-        return AppError::from(err).into_response();
+    match result {
+        Ok(()) => Redirect::to(&group_url(&group_id)).into_response(),
+        Err(e) => group_error_page(state, &group_id, user, e).await,
     }
-    let status = group_error_status(&err);
-    match state.groups.view(&group_id, Some(&user.user_id)).await {
-        Ok(view) => (
-            status,
-            GroupPage::from_view(view, Some(user), Some(err.to_string())),
-        )
-            .into_response(),
-        Err(e) => AppError::from(e).into_response(),
-    }
-}
-
-pub async fn view_group(
-    State(state): State<AppState>,
-    user: Option<Extension<AuthenticatedUser>>,
-    Path(id): Path<Uuid>,
-) -> Result<GroupPage, AppError> {
-    let user = user.map(|Extension(u)| u);
-    let view = state
-        .groups
-        .view(&GroupId::from_uuid(id), user.as_ref().map(|u| &u.user_id))
-        .await?;
-    Ok(GroupPage::from_view(view, user, None))
 }
 
 pub async fn create_group(

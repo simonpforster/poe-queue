@@ -1,13 +1,64 @@
 // Glue loaded after fixi.js (see the loader in templates/base.html).
 (function(){
-  // Elements marked fx-latest (e.g. search-as-you-type) cancel the request in
-  // flight instead of dropping the new one, so the last keystroke always wins.
+  document.documentElement.classList.add("js");
+
   document.addEventListener("fx:config", function(e){
-    if (!e.target.hasAttribute("fx-latest")) return;
-    e.detail.requests.forEach(function(r){ r.abort(); });
-    e.detail.cfg.drop = 0;
-    e.detail.cfg.transition = null;
+    var cfg = e.detail.cfg;
+    // An inline onsubmit="return confirm(...)" that was cancelled: don't send.
+    if (cfg.trigger && cfg.trigger.type === "submit" && cfg.trigger.defaultPrevented) {
+      e.preventDefault();
+      return;
+    }
+    // fx-latest (search-as-you-type): cancel the request in flight instead of
+    // dropping the new one, so the last keystroke always wins.
+    if (e.target.hasAttribute("fx-latest")) {
+      e.detail.requests.forEach(function(r){ r.abort(); });
+      cfg.drop = 0;
+      cfg.transition = null;
+    }
   });
+
+  // Drag-and-drop reordering for [data-sortable] lists. Dragula is only
+  // loaded on pages that have one; up/down buttons work without it.
+  var drake = null, loading = false, styled = false;
+  function initSortable(){
+    if (drake) { drake.destroy(); drake = null; }
+    var list = document.querySelector("[data-sortable]");
+    if (!list) return;
+    if (!window.dragula) {
+      if (loading) return;
+      loading = true;
+      var s = document.createElement("script");
+      s.src = "/static/dragula.min.js";
+      s.onload = function(){ loading = false; initSortable(); };
+      document.head.appendChild(s);
+      return;
+    }
+    if (!styled) {
+      var st = document.createElement("style");
+      st.textContent = ".gu-mirror{position:fixed!important;margin:0!important;z-index:9999!important;opacity:.8;list-style:none}.gu-hide{display:none!important}.gu-unselectable{user-select:none!important}.gu-transit{opacity:.2}";
+      document.head.appendChild(st);
+      styled = true;
+    }
+    drake = window.dragula([list], {
+      moves: function(el, source, handle){ return !!(handle && handle.closest(".drag-handle")); }
+    });
+    drake.on("drop", function(el, target){
+      var index = Array.prototype.indexOf.call(target.children, el);
+      var board = document.getElementById("board");
+      fetch(el.dataset.moveUrl, {
+        method: "POST",
+        headers: {"FX-Request": "true", "Content-Type": "application/x-www-form-urlencoded"},
+        body: "to=" + index
+      })
+        .then(function(r){ return r.text(); })
+        .then(function(html){ board.innerHTML = html; initSortable(); })
+        .catch(function(){ location.reload(); });
+    });
+  }
+  document.addEventListener("fx:swapped", initSortable);
+  initSortable();
+
   // fixi initialises on DOMContentLoaded, which has already fired when it is
   // lazy-loaded after first paint: replay it so fixi processes the page.
   if (document.readyState !== "loading") document.dispatchEvent(new Event("DOMContentLoaded"));

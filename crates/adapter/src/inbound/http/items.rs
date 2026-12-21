@@ -45,7 +45,7 @@ impl From<ItemView> for ItemRow {
 }
 
 /// Show divines once an item is worth at least one, otherwise exalted.
-fn format_price(exalted: f64, divine: Option<f64>) -> String {
+pub(crate) fn format_price(exalted: f64, divine: Option<f64>) -> String {
     fn short(n: f64) -> String {
         let s = if n >= 100.0 {
             format!("{n:.0}")
