@@ -3,6 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tower_sessions::ExpiredDeletion;
+
 use poe_queue_application::port::inbound::crafting::RefreshGemPrices;
 use poe_queue_application::port::inbound::entry_icon::KeepEntryIcons;
 use poe_queue_application::port::inbound::item::RefreshPrices;
@@ -86,6 +90,28 @@ async fn refresh_trade(gems: &dyn RefreshGemPrices, links: &dyn RefreshTradeLink
     if let Err(e) = links.refresh_queued().await {
         tracing::warn!(error = %e, "trade link price refresh failed");
     }
+}
+
+/// Delete expired sessions now and on every interval, until `shutdown` turns
+/// true. Await the handle before closing the database.
+pub fn spawn_session_cleanup(
+    sessions: impl ExpiredDeletion + 'static,
+    every: Duration,
+    mut shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(every);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = shutdown.wait_for(|stop| *stop) => return,
+                _ = ticker.tick() => {}
+            }
+            if let Err(e) = sessions.delete_expired().await {
+                tracing::warn!(error = %e, "expired session cleanup failed");
+            }
+        }
+    })
 }
 
 /// Drop expired rate-limit entries every few minutes.
