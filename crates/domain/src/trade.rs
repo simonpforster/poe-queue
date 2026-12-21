@@ -43,6 +43,8 @@ impl TradeSearchLink {
             .next()
             .and_then(percent_decode)
             .and_then(|l| League::new(&l).ok())
+            // As a path segment these would climb out of the search endpoint.
+            .filter(|l| !matches!(l.as_str(), "." | ".."))
             .ok_or(NotATradeSearch)?;
         let search_id = segments.next().ok_or(NotATradeSearch)?;
         let valid_id = !search_id.is_empty()
@@ -86,7 +88,9 @@ fn percent_decode(s: &str) -> Option<String> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            let hex = s.get(i + 1..i + 3)?;
+            let hex = s
+                .get(i + 1..i + 3)
+                .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
             out.push(u8::from_str_radix(hex, 16).ok()?);
             i += 3;
         } else {
@@ -148,6 +152,11 @@ mod tests {
             "https://www.pathofexile.com/trade2/search/poe2/Standard/a%20b",
             "https://www.pathofexile.com/trade2/search/poe2/Bad%ZZ/abc",
             "https://www.pathofexile.com/trade2/search/poe2/Standard/abc/extra",
+            "https://www.pathofexile.com/trade2/search/poe2/x%+1/abc",
+            "https://www.pathofexile.com/trade2/search/poe2/./abc",
+            "https://www.pathofexile.com/trade2/search/poe2/../abc",
+            "https://www.pathofexile.com/trade2/search/poe2/%2E%2e/abc",
+            "https://www.pathofexile.com/trade2/search/poe2/%20../abc",
         ] {
             assert_eq!(parse(url), Err(NotATradeSearch), "{url}");
         }

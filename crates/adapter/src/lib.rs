@@ -30,6 +30,7 @@ use poe_queue_application::usecase::trade_link::TradeLinkPriceUseCase;
 use poe_queue_domain::league::League;
 
 use crate::config::AppConfig;
+use crate::inbound::http::middleware::security_headers;
 use crate::inbound::http::rate_limit::AuthLimits;
 use crate::inbound::http::router::build_router;
 use crate::outbound::persistence::audit_repo::SqliteAuditRepository;
@@ -75,6 +76,7 @@ pub struct App {
     pub trade_links: Arc<TradeLinkPriceUseCase>,
     pub icons: Arc<EntryIconUseCase>,
     pub limits: Arc<AuthLimits>,
+    pub sessions: SqliteStore,
     /// Send `true` when shutting down, to close live sockets.
     pub shutdown: tokio::sync::watch::Sender<bool>,
 }
@@ -85,7 +87,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
     let session_store = SqliteStore::new(pool.clone());
     session_store.migrate().await?;
 
-    let session_layer = SessionManagerLayer::new(session_store)
+    let session_layer = SessionManagerLayer::new(session_store.clone())
         .with_expiry(Expiry::OnInactivity(Duration::days(7)))
         .with_same_site(tower_sessions::cookie::SameSite::Lax)
         .with_secure(config.cookie_secure);
@@ -108,7 +110,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
         PoeTradeClient::new(config.trade_url.clone(), config.trade_contact.as_deref())
             .expect("failed to build trade site client"),
     );
-    let password_hasher = Arc::new(Argon2PasswordHasher);
+    let password_hasher = Arc::new(Argon2PasswordHasher::new());
     let events = Arc::new(GroupBroadcaster::new());
 
     // Wire use cases
@@ -203,12 +205,16 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
     };
 
     Ok(App {
-        router: build_router(app_state).layer(session_layer),
+        // Outermost, as the session layer can answer with an error itself.
+        router: build_router(app_state)
+            .layer(session_layer)
+            .layer(axum::middleware::from_fn(security_headers)),
         items: item_use_case,
         crafting: crafting_use_case,
         trade_links: trade_link_use_case,
         icons: icon_use_case,
         limits,
+        sessions: session_store,
         shutdown,
     })
 }

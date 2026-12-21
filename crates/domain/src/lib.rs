@@ -4,6 +4,7 @@ pub mod event;
 pub mod group;
 pub mod item;
 pub mod league;
+pub mod name;
 pub mod queue;
 pub mod trade;
 pub mod user;

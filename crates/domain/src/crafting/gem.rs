@@ -199,7 +199,11 @@ pub fn typical_buy_price(asking: &[f64]) -> Option<f64> {
     match n {
         0 => None,
         _ if n % 2 == 1 => Some(prices[n / 2]),
-        _ => Some((prices[n / 2 - 1] + prices[n / 2]) / 2.0),
+        _ => {
+            // Adding the two first could overflow to infinity.
+            let (low, high) = (prices[n / 2 - 1], prices[n / 2]);
+            Some(low + (high - low) / 2.0)
+        }
     }
 }
 
@@ -281,6 +285,7 @@ mod tests {
         assert_eq!(typical_buy_price(&[0.0, f64::NAN]), None);
         assert_eq!(typical_buy_price(&[700.0]), Some(700.0));
         assert_eq!(typical_buy_price(&[900.0, 500.0]), Some(700.0));
+        assert_eq!(typical_buy_price(&[1.7e308, 1.7e308]), Some(1.7e308));
         // A 1 ex bait listing and the expensive tail don't move it much.
         assert_eq!(
             typical_buy_price(&[3000.0, 1.0, 2500.0, 2600.0, 2700.0, 9999.0, 2650.0]),

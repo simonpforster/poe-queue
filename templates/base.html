@@ -8,25 +8,25 @@
     *,*::before,*::after{box-sizing:border-box;margin:0}
     :root{
       --bg:#f5f5f5;--bg-card:#ffffff;--fg:#1a1a2e;--fg-dim:#666;
-      --accent:#e63946;--border:#ddd;--shadow:rgba(0,0,0,0.08);
-      --queue-bg:#fafafa;--price:#2a9d8f;--purchased:#999;
-      --input-bg:#fff;--input-border:#ccc;
+      --accent:#d62839;--link:#d62839;--border:#ddd;--shadow:rgba(0,0,0,0.08);
+      --price:#1e7b70;--purchased:#6e6e6e;
+      --input-bg:#fff;--input-border:#8c8c8c;--theme-icon:"🌙";
       color-scheme:light;
     }
     @media(prefers-color-scheme:dark){
       :root:not([data-theme="light"]){
         --bg:#0f0f1a;--bg-card:#1a1a2e;--fg:#e0e0e0;--fg-dim:#999;
-        --accent:#e63946;--border:#333;--shadow:rgba(0,0,0,0.3);
-        --queue-bg:#141425;--price:#5dd9c1;--purchased:#666;
-        --input-bg:#1a1a2e;--input-border:#444;
+        --accent:#d62839;--link:#ef5b66;--border:#333;--shadow:rgba(0,0,0,0.3);
+        --price:#5dd9c1;--purchased:#8a8a8a;
+        --input-bg:#1a1a2e;--input-border:#707080;--theme-icon:"☀️";
         color-scheme:dark;
       }
     }
     [data-theme="dark"]{
       --bg:#0f0f1a;--bg-card:#1a1a2e;--fg:#e0e0e0;--fg-dim:#999;
-      --accent:#e63946;--border:#333;--shadow:rgba(0,0,0,0.3);
-      --queue-bg:#141425;--price:#5dd9c1;--purchased:#666;
-      --input-bg:#1a1a2e;--input-border:#444;
+      --accent:#d62839;--link:#ef5b66;--border:#333;--shadow:rgba(0,0,0,0.3);
+      --price:#5dd9c1;--purchased:#8a8a8a;
+      --input-bg:#1a1a2e;--input-border:#707080;--theme-icon:"☀️";
       color-scheme:dark;
     }
     body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);line-height:1.5;min-height:100vh}
@@ -34,20 +34,23 @@
     .card{background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:1rem;box-shadow:0 2px 4px var(--shadow);margin-bottom:1rem}
     h1{font-size:1.5rem;margin-bottom:1rem}
     h2{font-size:1.25rem;margin-bottom:0.75rem}
-    a{color:var(--accent);text-decoration:none}
+    a{color:var(--link);text-decoration:none}
     a:hover{text-decoration:underline}
     input,select,textarea{padding:0.5rem;border:1px solid var(--input-border);border-radius:6px;background:var(--input-bg);color:var(--fg);font-size:0.875rem;width:100%}
-    input:focus,select:focus,textarea:focus{outline:2px solid var(--accent);outline-offset:-1px}
+    input:focus,select:focus,textarea:focus{outline:2px solid var(--link);outline-offset:-1px}
+    ::placeholder{color:var(--fg-dim);opacity:1}
     .btn{display:inline-flex;align-items:center;padding:0.5rem 1rem;border:none;border-radius:6px;cursor:pointer;font-size:0.875rem;background:var(--accent);color:#fff;text-decoration:none}
-    .btn:hover{opacity:0.9}
+    .btn:hover{filter:brightness(0.9)}
     .btn-secondary{background:var(--bg);color:var(--fg);border:1px solid var(--border)}
     .form-group{margin-bottom:0.75rem}
     .form-group label{display:block;margin-bottom:0.25rem;font-size:0.875rem;font-weight:500}
-    .error{color:var(--accent);font-size:0.875rem;margin-bottom:0.75rem}
+    .error{color:var(--link);font-size:0.875rem;margin-bottom:0.75rem}
     nav{display:flex;justify-content:space-between;align-items:center;padding:0.75rem 1rem;border-bottom:1px solid var(--border);background:var(--bg-card)}
     nav .nav-right{display:flex;align-items:center;gap:0.75rem}
-    .theme-toggle{background:none;border:1px solid var(--border);border-radius:6px;padding:0.25rem 0.5rem;cursor:pointer;color:var(--fg);font-size:1rem}
-    .hidden{display:none}
+    .nav-name{font-size:0.875rem}
+    .theme-toggle{background:none;border:1px solid var(--input-border);border-radius:6px;padding:0.25rem 0.5rem;cursor:pointer;color:var(--fg);font-size:1rem}
+    .theme-toggle::before{content:var(--theme-icon)}
+    .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
     .btn-sm{padding:0.25rem 0.5rem;font-size:0.75rem}
     .inline{display:inline}
     .row{display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap}
@@ -63,7 +66,7 @@
     .item-icon{width:32px;height:32px;object-fit:contain;flex-shrink:0}
     svg.item-icon{color:var(--fg-dim)}
     .price{color:var(--price);font-weight:600;white-space:nowrap}
-    .price.stale{opacity:0.6}
+    .price.stale{color:var(--fg-dim);font-weight:400}
     .cur{width:1.25em;height:1.25em;vertical-align:-0.3em}
     .entry{display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap}
     .entry-main{flex:1;min-width:10rem}
@@ -79,47 +82,40 @@
     details.edit form{margin-top:0.5rem}
     summary{cursor:pointer}
   </style>
-  <script>
-    (function(){var t=localStorage.getItem('theme');if(t)document.documentElement.setAttribute('data-theme',t)})();
+  {#- The only inline script. Keep its body constant (URLs go in attributes), so a
+      strict CSP can allow it by hash. The confirm guard is here, not in app.js,
+      so that deleting something asks first even before app.js has loaded. #}
+  <script id="loader" data-js="{{ crate::inbound::http::assets::url("fixi.js") }} {{ crate::inbound::http::assets::url("app.js") }}" data-dragula="{{ crate::inbound::http::assets::url("dragula.min.js") }}" data-ws="{{ crate::inbound::http::assets::url("ws.js") }}">
+    (function(){
+      var urls=document.currentScript.dataset.js.split(' ');
+      document.addEventListener('submit',function(e){
+        var m=(e.submitter&&e.submitter.dataset.confirm)||e.target.dataset.confirm;
+        if(m&&!confirm(m)){e.preventDefault();e.stopImmediatePropagation()}
+      },true);
+      // Load interactive JS after first paint (ADR 0004). Pages work without it.
+      document.addEventListener('DOMContentLoaded',function(){
+        requestAnimationFrame(function(){requestAnimationFrame(function(){
+          urls.forEach(function(src){
+            var s=document.createElement('script');s.src=src;s.async=false;document.head.appendChild(s);
+          });
+        })});
+      },{once:true});
+      // Last: this throws where storage is blocked.
+      var t=localStorage.getItem('theme');
+      if(t)document.documentElement.setAttribute('data-theme',t);
+    })();
   </script>
 </head>
 <body>
   <nav>
     <div class="row"><a href="/dashboard"><strong>poe-queue</strong></a><a href="/items" class="small">Price check</a></div>
     <div class="nav-right">
-      <button class="theme-toggle" onclick="toggleTheme()" aria-label="Toggle theme">
-        <span id="theme-icon"></span>
-      </button>
+      <button type="button" class="theme-toggle" aria-label="Toggle theme"></button>
       {% block nav_user %}{% endblock %}
     </div>
   </nav>
   <main class="container">
     {% block content %}{% endblock %}
   </main>
-  <script>
-    function getEffectiveTheme(){
-      var t=document.documentElement.getAttribute('data-theme');
-      if(t==='dark'||t==='light')return t;
-      return window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';
-    }
-    function updateIcon(){
-      var el=document.getElementById('theme-icon');
-      if(el)el.textContent=getEffectiveTheme()==='dark'?'\u2600\uFE0F':'\uD83C\uDF19';
-    }
-    function toggleTheme(){
-      var next=getEffectiveTheme()==='dark'?'light':'dark';
-      document.documentElement.setAttribute('data-theme',next);
-      localStorage.setItem('theme',next);
-      updateIcon();
-    }
-    updateIcon();
-    window.matchMedia('(prefers-color-scheme:dark)').addEventListener('change',updateIcon);
-    // Load interactive JS after first paint (ADR 0004). Pages work without it.
-    requestAnimationFrame(function(){requestAnimationFrame(function(){
-      ['/static/fixi.js','/static/app.js'].forEach(function(src){
-        var s=document.createElement('script');s.src=src;s.async=false;document.head.appendChild(s);
-      });
-    })});
-  </script>
 </body>
 </html>

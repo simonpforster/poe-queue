@@ -229,12 +229,17 @@ impl GroupQueue {
         }
     }
 
+    /// Purchased entries are refused: they are history, and an edit would make
+    /// one look like the latest purchase.
     pub fn update_details(
         &mut self,
         id: &QueueItemId,
         details: EntryDetails,
     ) -> Result<(), QueueError> {
         let entry = self.entry_mut(id)?;
+        if *entry.status() == QueueStatus::Purchased {
+            return Err(QueueError::EditPurchased);
+        }
         if entry.poe_item_id().is_none() && details.custom_name.is_none() {
             return Err(QueueError::MissingItem);
         }
@@ -443,6 +448,9 @@ mod tests {
         assert_eq!(d.trade_link, None);
         assert_eq!(d.notes, None);
 
+        let invisible = EntryDetails::new(Some("\u{200b}\u{202e}"), None, None).unwrap();
+        assert_eq!(invisible.custom_name, None);
+
         assert!(EntryDetails::new(
             None,
             Some("https://www.pathofexile.com/trade2/search/x"),
@@ -474,6 +482,23 @@ mod tests {
             q.update_details(&ids[0], EntryDetails::default()),
             Err(QueueError::MissingItem)
         );
+    }
+
+    #[test]
+    fn purchased_entries_cannot_be_edited() {
+        let (mut q, ids) = queue_of(2);
+        q.mark_purchased(&ids[0]).unwrap();
+        let bought_at = *q.get(&ids[0]).unwrap().updated_at();
+        assert_eq!(
+            q.update_details(&ids[0], details("new")),
+            Err(QueueError::EditPurchased)
+        );
+        assert_eq!(names(q.purchased()), ["e0"]);
+        assert_eq!(*q.get(&ids[0]).unwrap().updated_at(), bought_at);
+
+        q.demote(&ids[0]).unwrap();
+        q.update_details(&ids[0], details("new")).unwrap();
+        assert_eq!(names(q.staged()), ["new"]);
     }
 
     #[test]

@@ -1,14 +1,59 @@
+use std::sync::LazyLock;
+
 use axum::extract::Request;
-use axum::http::StatusCode;
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use tower_sessions::Session;
 
+use super::error::AppError;
 use poe_queue_application::port::inbound::auth::AuthenticatedUser;
 use poe_queue_domain::user::value::UserId;
 
 const USER_ID_KEY: &str = "user_id";
 const DISPLAY_NAME_KEY: &str = "display_name";
+
+/// The hash of the one inline script in `templates/base.html`. A test fails
+/// and prints the new hash when that script changes.
+const INLINE_SCRIPTS: &str = "'sha256-wvk0JLCb1nt5eg3GHwD44vg9VgJaqoO0v8UU+lyhslU='";
+
+/// Item images come from the game's image server.
+static CONTENT_SECURITY_POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
+    let policy = [
+        "default-src 'self'",
+        &format!("script-src 'self' {INLINE_SCRIPTS}"),
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' https://web.poecdn.com",
+        "connect-src 'self'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+    ]
+    .join("; ");
+    HeaderValue::from_str(&policy).expect("the policy is ASCII")
+});
+
+pub async fn security_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        CONTENT_SECURITY_POLICY.clone(),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    // Not no-referrer: browsers would then send `Origin: null` with forms,
+    // which `reject_cross_origin` refuses.
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    res
+}
 
 /// Read the logged-in user from the session, if any.
 pub async fn session_user(session: &Session) -> Option<AuthenticatedUser> {
@@ -48,13 +93,23 @@ pub async fn auth_optional(session: Session, mut req: Request, next: Next) -> Re
     next.run(req).await
 }
 
-pub async fn set_session_user(session: &Session, user: &AuthenticatedUser) {
-    // Rotate the session id on login to prevent session fixation.
-    let _ = session.cycle_id().await;
-    let _ = session
-        .insert(USER_ID_KEY, user.user_id.as_uuid().to_string())
-        .await;
-    let _ = session.insert(DISPLAY_NAME_KEY, &user.display_name).await;
+/// Log `user` in. On an error nobody is logged in, and the response must say so.
+pub async fn set_session_user(session: &Session, user: &AuthenticatedUser) -> Result<(), AppError> {
+    let store_user = async {
+        // Rotate the session id on login to prevent session fixation.
+        session.cycle_id().await?;
+        session
+            .insert(USER_ID_KEY, user.user_id.as_uuid().to_string())
+            .await?;
+        session.insert(DISPLAY_NAME_KEY, &user.display_name).await
+    };
+    store_user.await.map_err(|e| {
+        tracing::error!(error = %e, "could not store the session");
+        AppError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Something went wrong on our side. Please try logging in again.".to_string(),
+        )
+    })
 }
 
 pub async fn clear_session(session: &Session) {

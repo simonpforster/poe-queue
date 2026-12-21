@@ -37,8 +37,8 @@ Spirit gems are cut from uncut spirit gems, which are priced separately. The tra
 
 - `TradeSearch` is an outbound port in the application crate. `PoeTradeClient` (`crates/adapter/src/outbound/trade.rs`) implements it with one search plus one fetch of up to 10 listings.
 - **Rate limits**: the client reads the limit headers of every response. When a window is full, or the site reports a restriction or a 429, it refuses further requests to that endpoint until the window passes, without sending them. It also waits at least 1s between requests.
-- **Names**: gem names are case-sensitive on the site. The client loads the site's gem list (`/api/trade2/data/items`) once a day and matches names ignoring case, so unknown names are caught without spending a search.
-- **Cache**: results are stored per league and gem in `gem_prices` (migration 008) and reused for 15 minutes. Unknown names are cached too.
+- **Names**: gem names are case-sensitive on the site. The client loads the site's gem list (`/api/trade2/data/items`) once a day and matches names ignoring case, so unknown names are caught without spending a search. Lookups that need the list at the same time share one request, and a failure is remembered for 30 seconds.
+- **Cache**: results are stored per league and gem in `gem_prices` (migration 008) and reused for 15 minutes. Unknown names are stored only for gems in queues, and deleted a day after their last search. The panel is open to anyone, so an unknown name typed there is never stored; the gem list catches it without a search.
 - **Image** (issue #25): the fetched listings already carry the gem's `icon`, so the cheapest listing's icon is stored with the price (`icon_url`, migration 010). No extra request is made. Only `https` URLs on `web.poecdn.com` are kept (`ItemIcon`, checked when stored and again when read), so a listing can't put an arbitrary image on the page. Rows cached before migration 010 have no image until their next refresh.
 - **When it searches**:
   - the price check panel searches when its cached price is stale;

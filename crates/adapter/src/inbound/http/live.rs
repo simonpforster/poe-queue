@@ -37,6 +37,9 @@ use crate::state::AppState;
 const CLOSE_RELOAD: u16 = 4001;
 /// Keeps idle connections open through proxies that drop silent sockets.
 const PING_EVERY: Duration = Duration::from_secs(30);
+/// Clients never need to send anything but pongs and closes; a bigger message
+/// ends the connection.
+const MAX_INCOMING_BYTES: usize = 4 * 1024;
 
 /// What the rest of the page (outside the pushed regions) was rendered for.
 /// When it changes, swapping regions isn't enough and the client reloads.
@@ -77,7 +80,9 @@ pub async fn group_socket(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    ws.on_upgrade(move |socket| run(socket, state, group_id, viewer, events, first))
+    ws.max_message_size(MAX_INCOMING_BYTES)
+        .max_frame_size(MAX_INCOMING_BYTES)
+        .on_upgrade(move |socket| run(socket, state, group_id, viewer, events, first))
 }
 
 async fn run(

@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
 
 use poe_queue_application::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
@@ -63,6 +64,15 @@ impl GemPriceRepository for SqliteGemPriceRepository {
         .execute(&self.pool)
         .await
         .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn delete_unknown_before(&self, cutoff: DateTime<Utc>) -> Result<(), RepoError> {
+        sqlx::query("DELETE FROM gem_prices WHERE known = 0 AND fetched_at < ?")
+            .bind(cutoff.to_rfc3339())
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
         Ok(())
     }
 }

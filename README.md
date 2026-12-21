@@ -39,7 +39,7 @@ Set these as environment variables or in a `.env` file:
 | `DATABASE_URL` | `sqlite://data/poe-queue.db?mode=rwc` | SQLite database location |
 | `HOST` | `127.0.0.1` (`0.0.0.0` on Cloud Run) | Address to bind |
 | `PORT` | `8080` | Port to listen on. Startup fails if it isn't a valid port |
-| `COOKIE_SECURE` | `true` | Mark the session cookie `Secure`. Set to `false` when reaching a dev server over plain HTTP from another machine (e.g. `HOST=0.0.0.0` and `http://<host>:8080`); otherwise login won't stick |
+| `COOKIE_SECURE` | `true` | Mark the session cookie `Secure`. Set to `false` when reaching a dev server over plain HTTP from another machine (e.g. `HOST=0.0.0.0` and `http://<host>:8080`); otherwise login won't stick. Takes `true`/`false`, `yes`/`no`, `on`/`off` or `1`/`0`; startup fails on anything else |
 | `RUST_LOG` | (none) | Log filter, e.g. `poe_queue=debug,tower_http=debug` |
 | `POE_LEAGUE` | current softcore league | Default league for new groups and price check, e.g. `Standard`. Each group's owner can change its league |
 | `PRICE_REFRESH_MINUTES` | `30` | How often to refresh prices from PoE2 Scout |
@@ -47,7 +47,7 @@ Set these as environment variables or in a `.env` file:
 | `TRADE_URL` | `https://www.pathofexile.com` | Official trade site, searched for 21/20 gem prices (ADR 0011) and to price entries from their trade link (ADR 0012) |
 | `TRADE_CONTACT` | (none) | Contact added to the trade site User-Agent, e.g. an email address, as GGG asks of API clients |
 | `PUBLIC_URL` | (browser's address) | Address people use to reach the site, e.g. `https://queue.example.com`. Invite links are built from it; unset, they use whatever address the inviter's browser is on |
-| `TRUSTED_PROXY_HOPS` | `0` (`1` on Cloud Run) | Reverse proxies in front of the server that append to `X-Forwarded-For`. Used to find the client address for login rate limits; `0` uses the connection's address |
+| `TRUSTED_PROXY_HOPS` | `0` (`1` on Cloud Run) | Reverse proxies in front of the server that append to `X-Forwarded-For`. Used to find the client address for login rate limits; `0` uses the connection's address. Startup fails if it isn't a whole number |
 
 ### Docker
 
