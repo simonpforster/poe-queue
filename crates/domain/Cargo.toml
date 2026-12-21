@@ -8,3 +8,6 @@ serde = { workspace = true }
 uuid = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
