@@ -22,7 +22,7 @@ The 14KB rule stems from TCP slow start: the first ~14KB of compressed response 
 ### Phase 2 — After first paint (lazy-loaded)
 
 - **fixi.js** (~1.5KB gz): HTMX-like declarative AJAX via `fx-action`, `fx-trigger`, `fx-target`, `fx-swap` attributes.
-- **dragula.min.js** (~2KB gz): Sortable drag-and-drop for queue reordering.
+- **dragula.min.js** (~2KB gz): Sortable drag-and-drop for queue reordering and moving entries between the queue, staging and purchased.
 - **ws.js** (~0.5KB gz): Custom WebSocket client with reconnection and DOM swapping.
 - **style.css** (~1KB gz): Non-critical styles loaded via dynamic `<link>` insertion.
 
@@ -73,6 +73,8 @@ Measured on a realistic group: 65 catalogue items with icons and prices (20 queu
 | One form per entry, buttons post via `formaction` (app.js applies it to fixi requests) instead of a form per button | ~1.4 KB (~65 KB raw) | Unchanged: `formaction` is plain HTML |
 
 Result: **11.7 KB gzipped, 11.0 KB Brotli** (117 KB raw) for the same group. Login, register and the dashboard are ~2.4 KB; price check ~3.9 KB. The integration test now holds a 60-entry group with purchases under 14 KB.
+
+Drag handles and move URLs on staged and purchased entries (drag between lists, #17) added about 130 bytes gzipped to the integration test's 60-entry group: 9.0 KB → 9.2 KB.
 
 Deliberately kept in the first response:
 
