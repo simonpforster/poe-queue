@@ -5,6 +5,24 @@ use crate::group::value::GroupId;
 use crate::item::value::PoeItemId;
 use crate::user::value::UserId;
 
+/// What [`GroupQueue::move_entry`] changed, matching the button that makes
+/// the same change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveOutcome {
+    Unchanged,
+    /// Moved within the queue.
+    Reordered {
+        from: Position,
+        to: Position,
+    },
+    /// Staged → queue.
+    Promoted,
+    /// Queued or purchased → staging.
+    Demoted,
+    /// Queued → purchased.
+    Purchased,
+}
+
 /// All queue and staging entries of one group.
 ///
 /// Invariants:
@@ -160,6 +178,55 @@ impl GroupQueue {
                 .set_position(Some(Position::new(i as i32)));
         }
         Ok(true)
+    }
+
+    /// Move an entry to another list, or within the queue, as one change.
+    ///
+    /// Only the queue is ordered: `index` places the entry in the queue
+    /// (clamped to its end) and is ignored for staging and purchased, which
+    /// keep their own order (oldest first, most recently purchased first).
+    /// Allowed moves are the ones the buttons make: staged → queue, queued →
+    /// staging or purchased, purchased → staging. Dropping a staged or
+    /// purchased entry back into its own list changes nothing.
+    pub fn move_entry(
+        &mut self,
+        id: &QueueItemId,
+        target: QueueStatus,
+        index: usize,
+    ) -> Result<MoveOutcome, QueueError> {
+        let from = *self.get(id).ok_or(QueueError::NotFound)?.status();
+        match (from, target) {
+            (QueueStatus::Queued, QueueStatus::Queued) => {
+                let before = self.get(id).and_then(|e| e.position().copied());
+                if !self.move_to(id, index)? {
+                    return Ok(MoveOutcome::Unchanged);
+                }
+                let after = self.get(id).and_then(|e| e.position().copied());
+                match (before, after) {
+                    (Some(from), Some(to)) => Ok(MoveOutcome::Reordered { from, to }),
+                    _ => Ok(MoveOutcome::Unchanged),
+                }
+            }
+            (QueueStatus::Staged, QueueStatus::Staged)
+            | (QueueStatus::Purchased, QueueStatus::Purchased) => Ok(MoveOutcome::Unchanged),
+            (QueueStatus::Staged, QueueStatus::Queued) => {
+                self.promote(id)?;
+                self.move_to(id, index)?;
+                Ok(MoveOutcome::Promoted)
+            }
+            (_, QueueStatus::Staged) => {
+                self.demote(id)?;
+                Ok(MoveOutcome::Demoted)
+            }
+            (_, QueueStatus::Purchased) => {
+                self.mark_purchased(id)?;
+                Ok(MoveOutcome::Purchased)
+            }
+            (QueueStatus::Purchased, QueueStatus::Queued) => Err(QueueError::InvalidTransition {
+                from,
+                action: "add to queue",
+            }),
+        }
     }
 
     pub fn update_details(
@@ -407,5 +474,90 @@ mod tests {
             q.update_details(&ids[0], EntryDetails::default()),
             Err(QueueError::MissingItem)
         );
+    }
+
+    #[test]
+    fn move_entry_between_lists() {
+        let (mut q, ids) = queue_of(3);
+        q.add(None, UserId::new(), details("s"), Destination::Staging)
+            .unwrap();
+        let s = q.staged()[0].id().clone();
+
+        // Staging → queue at a chosen index.
+        assert_eq!(
+            q.move_entry(&s, QueueStatus::Queued, 1),
+            Ok(MoveOutcome::Promoted)
+        );
+        assert_eq!(names(q.queued()), ["e0", "s", "e1", "e2"]);
+        assert_eq!(positions(&q), [0, 1, 2, 3]);
+
+        // Within the queue.
+        assert_eq!(
+            q.move_entry(&s, QueueStatus::Queued, 99),
+            Ok(MoveOutcome::Reordered {
+                from: Position::new(1),
+                to: Position::new(3)
+            })
+        );
+        assert_eq!(
+            q.move_entry(&s, QueueStatus::Queued, 3),
+            Ok(MoveOutcome::Unchanged)
+        );
+
+        // Queue → purchased, queue → staging; the index doesn't matter there.
+        assert_eq!(
+            q.move_entry(&ids[0], QueueStatus::Purchased, 0),
+            Ok(MoveOutcome::Purchased)
+        );
+        assert_eq!(
+            q.move_entry(&ids[1], QueueStatus::Staged, 5),
+            Ok(MoveOutcome::Demoted)
+        );
+        assert_eq!(names(q.queued()), ["e2", "s"]);
+        assert_eq!(positions(&q), [0, 1]);
+        assert_eq!(names(q.purchased()), ["e0"]);
+        assert_eq!(names(q.staged()), ["e1"]);
+
+        // Purchased → staging undoes the purchase.
+        assert_eq!(
+            q.move_entry(&ids[0], QueueStatus::Staged, 0),
+            Ok(MoveOutcome::Demoted)
+        );
+        assert_eq!(names(q.staged()), ["e0", "e1"]);
+        assert!(q.purchased().is_empty());
+
+        // Unordered lists: dropping back in place is a no-op.
+        assert_eq!(
+            q.move_entry(&ids[0], QueueStatus::Staged, 1),
+            Ok(MoveOutcome::Unchanged)
+        );
+    }
+
+    #[test]
+    fn move_entry_rejects_moves_the_buttons_cannot_make() {
+        let (mut q, ids) = queue_of(2);
+        q.mark_purchased(&ids[0]).unwrap();
+        assert_eq!(
+            q.move_entry(&ids[0], QueueStatus::Queued, 0),
+            Err(QueueError::InvalidTransition {
+                from: QueueStatus::Purchased,
+                action: "add to queue"
+            })
+        );
+        q.demote(&ids[1]).unwrap();
+        assert!(matches!(
+            q.move_entry(&ids[1], QueueStatus::Purchased, 0),
+            Err(QueueError::InvalidTransition {
+                from: QueueStatus::Staged,
+                ..
+            })
+        ));
+        assert_eq!(
+            q.move_entry(&QueueItemId::new(), QueueStatus::Queued, 0),
+            Err(QueueError::NotFound)
+        );
+        // Nothing changed.
+        assert_eq!(names(q.purchased()), ["e0"]);
+        assert_eq!(names(q.staged()), ["e1"]);
     }
 }

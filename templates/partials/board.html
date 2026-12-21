@@ -10,6 +10,18 @@
 
 {%- import "partials/entry.html" as entry -%}
 
+{#- Drag-and-drop (app.js) moves an entry by its handle between lists marked
+    data-sortable, posting the list's data-list status to data-move-url. -#}
+{%- macro drag(can_modify, e) -%}
+{% if can_modify %} data-move-url="{{ e.url }}/move"{% endif %}
+{%- endmacro -%}
+{%- macro handle(can_modify) -%}
+{% if can_modify %}<span class="drag-handle" title="Drag to move" aria-hidden="true">&#8942;&#8942;</span>{% endif %}
+{%- endmacro -%}
+{%- macro list_attrs(can_modify, status) -%}
+data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
+{%- endmacro -%}
+
 {%- macro edit_form(e) -%}
 <details class="edit" data-keep="{{ e.url }}" data-edit="{{ e.url }}/edit">
   <summary class="small">Edit</summary>
@@ -26,11 +38,12 @@
   </div>
   {% if board.queued.is_empty() %}
     <p class="dim">Nothing queued yet.{% if board.can_modify %} Search below to add items.{% endif %}</p>
-  {% else %}
-  <ol class="list" id="queue-list"{% if board.can_modify %} data-sortable{% endif %}>
+  {% endif %}
+  {% if !board.queued.is_empty() || board.can_modify %}
+  <ol class="list" id="queue-list" {% call list_attrs(board.can_modify, "queued") %}{% endcall %}>
     {% for e in board.queued %}
-    <li class="entry" data-move-url="{{ e.url }}/move">
-      {% if board.can_modify %}<span class="drag-handle" title="Drag to reorder" aria-hidden="true">&#8942;&#8942;</span>{% endif %}
+    <li class="entry"{% call drag(board.can_modify, e) %}{% endcall %}>
+      {% call handle(board.can_modify) %}{% endcall %}
       <span class="pos">{{ loop.index }}</span>
       {% call entry::main(e) %}{% endcall %}
       {% if board.can_modify %}
@@ -54,10 +67,12 @@
   <h2>Staging ({{ board.staged.len() }})</h2>
   {% if board.staged.is_empty() %}
     <p class="dim">Items you're considering but haven't committed to.</p>
-  {% else %}
-  <ul class="list">
+  {% endif %}
+  {% if !board.staged.is_empty() || board.can_modify %}
+  <ul class="list" id="staging-list" {% call list_attrs(board.can_modify, "staged") %}{% endcall %}>
     {% for e in board.staged %}
-    <li class="entry">
+    <li class="entry"{% call drag(board.can_modify, e) %}{% endcall %}>
+      {% call handle(board.can_modify) %}{% endcall %}
       {% call entry::main(e) %}{% endcall %}
       {% if board.can_modify %}
       <div class="entry-actions">
@@ -73,13 +88,16 @@
   {% endif %}
 </section>
 
-{% if board.purchased_count > 0 %}
+{#- Members always see the section, so there is somewhere to drop. -#}
+{% if board.purchased_count > 0 || board.can_modify %}
 <section class="card" id="purchased">
   <details data-keep="purchased"{% if board.purchased_count <= 5 %} open{% endif %}>
     <summary><h2 style="display:inline">Purchased ({{ board.purchased_count }})</h2></summary>
-    <ul class="list">
+    {% if board.purchased_count == 0 %}<p class="dim">Nothing purchased yet.</p>{% endif %}
+    <ul class="list" id="purchased-list" {% call list_attrs(board.can_modify, "purchased") %}{% endcall %}>
       {% for e in board.purchased %}
-      <li class="entry purchased">
+      <li class="entry purchased"{% call drag(board.can_modify, e) %}{% endcall %}>
+        {% call handle(board.can_modify) %}{% endcall %}
         {% call entry::main(e) %}{% endcall %}
         {% if board.can_modify %}
         <div class="entry-actions">

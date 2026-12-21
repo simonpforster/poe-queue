@@ -156,6 +156,119 @@ async fn queue_lifecycle_through_forms_and_fixi() {
     assert!(page.contains("<html") && page.contains("marked an item purchased"));
 }
 
+/// The drag-and-drop move URL of the entry named `name` in a board.
+fn move_url<'a>(board: &'a str, name: &str) -> &'a str {
+    let at = board
+        .find(&format!(">{name}<"))
+        .expect("entry on the board");
+    let start = board[..at].rfind(r#"data-move-url=""#).unwrap() + r#"data-move-url=""#.len();
+    let end = start + board[start..].find('"').unwrap();
+    &board[start..end]
+}
+
+/// Entry names in one list of a board, in order.
+fn list_names(board: &str, list: &str) -> Vec<String> {
+    let start = board
+        .find(&format!(r#"id="{list}""#))
+        .expect("list on the board");
+    let rest = &board[start..];
+    let end = rest.find("</ol>").or_else(|| rest.find("</ul>")).unwrap();
+    rest[..end]
+        .split(r#"class="entry-name">"#)
+        .skip(1)
+        .map(|s| s[..s.find('<').unwrap()].to_string())
+        .collect()
+}
+
+/// Drag-and-drop between lists: one endpoint, one audited change per move,
+/// limited to the moves the buttons make.
+#[tokio::test]
+async fn entries_move_between_lists() {
+    let app = spawn().await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let group = app.create_group(&alice, "Raid").await;
+    app.add_entry(&alice, &group, "Alpha", false).await;
+    app.add_entry(&alice, &group, "Beta", false).await;
+    let board = app.add_entry(&alice, &group, "Spare", true).await;
+    // Every list is a drop target for members, even an empty one.
+    assert!(board.contains(r#"id="purchased-list" data-list="purchased" data-sortable"#));
+
+    // Staging → queue at position 1 (index 0).
+    let res = app
+        .post(
+            move_url(&board, "Spare"),
+            Some(&alice),
+            Via::Fixi,
+            &[("to", "0"), ("status", "queued")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let board = res.text().await.unwrap();
+    assert_eq!(list_names(&board, "queue-list"), ["Spare", "Alpha", "Beta"]);
+    assert!(list_names(&board, "staging-list").is_empty());
+
+    // Queue → purchased without JS: a redirect to that section.
+    let res = app
+        .post(
+            move_url(&board, "Alpha"),
+            Some(&alice),
+            Via::Page,
+            &[("to", "0"), ("status", "purchased")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&res), format!("/groups/{group}#purchased"));
+
+    // Purchased → staging undoes the purchase.
+    let board = app.page(&format!("/groups/{group}"), Some(&alice)).await;
+    assert_eq!(list_names(&board, "purchased-list"), ["Alpha"]);
+    let res = app
+        .post(
+            move_url(&board, "Alpha"),
+            Some(&alice),
+            Via::Fixi,
+            &[("to", "3"), ("status", "staged")],
+        )
+        .await;
+    let board = res.text().await.unwrap();
+    assert_eq!(list_names(&board, "staging-list"), ["Alpha"]);
+    assert_eq!(list_names(&board, "queue-list"), ["Spare", "Beta"]);
+
+    // Moves the buttons can't make are refused and change nothing.
+    for status in ["purchased", "bogus"] {
+        let res = app
+            .post(
+                move_url(&board, "Alpha"),
+                Some(&alice),
+                Via::Fixi,
+                &[("status", status)],
+            )
+            .await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{status}");
+    }
+    let page = app.page(&format!("/groups/{group}"), Some(&alice)).await;
+    assert_eq!(list_names(&page, "staging-list"), ["Alpha"]);
+
+    // Audited as the buttons are.
+    let activity = app
+        .get_with(
+            &format!("/groups/{group}/activity"),
+            Some(&alice),
+            fixi_headers(),
+        )
+        .await
+        .text()
+        .await
+        .unwrap();
+    for action in [
+        "promoted an item to the queue",
+        "marked an item purchased",
+        "moved an item back to staging",
+    ] {
+        assert!(activity.contains(action), "{action}");
+    }
+}
+
 fn fixi_headers() -> HeaderMap {
     let mut h = HeaderMap::new();
     h.insert("fx-request", HeaderValue::from_static("true"));
