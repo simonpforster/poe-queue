@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block title %}{{ name }} - poe-queue{% endblock %}
+{% block nav_user %}
+  {% if let Some(u) = user %}
+    <span style="font-size:0.875rem">{{ u.display_name }}</span>
+    <form method="post" action="/logout" class="inline">
+      <button type="submit" class="btn btn-secondary btn-sm">Logout</button>
+    </form>
+  {% else %}
+    <a href="/login" class="btn btn-secondary btn-sm">Login</a>
+  {% endif %}
+{% endblock %}
+{% block content %}
+<div class="row" style="margin-bottom:1rem">
+  <h1 style="margin:0">{{ name }}</h1>
+  <span class="badge">{% if is_public %}public{% else %}private{% endif %}</span>
+</div>
+
+{% if let Some(msg) = error %}
+  <p class="error" role="alert">{{ msg }}</p>
+{% endif %}
+
+{% if !can_modify %}
+  <div class="card"><p class="dim">You are viewing this public group read-only. Ask a member for the invite code to join.</p></div>
+{% endif %}
+
+<div id="board">
+{% include "partials/board.html" %}
+</div>
+
+{% if board.can_modify %}
+<section class="card" id="add">
+  <h2>Add item</h2>
+  <form method="get" action="/groups/{{ id }}#add" class="row" role="search">
+    <input type="search" name="q" value="{{ add_query }}" placeholder="Search items, e.g. Headhunter" aria-label="Search items to add"
+      autocomplete="off" style="flex:1"
+      fx-action="/groups/{{ id }}" fx-trigger="input" fx-target="#add-results" fx-swap="innerHTML" fx-latest>
+    <button type="submit" class="btn">Search</button>
+  </form>
+  <div id="add-results" aria-live="polite">{% include "partials/add_item_results.html" %}</div>
+  <details class="edit">
+    <summary class="small">Add a custom item (e.g. a rare)</summary>
+    <form method="post" action="/groups/{{ id }}/entries" fx-action="/groups/{{ id }}/entries" fx-method="post" fx-target="#board" fx-swap="innerHTML">
+      <div class="form-group"><label for="custom_name">Name</label><input type="text" id="custom_name" name="custom_name" maxlength="64" required placeholder="e.g. Doom Visor (rare helmet)"></div>
+      <div class="form-group"><label for="trade_link">Trade link</label><input type="url" id="trade_link" name="trade_link" maxlength="500" placeholder="https://www.pathofexile.com/trade2/..."></div>
+      <div class="form-group"><label for="notes">Notes</label><textarea id="notes" name="notes" maxlength="500" rows="2"></textarea></div>
+      <button type="submit" name="destination" value="queue" class="btn btn-sm">Add to queue</button>
+      <button type="submit" name="destination" value="staging" class="btn btn-secondary btn-sm">Stage</button>
+    </form>
+  </details>
+</section>
+{% endif %}
+
+{% if let Some(code) = invite_code %}
+<div class="card">
+  <h2>Invite code</h2>
+  <div class="row">
+    <code class="code">{{ code }}</code>
+    {% if is_owner %}
+    <form method="post" action="/groups/{{ id }}/invite/regenerate" class="inline" onsubmit="return confirm('Regenerate the invite code? The old code will stop working.')">
+      <button type="submit" class="btn btn-secondary btn-sm">Regenerate</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>Members ({{ members.len() }})</h2>
+  <ul class="list">
+    {% for m in members %}
+    <li class="row">
+      <span>{{ m.display_name }}{% if m.is_self %} <span class="dim">(you)</span>{% endif %}</span>
+      {% if m.is_owner %}<span class="badge">owner</span>{% endif %}
+      {% if is_owner && !m.is_self %}
+      <form method="post" action="/groups/{{ id }}/members/{{ m.user_id }}/kick" class="inline push" onsubmit="return confirm('Remove this member from the group?')">
+        <button type="submit" class="btn btn-secondary btn-sm">Kick</button>
+      </form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</div>
+
+{% if is_owner %}
+<div class="card">
+  <h2>Settings</h2>
+  <form method="post" action="/groups/{{ id }}/visibility" class="row form-group">
+    <label for="visibility" style="margin:0">Visibility</label>
+    <select id="visibility" name="visibility" style="width:auto">
+      <option value="private"{% if !is_public %} selected{% endif %}>Private &mdash; members only</option>
+      <option value="public"{% if is_public %} selected{% endif %}>Public &mdash; anyone can view</option>
+    </select>
+    <button type="submit" class="btn btn-sm">Save</button>
+  </form>
+  <form method="post" action="/groups/{{ id }}/delete" onsubmit="return confirm('Delete this group and all its data? This cannot be undone.')">
+    <button type="submit" class="btn btn-sm">Delete group</button>
+  </form>
+</div>
+{% endif %}
+
+{% if can_modify %}
+<form method="post" action="/groups/{{ id }}/leave" style="margin-bottom:1rem" onsubmit="return confirm('Leave this group?')">
+  <button type="submit" class="btn btn-secondary btn-sm">Leave group</button>
+</form>
+{% endif %}
+
+<div class="card">
+  <h2>Activity</h2>
+  {% if audit.is_empty() %}
+    <p class="dim">No activity yet.</p>
+  {% else %}
+  <ul class="list">
+    {% for a in audit %}
+    <li>
+      <strong>{{ a.actor_name }}</strong> {{ a.label }}{% if let Some(d) = a.details %} <span class="dim">&middot; {{ d }}</span>{% endif %}
+      <time class="dim small" datetime="{{ a.timestamp }}" style="float:right">{{ a.display_time }}</time>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>
+{% endblock %}

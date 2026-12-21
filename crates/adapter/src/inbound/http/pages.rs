@@ -1,0 +1,224 @@
+use askama::Template;
+use axum::extract::{Extension, State};
+use axum::http::StatusCode;
+use axum::response::{Html, IntoResponse, Response};
+
+use poe_queue_application::port::inbound::auth::AuthenticatedUser;
+use poe_queue_application::port::inbound::group::{GroupView, QueryGroups};
+use poe_queue_domain::audit::value::AuditAction;
+use poe_queue_domain::group::value::{Role, Visibility};
+
+use super::error::AppError;
+use super::queue::{AddResultRow, BoardRows};
+use crate::state::AppState;
+use poe_queue_application::port::inbound::item::MIN_QUERY_LEN;
+
+pub fn render_template(template: &impl Template) -> Response {
+    match template.render() {
+        Ok(html) => Html(html).into_response(),
+        Err(e) => {
+            tracing::error!("template render error: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, "render error").into_response()
+        }
+    }
+}
+
+#[derive(Template)]
+#[template(path = "pages/login.html")]
+pub struct LoginPage {
+    pub error: Option<String>,
+}
+
+impl IntoResponse for LoginPage {
+    fn into_response(self) -> Response {
+        render_template(&self)
+    }
+}
+
+#[derive(Template)]
+#[template(path = "pages/register.html")]
+pub struct RegisterPage {
+    pub error: Option<String>,
+}
+
+impl IntoResponse for RegisterPage {
+    fn into_response(self) -> Response {
+        render_template(&self)
+    }
+}
+
+#[derive(Template)]
+#[template(path = "pages/dashboard.html")]
+pub struct DashboardPage {
+    pub user: AuthenticatedUser,
+    pub groups: Vec<GroupSummary>,
+    pub error: Option<String>,
+}
+
+impl IntoResponse for DashboardPage {
+    fn into_response(self) -> Response {
+        render_template(&self)
+    }
+}
+
+pub struct GroupSummary {
+    pub id: String,
+    pub name: String,
+    pub member_count: usize,
+    pub is_owner: bool,
+    pub is_public: bool,
+}
+
+pub async fn login_page() -> LoginPage {
+    LoginPage { error: None }
+}
+
+pub async fn register_page() -> RegisterPage {
+    RegisterPage { error: None }
+}
+
+pub async fn build_dashboard(
+    state: &AppState,
+    user: AuthenticatedUser,
+    error: Option<String>,
+) -> Result<DashboardPage, AppError> {
+    let groups = state
+        .groups
+        .list_for_user(&user.user_id)
+        .await?
+        .into_iter()
+        .map(|g| GroupSummary {
+            id: g.id.as_uuid().to_string(),
+            name: g.name,
+            member_count: g.member_count,
+            is_owner: g.role == Role::Owner,
+            is_public: g.visibility == Visibility::Public,
+        })
+        .collect();
+    Ok(DashboardPage {
+        user,
+        groups,
+        error,
+    })
+}
+
+pub async fn dashboard_page(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+) -> Result<DashboardPage, AppError> {
+    build_dashboard(&state, user, None).await
+}
+
+// ---------------------------------------------------------------------------
+// Group page
+// ---------------------------------------------------------------------------
+
+#[derive(Template)]
+#[template(path = "pages/group.html")]
+pub struct GroupPage {
+    pub user: Option<AuthenticatedUser>,
+    pub id: String,
+    pub name: String,
+    pub is_public: bool,
+    pub invite_code: Option<String>,
+    pub can_modify: bool,
+    pub is_owner: bool,
+    pub members: Vec<MemberRow>,
+    pub audit: Vec<AuditRow>,
+    pub error: Option<String>,
+    pub board: BoardRows,
+    pub add_query: String,
+    pub add_results: Vec<AddResultRow>,
+    pub min_query_len: usize,
+}
+
+impl IntoResponse for GroupPage {
+    fn into_response(self) -> Response {
+        render_template(&self)
+    }
+}
+
+pub struct MemberRow {
+    pub user_id: String,
+    pub display_name: String,
+    pub is_owner: bool,
+    pub is_self: bool,
+}
+
+pub struct AuditRow {
+    pub actor_name: String,
+    pub label: &'static str,
+    pub details: Option<String>,
+    /// RFC 3339, for the `<time datetime>` attribute.
+    pub timestamp: String,
+    /// Human-readable UTC time.
+    pub display_time: String,
+}
+
+impl GroupPage {
+    pub fn from_view(
+        view: GroupView,
+        user: Option<AuthenticatedUser>,
+        error: Option<String>,
+        board: BoardRows,
+        add_query: String,
+        add_results: Vec<AddResultRow>,
+    ) -> Self {
+        let self_id = user.as_ref().map(|u| u.user_id.clone());
+        Self {
+            id: view.id.as_uuid().to_string(),
+            name: view.name,
+            is_public: view.visibility == Visibility::Public,
+            invite_code: view.invite_code,
+            can_modify: view.access.can_modify(),
+            is_owner: view.access.is_owner(),
+            members: view
+                .members
+                .into_iter()
+                .map(|m| MemberRow {
+                    is_self: self_id.as_ref() == Some(&m.user_id),
+                    user_id: m.user_id.as_uuid().to_string(),
+                    display_name: m.display_name,
+                    is_owner: m.role == Role::Owner,
+                })
+                .collect(),
+            audit: view
+                .audit
+                .into_iter()
+                .map(|a| AuditRow {
+                    actor_name: a.actor_name,
+                    label: audit_label(a.action),
+                    details: a.details,
+                    timestamp: a.created_at.to_rfc3339(),
+                    display_time: a.created_at.format("%Y-%m-%d %H:%M UTC").to_string(),
+                })
+                .collect(),
+            user,
+            error,
+            board,
+            add_query,
+            add_results,
+            min_query_len: MIN_QUERY_LEN,
+        }
+    }
+}
+
+fn audit_label(action: AuditAction) -> &'static str {
+    match action {
+        AuditAction::ItemAddedToQueue => "added an item to the queue",
+        AuditAction::ItemRemovedFromQueue => "removed an item from the queue",
+        AuditAction::ItemAddedToStaging => "added an item to staging",
+        AuditAction::ItemRemovedFromStaging => "removed an item from staging",
+        AuditAction::ItemPromotedToQueue => "promoted an item to the queue",
+        AuditAction::ItemDemotedToStaging => "moved an item back to staging",
+        AuditAction::ItemMarkedPurchased => "marked an item purchased",
+        AuditAction::ItemUpdated => "updated an item",
+        AuditAction::QueueReordered => "reordered the queue",
+        AuditAction::MemberJoined => "joined the group",
+        AuditAction::MemberLeft => "left the group",
+        AuditAction::MemberKicked => "removed a member",
+        AuditAction::GroupCreated => "created the group",
+        AuditAction::GroupVisibilityChanged => "changed visibility",
+        AuditAction::InviteCodeRegenerated => "regenerated the invite code",
+    }
+}

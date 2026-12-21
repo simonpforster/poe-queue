@@ -1,0 +1,69 @@
+use axum::middleware;
+use axum::routing::{get, post};
+use axum::Router;
+use tower_http::compression::CompressionLayer;
+use tower_http::services::ServeDir;
+use tower_http::trace::TraceLayer;
+
+use super::auth;
+use super::groups;
+use super::items;
+use super::middleware::{auth_optional, auth_required};
+use super::pages;
+use super::queue;
+use crate::state::AppState;
+
+pub fn build_router(state: AppState) -> Router {
+    let public = Router::new()
+        .route("/login", get(pages::login_page).post(auth::handle_login))
+        .route(
+            "/register",
+            get(pages::register_page).post(auth::handle_register),
+        )
+        .route(
+            "/",
+            get(|| async { axum::response::Redirect::to("/dashboard") }),
+        );
+
+    // Open to anonymous visitors, with the session user attached when present:
+    // public groups are viewable read-only (ADR 0006; the use case decides
+    // access) and price check needs no account.
+    let optional_auth = Router::new()
+        .route("/groups/{id}", get(queue::view_group))
+        .route("/items", get(items::search_items))
+        .layer(middleware::from_fn(auth_optional));
+
+    let protected = Router::new()
+        .route("/dashboard", get(pages::dashboard_page))
+        .route("/logout", post(auth::handle_logout))
+        .route("/groups", post(groups::create_group))
+        .route("/groups/join", post(groups::join_group))
+        .route("/groups/{id}/leave", post(groups::leave_group))
+        .route("/groups/{id}/delete", post(groups::delete_group))
+        .route("/groups/{id}/visibility", post(groups::set_visibility))
+        .route(
+            "/groups/{id}/invite/regenerate",
+            post(groups::regenerate_invite),
+        )
+        .route(
+            "/groups/{id}/members/{user_id}/kick",
+            post(groups::kick_member),
+        )
+        .route("/groups/{id}/entries", post(queue::add_entry))
+        .route("/groups/{id}/entries/{entry}/move", post(queue::move_entry))
+        .route("/groups/{id}/entries/{entry}/edit", post(queue::edit_entry))
+        .route(
+            "/groups/{id}/entries/{entry}/{action}",
+            post(queue::entry_action),
+        )
+        .layer(middleware::from_fn(auth_required));
+
+    Router::new()
+        .merge(public)
+        .merge(optional_auth)
+        .merge(protected)
+        .nest_service("/static", ServeDir::new("static"))
+        .layer(CompressionLayer::new())
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}

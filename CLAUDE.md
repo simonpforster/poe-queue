@@ -1,0 +1,67 @@
+# poe-queue
+
+Path of Exile 2 collaborative item purchase queue manager.
+
+## Architecture
+
+DDD + Hexagonal Architecture (Ports & Adapters). Three crates in a Cargo workspace:
+
+- `crates/domain/` — Pure business logic, zero infra deps. Entities: User, Group, QueueItem, PoeItem, AuditEntry.
+- `crates/application/` — Use case traits (inbound ports) and repository/service traits (outbound ports). Depends only on domain.
+- `crates/adapter/` — All infrastructure: Axum HTTP/WS handlers, SQLite repos, PoE API clients. Composition root in `main.rs`.
+
+Dependencies always point inward: adapter → application → domain.
+
+## Tech Stack
+
+- Rust (stable toolchain), Axum 0.8, SQLite via sqlx 0.9, Askama 0.16 templates
+- tower-sessions 0.15 + SQLite store for sessions, Argon2 for passwords
+- Frontend: server-rendered HTML, inline critical CSS, fixi.js + Dragula lazy-loaded after first paint
+- Real-time: WebSocket pushing server-rendered HTML fragments
+
+## Key Files
+
+- `crates/adapter/src/main.rs` — Composition root, wires all ports to adapters
+- `crates/adapter/src/inbound/http/router.rs` — All HTTP routes
+- `crates/domain/src/queue/aggregate.rs` — `GroupQueue` aggregate: queue ordering and entry state changes (ADR 0007)
+- `templates/base.html` — Base template with inline CSS, dark/light mode, lazy-load bootstrap
+- `migrations/` — SQLite migrations (run automatically on startup)
+
+## Building & Running
+
+```bash
+cargo build
+cargo run
+# Server starts on http://127.0.0.1:8080
+```
+
+The toolchain (stable, with rustfmt and clippy) is pinned in `rust-toolchain.toml`, so plain `cargo` picks it up.
+
+## Commits & Quality Gates
+
+Commit messages and PR titles follow Conventional Commits:
+`<type>(<optional scope>): <description>`, where type is one of
+`feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`.
+Checked by `scripts/check-commit-msg.sh`.
+
+Gates run cheapest first. Enable the git hooks once per clone with
+`git config core.hooksPath .githooks`.
+
+| Tier | Where | Check |
+|------|-------|-------|
+| 0 | `commit-msg` hook, CI | Conventional Commit message (CI also checks the PR title) |
+| 1 | `pre-commit` hook, CI | `cargo fmt --check`, then `cargo clippy -D warnings` (hook skips when no Rust files are staged) |
+| 2 | `pre-push` hook, CI | `cargo test --workspace` |
+
+CI (`.github/workflows/ci.yml`) chains the jobs so that a failure stops the more expensive jobs behind it.
+
+## Docs
+
+- `docs/PRD.md` — Product requirements and implementation status
+- `docs/adr/` — Architecture Decision Records
+
+## Implementation Status
+
+Phases 1–4 are complete: foundation, groups, items + pricing, queue + staging.
+Next: Phase 5 (Real-time Sync), then Phase 6 (Polish + Docker).
+See `docs/PRD.md` for the full roadmap.

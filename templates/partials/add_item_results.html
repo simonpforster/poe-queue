@@ -1,0 +1,20 @@
+{% if add_query.chars().count() < min_query_len %}
+  {% if !add_query.is_empty() %}<p class="dim small">Type at least {{ min_query_len }} characters.</p>{% endif %}
+{% else if add_results.is_empty() %}
+  <p class="dim small">No items match &ldquo;{{ add_query }}&rdquo;. Add it as a custom item below.</p>
+{% else %}
+  <ul class="list">
+    {% for item in add_results %}
+    <li class="row item">
+      {% if item.icon_url.is_empty() %}<span class="item-icon"></span>{% else %}<img class="item-icon" src="{{ item.icon_url }}" alt="" width="32" height="32" loading="lazy">{% endif %}
+      <span><strong>{{ item.name }}</strong>{% if let Some(b) = item.base_type %} <span class="dim small">{{ b }}</span>{% endif %}</span>
+      <span class="push price">{% if let Some(p) = item.price %}{{ p }}{% endif %}</span>
+      <form method="post" action="/groups/{{ id }}/entries" class="inline" fx-action="/groups/{{ id }}/entries" fx-method="post" fx-target="#board" fx-swap="innerHTML">
+        <input type="hidden" name="poe_item_id" value="{{ item.poe_item_id }}">
+        <button type="submit" name="destination" value="queue" class="btn btn-sm">Queue</button>
+        <button type="submit" name="destination" value="staging" class="btn btn-secondary btn-sm">Stage</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+{% endif %}

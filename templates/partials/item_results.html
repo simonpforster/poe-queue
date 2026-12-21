@@ -1,0 +1,20 @@
+{% if query.chars().count() < min_query_len %}
+  <p class="dim">Type at least {{ min_query_len }} characters to search.</p>
+{% else if results.is_empty() %}
+  <p class="dim">No items match &ldquo;{{ query }}&rdquo;.</p>
+{% else %}
+  <ul class="list">
+    {% for item in results %}
+    <li class="row item">
+      {% if item.icon_url.is_empty() %}<span class="item-icon"></span>{% else %}<img class="item-icon" src="{{ item.icon_url }}" alt="" width="32" height="32" loading="lazy">{% endif %}
+      <span>
+        <strong>{{ item.name }}</strong>{% if let Some(base) = item.base_type %} <span class="dim small">{{ base }}</span>{% endif %}
+        <br><span class="badge">{{ item.category }}</span>
+      </span>
+      <span class="push price{% if item.stale %} stale{% endif %}"{% if let Some(exact) = item.price_exact %} title="{{ exact }}{% if item.stale %} (may be out of date){% endif %}"{% endif %}>
+        {% if let Some(p) = item.price %}{{ p }}{% else %}<span class="dim">no price</span>{% endif %}
+      </span>
+    </li>
+    {% endfor %}
+  </ul>
+{% endif %}

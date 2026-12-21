@@ -1,0 +1,47 @@
+# ADR 0004: Frontend Strategy — 14KB First Paint
+
+## Status
+
+Accepted
+
+## Context
+
+The 14KB rule stems from TCP slow start: the first ~14KB of compressed response data is delivered in a single network round trip. Everything beyond that adds latency. We want the app to feel instant on first load.
+
+## Decision
+
+### Phase 1 — First paint (under 14KB compressed)
+
+- **Inline critical CSS** (~1.2KB gz): All styles needed for initial render are in a `<style>` tag in `<head>`. CSS custom properties for theming.
+- **Server-rendered HTML** (~3-5KB gz): Complete, visible content rendered by Askama templates. No loading spinners.
+- **Inline theme detection** (~0.1KB): Tiny script reads `localStorage` before paint to prevent flash of wrong theme.
+- **Lazy-load bootstrap** (~0.2KB): Double-rAF script schedules loading of Phase 2 assets after first paint.
+
+**Total: ~5-7KB compressed** — well within 14KB budget.
+
+### Phase 2 — After first paint (lazy-loaded)
+
+- **fixi.js** (~1.5KB gz): HTMX-like declarative AJAX via `fx-action`, `fx-trigger`, `fx-target`, `fx-swap` attributes.
+- **dragula.min.js** (~2KB gz): Sortable drag-and-drop for queue reordering.
+- **ws.js** (~0.5KB gz): Custom WebSocket client with reconnection and DOM swapping.
+- **style.css** (~1KB gz): Non-critical styles loaded via dynamic `<link>` insertion.
+
+### Dark/light mode
+
+- CSS custom properties define all colors (`--bg`, `--fg`, `--accent`, etc.)
+- `@media(prefers-color-scheme:dark)` on `:root:not([data-theme="light"])` — system default
+- `[data-theme="dark"]` / `[data-theme="light"]` — explicit override stored in localStorage
+- Toggle button in nav, persists choice across sessions
+
+### Real-time updates
+
+- Server renders HTML fragments and pushes them over WebSocket
+- Clients swap the HTML into the DOM — no client-side data parsing needed
+- This extends the hypermedia approach to WebSocket (server is the source of truth for rendering)
+
+## Consequences
+
+- First paint is fast on any connection, including mobile
+- Progressive enhancement: core flows work without JavaScript (form submissions, page navigation)
+- More logic lives on the server (rendering partials for WS broadcast), which is fine for Rust's performance
+- Drag-and-drop gracefully degrades — users can still use promote/demote buttons without JS

@@ -1,0 +1,501 @@
+//! Queue and staging handlers, and the group page that hosts them.
+//!
+//! Every action is a plain form POST. Requests from fixi (`FX-Request`
+//! header) get the re-rendered board fragment back; others get a redirect, or
+//! the full page with the error.
+
+use askama::Template;
+use axum::extract::{Extension, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::Form;
+use uuid::Uuid;
+
+use poe_queue_application::port::inbound::auth::AuthenticatedUser;
+use poe_queue_application::port::inbound::group::{GroupServiceError, QueryGroups};
+use poe_queue_application::port::inbound::item::{ItemView, SearchItems, MIN_QUERY_LEN};
+use poe_queue_application::port::inbound::queue::{
+    BoardView, EntryEdit, EntryView, ManageQueue, NewEntry, QueryQueue, QueueServiceError,
+};
+use poe_queue_domain::group::value::GroupId;
+use poe_queue_domain::item::value::PoeItemId;
+use poe_queue_domain::queue::value::{Destination, QueueItemId};
+
+use super::error::{group_error_status, AppError};
+use super::items::format_price;
+use super::pages::{render_template, GroupPage};
+use crate::state::AppState;
+
+// ---------------------------------------------------------------------------
+// View models
+// ---------------------------------------------------------------------------
+
+pub struct BoardRows {
+    pub can_modify: bool,
+    pub queued: Vec<EntryRow>,
+    pub staged: Vec<EntryRow>,
+    pub purchased: Vec<EntryRow>,
+    /// Priced total of the queue, e.g. `412 div`; `None` when nothing is priced.
+    pub total: Option<String>,
+    pub unpriced: usize,
+    pub error: Option<String>,
+}
+
+pub struct EntryRow {
+    /// Base URL for this entry's actions: `/groups/{g}/entries/{e}`.
+    pub url: String,
+    pub display_name: String,
+    /// The catalogue name, shown when a custom name replaces it.
+    pub item_name: Option<String>,
+    pub base_type: Option<String>,
+    pub icon_url: String,
+    pub price: Option<String>,
+    pub price_exact: Option<String>,
+    pub stale: bool,
+    pub trade_link: Option<String>,
+    pub notes: Option<String>,
+    pub added_by: String,
+    /// Current custom name, for the edit form.
+    pub custom_name: String,
+    /// Custom entries must keep a name.
+    pub name_required: bool,
+    pub up_to: Option<usize>,
+    pub down_to: Option<usize>,
+}
+
+pub struct AddResultRow {
+    pub poe_item_id: String,
+    pub name: String,
+    pub base_type: Option<String>,
+    pub icon_url: String,
+    pub price: Option<String>,
+}
+
+impl From<ItemView> for AddResultRow {
+    fn from(v: ItemView) -> Self {
+        Self {
+            poe_item_id: v.id.as_uuid().to_string(),
+            price: v.price_exalted.map(|ex| format_price(ex, v.price_divine)),
+            name: v.name,
+            base_type: v.base_type,
+            icon_url: v.icon_url,
+        }
+    }
+}
+
+impl BoardRows {
+    pub fn from_view(view: BoardView, error: Option<String>) -> Self {
+        let group_id = view.group_id.as_uuid().to_string();
+        let rows = |entries: Vec<EntryView>| -> Vec<EntryRow> {
+            let len = entries.len();
+            entries
+                .into_iter()
+                .enumerate()
+                .map(|(i, e)| entry_row(&group_id, e, i, len))
+                .collect()
+        };
+        let priced = view.queued.len() - view.queued_unpriced;
+        Self {
+            total: (priced > 0)
+                .then(|| format_price(view.queued_total_exalted, view.queued_total_divine)),
+            unpriced: view.queued_unpriced,
+            queued: rows(view.queued),
+            staged: rows(view.staged),
+            purchased: rows(view.purchased),
+            can_modify: view.can_modify,
+            error,
+        }
+    }
+}
+
+fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) -> EntryRow {
+    let queued = e.position.is_some();
+    let item = e.item.as_ref();
+    EntryRow {
+        url: format!("/groups/{group_id}/entries/{}", e.id.as_uuid()),
+        item_name: item
+            .filter(|_| e.custom_name.is_some())
+            .map(|i| i.name.clone()),
+        base_type: item.and_then(|i| i.base_type.clone()),
+        icon_url: item.map(|i| i.icon_url.clone()).unwrap_or_default(),
+        price: item.and_then(|i| i.price_exalted.map(|ex| format_price(ex, i.price_divine))),
+        price_exact: item.and_then(|i| i.price_exalted.map(|ex| format!("{ex:.2} exalted"))),
+        stale: item.is_some_and(|i| i.price_stale),
+        name_required: item.is_none(),
+        custom_name: e.custom_name.unwrap_or_default(),
+        display_name: e.display_name,
+        trade_link: e.trade_link,
+        notes: e.notes,
+        added_by: e.added_by_name,
+        up_to: (queued && index > 0).then(|| index - 1),
+        down_to: (queued && index + 1 < len).then_some(index + 1),
+    }
+}
+
+#[derive(Template)]
+#[template(path = "partials/board.html")]
+pub struct BoardFragment {
+    pub board: BoardRows,
+}
+
+#[derive(Template)]
+#[template(path = "partials/add_item_results.html")]
+pub struct AddResultsFragment {
+    pub id: String,
+    pub add_query: String,
+    pub add_results: Vec<AddResultRow>,
+    pub min_query_len: usize,
+}
+
+// ---------------------------------------------------------------------------
+// Group page
+// ---------------------------------------------------------------------------
+
+/// Errors shown on a re-rendered group page.
+#[derive(Default)]
+pub struct PageErrors {
+    pub group: Option<String>,
+    pub queue: Option<String>,
+}
+
+fn is_fixi(headers: &HeaderMap) -> bool {
+    headers.contains_key("fx-request")
+}
+
+async fn add_results(state: &AppState, query: &str) -> Result<Vec<AddResultRow>, AppError> {
+    Ok(state
+        .items
+        .search(query)
+        .await?
+        .into_iter()
+        .map(AddResultRow::from)
+        .collect())
+}
+
+/// Render the full group page with the given status.
+pub async fn render_group_page(
+    state: &AppState,
+    group_id: &GroupId,
+    user: Option<AuthenticatedUser>,
+    status: StatusCode,
+    errors: PageErrors,
+    add_query: String,
+) -> Response {
+    let viewer = user.as_ref().map(|u| u.user_id.clone());
+    let view = match state.groups.view(group_id, viewer.as_ref()).await {
+        Ok(v) => v,
+        Err(e) => return AppError::from(e).into_response(),
+    };
+    let board = match state.queue.board(group_id, viewer.as_ref()).await {
+        Ok(b) => BoardRows::from_view(b, errors.queue),
+        Err(e) => return AppError::from(e).into_response(),
+    };
+    let results = if board.can_modify && !add_query.is_empty() {
+        match add_results(state, &add_query).await {
+            Ok(r) => r,
+            Err(e) => return e.into_response(),
+        }
+    } else {
+        vec![]
+    };
+    let page = GroupPage::from_view(view, user, errors.group, board, add_query, results);
+    (status, render_template(&page)).into_response()
+}
+
+#[derive(serde::Deserialize, Default)]
+pub struct GroupQuery {
+    #[serde(default)]
+    pub q: String,
+}
+
+/// `GET /groups/{id}`: the group page. With `FX-Request` it returns only the
+/// add-item search results for `q`.
+pub async fn view_group(
+    State(state): State<AppState>,
+    user: Option<Extension<AuthenticatedUser>>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(params): Query<GroupQuery>,
+) -> Response {
+    let user = user.map(|Extension(u)| u);
+    let group_id = GroupId::from_uuid(id);
+    let query = params.q.trim().to_string();
+
+    if is_fixi(&headers) {
+        // Search results carry add buttons, so they're for members only.
+        let viewer = user.as_ref().map(|u| u.user_id.clone());
+        let can_modify = match state.queue.board(&group_id, viewer.as_ref()).await {
+            Ok(b) => b.can_modify,
+            Err(e) => return AppError::from(e).into_response(),
+        };
+        let results = if can_modify {
+            match add_results(&state, &query).await {
+                Ok(r) => r,
+                Err(e) => return e.into_response(),
+            }
+        } else {
+            vec![]
+        };
+        return render_template(&AddResultsFragment {
+            id: id.to_string(),
+            add_query: query,
+            add_results: results,
+            min_query_len: MIN_QUERY_LEN,
+        });
+    }
+
+    render_group_page(
+        &state,
+        &group_id,
+        user,
+        StatusCode::OK,
+        PageErrors::default(),
+        query,
+    )
+    .await
+}
+
+/// Re-render after a group-level action failed (used by group handlers).
+pub async fn group_error_page(
+    state: &AppState,
+    group_id: &GroupId,
+    user: AuthenticatedUser,
+    err: GroupServiceError,
+) -> Response {
+    if matches!(
+        err,
+        GroupServiceError::NotFound | GroupServiceError::Internal(_)
+    ) {
+        return AppError::from(err).into_response();
+    }
+    let errors = PageErrors {
+        group: Some(err.to_string()),
+        queue: None,
+    };
+    render_group_page(
+        state,
+        group_id,
+        Some(user),
+        group_error_status(&err),
+        errors,
+        String::new(),
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Queue actions
+// ---------------------------------------------------------------------------
+
+fn queue_error_status(err: &QueueServiceError) -> StatusCode {
+    match err {
+        QueueServiceError::GroupNotFound => StatusCode::NOT_FOUND,
+        QueueServiceError::NotAMember => StatusCode::FORBIDDEN,
+        QueueServiceError::ItemNotFound | QueueServiceError::Queue(_) => {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
+        QueueServiceError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+impl From<QueueServiceError> for AppError {
+    fn from(err: QueueServiceError) -> Self {
+        let status = queue_error_status(&err);
+        if let QueueServiceError::Internal(msg) = &err {
+            tracing::error!("queue service error: {msg}");
+            return AppError(status, "internal error".to_string());
+        }
+        AppError(status, err.to_string())
+    }
+}
+
+/// Respond to a queue action: board fragment for fixi, redirect or full page otherwise.
+async fn respond(
+    state: &AppState,
+    headers: &HeaderMap,
+    user: AuthenticatedUser,
+    group_id: GroupId,
+    anchor: &str,
+    result: Result<(), QueueServiceError>,
+) -> Response {
+    let (status, error) = match result {
+        Ok(()) => (StatusCode::OK, None),
+        Err(e @ (QueueServiceError::GroupNotFound | QueueServiceError::Internal(_))) => {
+            return AppError::from(e).into_response()
+        }
+        Err(e) => (queue_error_status(&e), Some(e.to_string())),
+    };
+
+    if !is_fixi(headers) {
+        if error.is_none() {
+            return Redirect::to(&format!("/groups/{}#{anchor}", group_id.as_uuid()))
+                .into_response();
+        }
+        let errors = PageErrors {
+            group: None,
+            queue: error,
+        };
+        return render_group_page(state, &group_id, Some(user), status, errors, String::new())
+            .await;
+    }
+
+    match state.queue.board(&group_id, Some(&user.user_id)).await {
+        Ok(board) => (
+            status,
+            render_template(&BoardFragment {
+                board: BoardRows::from_view(board, error),
+            }),
+        )
+            .into_response(),
+        Err(e) => AppError::from(e).into_response(),
+    }
+}
+
+fn non_empty(s: Option<String>) -> Option<String> {
+    s.filter(|s| !s.trim().is_empty())
+}
+
+#[derive(serde::Deserialize)]
+pub struct AddEntryForm {
+    pub poe_item_id: Option<String>,
+    pub custom_name: Option<String>,
+    pub trade_link: Option<String>,
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub destination: String,
+}
+
+pub async fn add_entry(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Form(form): Form<AddEntryForm>,
+) -> Response {
+    let group_id = GroupId::from_uuid(id);
+    let poe_item_id = match non_empty(form.poe_item_id).map(|s| Uuid::parse_str(s.trim())) {
+        None => None,
+        Some(Ok(uuid)) => Some(PoeItemId::from_uuid(uuid)),
+        Some(Err(_)) => {
+            return respond(
+                &state,
+                &headers,
+                user,
+                group_id,
+                "queue",
+                Err(QueueServiceError::ItemNotFound),
+            )
+            .await
+        }
+    };
+    let destination = match form.destination.as_str() {
+        "staging" => Destination::Staging,
+        _ => Destination::Queue,
+    };
+    let anchor = match destination {
+        Destination::Staging => "staging",
+        Destination::Queue => "queue",
+    };
+    let entry = NewEntry {
+        poe_item_id,
+        custom_name: non_empty(form.custom_name),
+        trade_link: non_empty(form.trade_link),
+        notes: non_empty(form.notes),
+        destination,
+    };
+    let result = state
+        .queue
+        .add(&user.user_id, &group_id, entry)
+        .await
+        .map(|_| ());
+    respond(&state, &headers, user, group_id, anchor, result).await
+}
+
+/// `POST /groups/{id}/entries/{entry}/{action}` for promote, demote, purchase and remove.
+pub async fn entry_action(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    Path((id, entry, action)): Path<(Uuid, Uuid, String)>,
+) -> Response {
+    let group_id = GroupId::from_uuid(id);
+    let entry = QueueItemId::from_uuid(entry);
+    let queue = &state.queue;
+    let (result, anchor) = match action.as_str() {
+        "promote" => (
+            queue.promote(&user.user_id, &group_id, &entry).await,
+            "queue",
+        ),
+        "demote" => (
+            queue.demote(&user.user_id, &group_id, &entry).await,
+            "staging",
+        ),
+        "purchase" => (
+            queue.mark_purchased(&user.user_id, &group_id, &entry).await,
+            "purchased",
+        ),
+        "remove" => (
+            queue.remove(&user.user_id, &group_id, &entry).await,
+            "queue",
+        ),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    respond(&state, &headers, user, group_id, anchor, result).await
+}
+
+#[derive(serde::Deserialize)]
+pub struct MoveForm {
+    pub to: usize,
+}
+
+pub async fn move_entry(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    Path((id, entry)): Path<(Uuid, Uuid)>,
+    Form(form): Form<MoveForm>,
+) -> Response {
+    let group_id = GroupId::from_uuid(id);
+    let result = state
+        .queue
+        .move_entry(
+            &user.user_id,
+            &group_id,
+            &QueueItemId::from_uuid(entry),
+            form.to,
+        )
+        .await;
+    respond(&state, &headers, user, group_id, "queue", result).await
+}
+
+#[derive(serde::Deserialize)]
+pub struct EditForm {
+    pub custom_name: Option<String>,
+    pub trade_link: Option<String>,
+    pub notes: Option<String>,
+}
+
+pub async fn edit_entry(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    Path((id, entry)): Path<(Uuid, Uuid)>,
+    Form(form): Form<EditForm>,
+) -> Response {
+    let group_id = GroupId::from_uuid(id);
+    let edit = EntryEdit {
+        custom_name: form.custom_name,
+        trade_link: form.trade_link,
+        notes: form.notes,
+    };
+    let result = state
+        .queue
+        .edit(
+            &user.user_id,
+            &group_id,
+            &QueueItemId::from_uuid(entry),
+            edit,
+        )
+        .await;
+    respond(&state, &headers, user, group_id, "queue", result).await
+}

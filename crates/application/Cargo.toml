@@ -1,0 +1,16 @@
+[package]
+name = "poe-queue-application"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+poe-queue-domain = { path = "../domain" }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+tokio = { workspace = true }

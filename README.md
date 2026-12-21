@@ -1,0 +1,110 @@
+# poe-queue
+
+A shared purchase queue for Path of Exile 2 groups. Members agree on what to buy next, put it in priority order, and see who changed what.
+
+Built as a single Rust binary backed by SQLite, with server-rendered HTML that fits in the first 14KB of the response.
+
+## Status
+
+| Phase | Scope | State |
+|-------|-------|-------|
+| 1. Foundation | Accounts, sessions, templates, dark/light mode | Done |
+| 2. Groups | Create/join/leave, invite codes, public/private visibility, kick, delete, activity log | Done |
+| 3. Items + pricing | Item search and live prices from [PoE2 Scout](https://poe2scout.com) | Done |
+| 4. Queue + staging | Ordered purchase queue, staging area, drag-and-drop | Done |
+| 5. Real-time sync | WebSocket updates between group members | Next |
+| 6. Polish | Docker, CSRF, rate limiting, error pages | Planned |
+
+The full requirements and roadmap are in [`docs/PRD.md`](docs/PRD.md).
+
+## Quick start
+
+You need a stable Rust toolchain. [`rust-toolchain.toml`](rust-toolchain.toml) pins it, so `rustup` installs the right one on first build.
+
+```bash
+git clone git@github.com:simonpforster/poe-queue.git
+cd poe-queue
+git config core.hooksPath .githooks   # enable the quality-gate hooks
+cargo run
+```
+
+Open http://127.0.0.1:8080 and register an account. The SQLite database is created at `data/poe-queue.db` and migrations run on startup. Prices are fetched from PoE2 Scout in the background shortly after startup; **Price check** in the nav searches them.
+
+### Configuration
+
+Set these as environment variables or in a `.env` file:
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `DATABASE_URL` | `sqlite://data/poe-queue.db?mode=rwc` | SQLite database location |
+| `HOST` | `127.0.0.1` | Address to bind |
+| `PORT` | `8080` | Port to listen on |
+| `COOKIE_SECURE` | `true` | Mark the session cookie `Secure`. Set to `false` when reaching a dev server over plain HTTP from another machine (e.g. `HOST=0.0.0.0` and `http://<host>:8080`); otherwise login won't stick |
+| `RUST_LOG` | (none) | Log filter, e.g. `poe_queue=debug,tower_http=debug` |
+| `POE_LEAGUE` | current softcore league | League to price items in, e.g. `Standard` |
+| `PRICE_REFRESH_MINUTES` | `30` | How often to refresh prices from PoE2 Scout |
+| `POE2SCOUT_URL` | `https://api.poe2scout.com` | PoE2 Scout API base URL |
+
+## Architecture
+
+The code follows Domain-Driven Design with a hexagonal (ports and adapters) layout. It's split into three crates, and dependencies only point inward:
+
+```
+crates/adapter  →  crates/application  →  crates/domain
+```
+
+- **`domain`**: entities and business rules (users, groups, items, queue, audit log). No I/O.
+- **`application`**: use cases, the inbound ports they implement, and the outbound ports (repositories, services) they need.
+- **`adapter`**: everything that touches the outside world: Axum HTTP handlers, SQLite repositories, external API clients. `main.rs` wires it all together.
+
+On the frontend, pages are rendered on the server with Askama, critical CSS is inline, and interactive JavaScript loads after first paint. Every core flow works without JavaScript.
+
+Architecture Decision Records are in [`docs/adr/`](docs/adr/).
+
+## Development
+
+```bash
+cargo test --workspace                          # unit tests
+cargo clippy --workspace --all-targets          # lints
+cargo fmt --all                                 # format
+```
+
+### Commit messages
+
+Commits and PR titles follow [Conventional Commits](https://www.conventionalcommits.org/):
+
+```
+<type>(<optional scope>): <description>
+
+feat(groups): allow owners to kick members
+fix: keep invite codes case-insensitive
+```
+
+Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`.
+
+### Quality gates
+
+Checks run cheapest first, both in the git hooks and in CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
+
+| Tier | Git hook | Check |
+|------|----------|-------|
+| 0 | `commit-msg` | Conventional Commit format |
+| 1 | `pre-commit` | `cargo fmt --check`, then `cargo clippy` with warnings as errors |
+| 2 | `pre-push` | `cargo test` |
+
+In CI each job waits for the one before it, so a cheap failure stops the slower jobs. CI also checks the PR title.
+
+## Project layout
+
+```
+crates/
+  domain/        entities, value objects, domain errors
+  application/   use cases and port traits
+  adapter/       HTTP, persistence, composition root
+migrations/      SQLite schema, applied on startup
+templates/       Askama page templates and partials
+static/          JS loaded after first paint (fixi.js, app.js, dragula)
+docs/            PRD and ADRs
+.githooks/       local quality-gate hooks
+scripts/         shared scripts (commit message check)
+```

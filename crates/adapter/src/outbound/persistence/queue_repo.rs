@@ -1,0 +1,125 @@
+use async_trait::async_trait;
+use sqlx::SqlitePool;
+
+use poe_queue_application::port::outbound::queue_repo::QueueRepository;
+use poe_queue_application::port::outbound::RepoError;
+use poe_queue_domain::group::value::GroupId;
+use poe_queue_domain::item::value::PoeItemId;
+use poe_queue_domain::queue::aggregate::GroupQueue;
+use poe_queue_domain::queue::entity::QueueItem;
+use poe_queue_domain::queue::value::{Position, QueueItemId, QueueStatus};
+use poe_queue_domain::user::value::UserId;
+
+use super::{db_err, parse_ts, parse_uuid};
+
+pub struct SqliteQueueRepository {
+    pool: SqlitePool,
+}
+
+impl SqliteQueueRepository {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl QueueRepository for SqliteQueueRepository {
+    async fn load(&self, group_id: &GroupId) -> Result<Vec<QueueItem>, RepoError> {
+        let rows = sqlx::query_as::<_, QueueRow>(
+            "SELECT id, group_id, poe_item_id, custom_name, trade_link, position, status,
+                    added_by, notes, created_at, updated_at
+             FROM queue_items WHERE group_id = ?",
+        )
+        .bind(group_id.as_uuid().to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        rows.into_iter().map(QueueRow::into_entity).collect()
+    }
+
+    async fn save(&self, queue: &GroupQueue) -> Result<(), RepoError> {
+        let group_id = queue.group_id().as_uuid().to_string();
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+
+        for id in queue.removed() {
+            sqlx::query("DELETE FROM queue_items WHERE id = ? AND group_id = ?")
+                .bind(id.as_uuid().to_string())
+                .bind(&group_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        }
+
+        // Queues are small, so writing every entry is simpler than diffing and
+        // keeps all positions consistent in one transaction.
+        for e in queue.entries() {
+            sqlx::query(
+                "INSERT INTO queue_items (id, group_id, poe_item_id, custom_name, trade_link,
+                     position, status, added_by, notes, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                     custom_name = excluded.custom_name,
+                     trade_link = excluded.trade_link,
+                     position = excluded.position,
+                     status = excluded.status,
+                     notes = excluded.notes,
+                     updated_at = excluded.updated_at
+                 WHERE queue_items.group_id = excluded.group_id",
+            )
+            .bind(e.id().as_uuid().to_string())
+            .bind(&group_id)
+            .bind(e.poe_item_id().map(|i| i.as_uuid().to_string()))
+            .bind(e.custom_name())
+            .bind(e.trade_link())
+            .bind(e.position().map(|p| p.as_i32()))
+            .bind(e.status().to_string())
+            .bind(e.added_by().as_uuid().to_string())
+            .bind(e.notes())
+            .bind(e.created_at().to_rfc3339())
+            .bind(e.updated_at().to_rfc3339())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        }
+
+        tx.commit().await.map_err(db_err)
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct QueueRow {
+    id: String,
+    group_id: String,
+    poe_item_id: Option<String>,
+    custom_name: Option<String>,
+    trade_link: Option<String>,
+    position: Option<i32>,
+    status: String,
+    added_by: String,
+    notes: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+impl QueueRow {
+    fn into_entity(self) -> Result<QueueItem, RepoError> {
+        let status: QueueStatus = self.status.parse().map_err(RepoError::Database)?;
+        Ok(QueueItem::reconstitute(
+            QueueItemId::from_uuid(parse_uuid(&self.id)?),
+            GroupId::from_uuid(parse_uuid(&self.group_id)?),
+            self.poe_item_id
+                .as_deref()
+                .map(parse_uuid)
+                .transpose()?
+                .map(PoeItemId::from_uuid),
+            self.custom_name,
+            self.trade_link,
+            self.position.map(Position::new),
+            status,
+            UserId::from_uuid(parse_uuid(&self.added_by)?),
+            self.notes,
+            parse_ts(&self.created_at)?,
+            parse_ts(&self.updated_at)?,
+        ))
+    }
+}
