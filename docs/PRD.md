@@ -59,7 +59,7 @@ Path of Exile 2 players — especially those playing in groups or guilds — nee
   - Position (integer, contiguous)
   - Status: Queued or Purchased
   - Added-by user reference
-- **Drag-and-drop reordering** via Dragula
+- **Drag-and-drop** via Dragula: reorder the queue, or drag an entry between the queue, staging and purchased (dropped at a chosen queue position; staging and purchased are unordered, see ADR 0007)
 - Mark items as purchased (visual strikethrough, moved to bottom)
 - Remove items from queue
 
@@ -180,6 +180,7 @@ See [ADR 0003](adr/0003-poe-data-sources.md) for details. Summary:
 - [x] Board partial (queue, staging, purchased) with a priced queue total
 - [x] Add items from search on the group page, or as custom entries (e.g. rares; migration 006)
 - [x] Drag-and-drop reordering (Dragula, lazy-loaded) with up/down buttons as the no-JS fallback
+- [x] Drag-and-drop between the queue, staging and purchased: one `move` endpoint taking a target list and index, audited like the matching button (#17)
 - [x] fixi.js integration: actions swap the board in place; every form also works without JS
 
 ### Phase 5: Real-time Sync (COMPLETE)

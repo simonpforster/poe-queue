@@ -9,7 +9,7 @@ use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::item::value::PoeItemId;
-use poe_queue_domain::queue::aggregate::GroupQueue;
+use poe_queue_domain::queue::aggregate::{GroupQueue, MoveOutcome};
 use poe_queue_domain::queue::entity::QueueItem;
 use poe_queue_domain::queue::value::{Destination, EntryDetails, QueueItemId, QueueStatus};
 use poe_queue_domain::user::value::UserId;
@@ -323,24 +323,27 @@ impl ManageQueue for QueueUseCase {
         actor: &UserId,
         group_id: &GroupId,
         entry: &QueueItemId,
+        target: QueueStatus,
         index: usize,
     ) -> Result<(), QueueServiceError> {
         let (_guard, mut queue) = self.begin(actor, group_id).await?;
-        let from = queue.get(entry).and_then(|e| e.position().copied());
-        if !queue.move_to(entry, index)? {
-            return Ok(());
-        }
-        let moved = queue.get(entry).expect("exists");
-        let to = moved.position().copied();
-        let name = self.entry_name(moved).await;
-        let details = match (from, to) {
-            (Some(f), Some(t)) => {
-                format!("{name}: #{} \u{2192} #{}", f.as_i32() + 1, t.as_i32() + 1)
-            }
-            _ => name,
+        let outcome = queue.move_entry(entry, target, index)?;
+        let name = self.entry_name(queue.get(entry).expect("exists")).await;
+        let (action, details) = match outcome {
+            MoveOutcome::Unchanged => return Ok(()),
+            MoveOutcome::Reordered { from, to } => (
+                AuditAction::QueueReordered,
+                format!(
+                    "{name}: #{} \u{2192} #{}",
+                    from.as_i32() + 1,
+                    to.as_i32() + 1
+                ),
+            ),
+            MoveOutcome::Promoted => (AuditAction::ItemPromotedToQueue, name),
+            MoveOutcome::Demoted => (AuditAction::ItemDemotedToStaging, name),
+            MoveOutcome::Purchased => (AuditAction::ItemMarkedPurchased, name),
         };
-        self.commit(&queue, actor, AuditAction::QueueReordered, Some(details))
-            .await
+        self.commit(&queue, actor, action, Some(details)).await
     }
 
     async fn edit(
@@ -641,7 +644,9 @@ mod tests {
             .await
             .unwrap();
 
-        f.uc.move_entry(&f.owner, &f.group, &b, 0).await.unwrap();
+        f.uc.move_entry(&f.owner, &f.group, &b, QueueStatus::Queued, 0)
+            .await
+            .unwrap();
         let last = f.audit.0.lock().unwrap().last().unwrap().clone();
         assert_eq!(*last.action(), AuditAction::QueueReordered);
         assert_eq!(last.details(), Some("B: #2 \u{2192} #1"));
@@ -649,7 +654,9 @@ mod tests {
         // A no-op move writes and publishes nothing.
         let before = f.audit.0.lock().unwrap().len();
         f.events.take();
-        f.uc.move_entry(&f.owner, &f.group, &b, 0).await.unwrap();
+        f.uc.move_entry(&f.owner, &f.group, &b, QueueStatus::Queued, 0)
+            .await
+            .unwrap();
         assert_eq!(f.audit.0.lock().unwrap().len(), before);
         assert!(f.events.take().is_empty());
 
@@ -764,5 +771,58 @@ mod tests {
             .await,
             Err(QueueServiceError::NotAMember)
         ));
+    }
+
+    #[tokio::test]
+    async fn moves_between_lists_are_audited_like_the_buttons() {
+        let f = fixture().await;
+        let add = |name: &'static str, dest| {
+            f.uc.add(&f.owner, &f.group, new_entry(None, Some(name), dest))
+        };
+        let a = add("A", Destination::Queue).await.unwrap();
+        add("B", Destination::Queue).await.unwrap();
+        let s = add("S", Destination::Staging).await.unwrap();
+        f.events.take();
+        let last = || f.audit.0.lock().unwrap().last().unwrap().clone();
+
+        // Staging → queue at index 0.
+        f.uc.move_entry(&f.owner, &f.group, &s, QueueStatus::Queued, 0)
+            .await
+            .unwrap();
+        assert_eq!(*last().action(), AuditAction::ItemPromotedToQueue);
+        assert_eq!(last().details(), Some("S"));
+        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        let names: Vec<_> = board
+            .queued
+            .iter()
+            .map(|e| e.display_name.as_str())
+            .collect();
+        assert_eq!(names, ["S", "A", "B"]);
+
+        // Queue → purchased, then purchased → staging (undo).
+        f.uc.move_entry(&f.owner, &f.group, &a, QueueStatus::Purchased, 0)
+            .await
+            .unwrap();
+        assert_eq!(*last().action(), AuditAction::ItemMarkedPurchased);
+        f.uc.move_entry(&f.owner, &f.group, &a, QueueStatus::Staged, 0)
+            .await
+            .unwrap();
+        assert_eq!(*last().action(), AuditAction::ItemDemotedToStaging);
+        assert_eq!(f.events.take().len(), 3);
+
+        // Rejected and no-op moves write and publish nothing.
+        let before = f.audit.0.lock().unwrap().len();
+        assert!(matches!(
+            f.uc.move_entry(&f.owner, &f.group, &a, QueueStatus::Purchased, 0)
+                .await,
+            Err(QueueServiceError::Queue(
+                QueueError::InvalidTransition { .. }
+            ))
+        ));
+        f.uc.move_entry(&f.owner, &f.group, &a, QueueStatus::Staged, 3)
+            .await
+            .unwrap();
+        assert_eq!(f.audit.0.lock().unwrap().len(), before);
+        assert!(f.events.take().is_empty());
     }
 }

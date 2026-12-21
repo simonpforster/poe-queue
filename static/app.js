@@ -45,13 +45,16 @@
     cfg.target.prepend(p);
   });
 
-  // Drag-and-drop reordering for [data-sortable] lists. Dragula is only
-  // loaded on pages that have one; up/down buttons work without it.
+  // Drag-and-drop for [data-sortable] lists: reorder the queue, or move an
+  // entry to another list (staged, queued, purchased). Dragula is only loaded
+  // on pages that have one; the entry buttons work without it.
+  // Allowed moves match the buttons; staging and purchased are unordered.
+  var moves = {queued: ["queued", "staged", "purchased"], staged: ["queued"], purchased: ["staged"]};
   var drake = null, loading = false, styled = false;
   function initSortable(){
     if (drake) { drake.destroy(); drake = null; }
-    var list = document.querySelector("[data-sortable]");
-    if (!list) return;
+    var lists = Array.prototype.slice.call(document.querySelectorAll("[data-sortable]"));
+    if (!lists.length) return;
     if (!window.dragula) {
       if (loading) return;
       loading = true;
@@ -63,12 +66,16 @@
     }
     if (!styled) {
       var st = document.createElement("style");
-      st.textContent = ".gu-mirror{position:fixed!important;margin:0!important;z-index:9999!important;opacity:.8;list-style:none}.gu-hide{display:none!important}.gu-unselectable{user-select:none!important}.gu-transit{opacity:.2}";
+      // While dragging, outline the lists and give empty ones room to drop into.
+      st.textContent = ".gu-mirror{position:fixed!important;margin:0!important;z-index:9999!important;opacity:.8;list-style:none}.gu-hide{display:none!important}.gu-unselectable{user-select:none!important}.gu-transit{opacity:.2}.gu-unselectable [data-sortable]{min-height:3rem;outline:1px dashed var(--fg-dim);outline-offset:2px}";
       document.head.appendChild(st);
       styled = true;
     }
-    drake = window.dragula([list], {
-      moves: function(el, source, handle){ return !!(handle && handle.closest(".drag-handle")); }
+    drake = window.dragula(lists, {
+      moves: function(el, source, handle){ return !!(handle && handle.closest(".drag-handle")); },
+      accepts: function(el, target, source){
+        return (moves[source.dataset.list] || []).indexOf(target.dataset.list) >= 0;
+      }
     });
     drake.on("drop", function(el, target){
       var index = Array.prototype.indexOf.call(target.children, el);
@@ -76,12 +83,21 @@
       fetch(el.dataset.moveUrl, {
         method: "POST",
         headers: {"FX-Request": "true", "Content-Type": "application/x-www-form-urlencoded"},
-        body: "to=" + index
+        body: "to=" + index + "&status=" + target.dataset.list
       })
         .then(function(r){
           if (r.status === 401) { location.href = "/login"; return; }
           if (!/text\/html/.test(r.headers.get("content-type") || "")) { location.reload(); return; }
-          return r.text().then(function(html){ board.innerHTML = html; initSortable(); });
+          return r.text().then(function(html){
+            // Keep <details> as the user left them (e.g. Purchased, opened to drop into).
+            var kept = {};
+            board.querySelectorAll("details[data-keep]").forEach(function(d){ kept[d.dataset.keep] = d.open; });
+            board.innerHTML = html;
+            board.querySelectorAll("details[data-keep]").forEach(function(d){
+              if (d.dataset.keep in kept) d.open = kept[d.dataset.keep];
+            });
+            initSortable();
+          });
         })
         .catch(function(){ location.reload(); });
     });

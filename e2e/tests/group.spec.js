@@ -42,6 +42,32 @@ const settle = (page) => page.waitForTimeout(500);
 const queueNames = (page) => page.locator("#queue-list li.entry .entry-name").allTextContents();
 const queueEntry = (page, i) => page.locator("#queue-list li.entry").nth(i);
 
+/** Drag `handle` by mouse, or by touch where the page has it, and drop it on
+ * the lower part of `target` (so it lands after that entry). */
+async function dragTo(page, handle, target, { touch = false } = {}) {
+  const hb = await handle.boundingBox();
+  const tb = await target.boundingBox();
+  const from = { x: hb.x + hb.width / 2, y: hb.y + hb.height / 2 };
+  const to = { x: tb.x + Math.min(tb.width / 2, 60), y: tb.y + tb.height * 0.8 };
+  const at = (i) => ({ x: from.x + (to.x - from.x) * (i / 12), y: from.y + (to.y - from.y) * (i / 12) });
+  if (!touch) {
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    for (let i = 1; i <= 12; i++) await page.mouse.move(at(i).x, at(i).y);
+    await page.mouse.up();
+    return;
+  }
+  // Playwright's touchscreen only taps: send the touch sequence over CDP.
+  const cdp = await page.context().newCDPSession(page);
+  const touchAt = (type, p) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: p ? [{ x: p.x, y: p.y }] : [] });
+  await touchAt("touchStart", from);
+  for (let i = 1; i <= 12; i++) await touchAt("touchMove", at(i));
+  await touchAt("touchEnd");
+  await cdp.detach();
+}
+
+const listNames = (page, list) => page.locator(`#${list} li.entry .entry-name`).allTextContents();
+
 async function addCustom(page, name, button) {
   await page.evaluate(() => { document.querySelector("#add details.edit").open = true; });
   await page.fill("#custom_name", name);
@@ -137,7 +163,8 @@ test("drag-and-drop by the handle reorders and saves", async () => {
   expect(after.indexOf(before[0])).toBeGreaterThan(0);
   // Saved on the server, not just moved in the DOM.
   const html = await (await a.context().request.get(groupUrl)).text();
-  const served = [...html.matchAll(/<li class="entry" data-move-url[\s\S]*?class="entry-name">([^<]+)</g)].map((m) => m[1]);
+  const list = html.slice(html.indexOf('id="queue-list"'), html.indexOf("</ol>", html.indexOf('id="queue-list"')));
+  const served = [...list.matchAll(/class="entry-name">([^<]+)</g)].map((m) => m[1]);
   expect(served).toEqual(after);
 });
 
@@ -245,6 +272,57 @@ test("live: an open edit form survives an update", async () => {
   await addCustom(b, "Bob's boots", "Stage");
   await expect(a.locator("#staging")).toContainText("Bob's boots");
   await expect(queueEntry(a, 0).locator('textarea[name="notes"]')).toBeVisible();
+});
+
+test("drag between lists: staging into the queue, then the queue to purchased", async () => {
+  // Close the edit form left open above, so both lists fit on screen.
+  await a.evaluate(() => {
+    document.activeElement && document.activeElement.blur();
+    document.querySelectorAll("#board details.edit[open]").forEach((d) => { d.open = false; });
+  });
+  await settle(a);
+  // Seven purchases collapse the list; open it to drop there.
+  await a.evaluate(() => { document.querySelector("#purchased details").open = true; });
+
+  // Staging → queue, dropped after the first entry.
+  await a.evaluate(() => window.scrollTo(0, document.querySelector("#queue").offsetTop - 20));
+  const boots = a.locator("#staging-list li.entry", { hasText: "Bob's boots" });
+  await dragTo(a, boots.locator(".drag-handle"), queueEntry(a, 0));
+  await expect(queueEntry(a, 1)).toContainText("Bob's boots");
+  await expect(a.locator("#staging-list")).not.toContainText("Bob's boots");
+  await settle(a);
+
+  // Queue → purchased.
+  const chest = a.locator("#queue-list li.entry", { hasText: "Bob's chest" });
+  // Both lists on screen: Dragula doesn't scroll while dragging.
+  await chest.evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 10));
+  const bought = a.locator("#purchased-list li.entry").first();
+  await expect(bought).toBeInViewport();
+  await dragTo(a, chest.locator(".drag-handle"), bought);
+  await expect(a.locator("#purchased-list")).toContainText("Bob's chest");
+  await expect(a.locator("#queue-list")).not.toContainText("Bob's chest");
+
+  // Saved, audited like the buttons, and pushed to Bob.
+  await expect(b.locator("#queue-list li.entry").nth(1)).toContainText("Bob's boots");
+  await expect(b.locator("#purchased")).toContainText("Bob's chest");
+  await expect(a.locator("#activity")).toContainText("promoted an item to the queue");
+  await settle(a);
+});
+
+test("drag by touch: purchased back to staging undoes the purchase", async () => {
+  await jsReady(b);
+  await b.waitForFunction(() => !!window.dragula);
+  await settle(b);
+  await b.evaluate(() => { document.querySelector("#purchased details").open = true; });
+  const chest = b.locator("#purchased-list li.entry", { hasText: "Bob's chest" });
+  // Both lists on screen: Dragula doesn't scroll while dragging.
+  await b.evaluate(() => window.scrollTo(0, document.querySelector("#staging").offsetTop - 10));
+  await expect(chest.locator(".drag-handle")).toBeInViewport();
+  await dragTo(b, chest.locator(".drag-handle"), b.locator("#staging-list li.entry").first(), { touch: true });
+  await expect(b.locator("#staging-list")).toContainText("Bob's chest");
+  await expect(b.locator("#purchased-list")).not.toContainText("Bob's chest");
+  await expect(a.locator("#staging-list")).toContainText("Bob's chest");
+  expect(await listNames(a, "staging-list")).toEqual(await listNames(b, "staging-list"));
 });
 
 test("league: new groups start in the current softcore league; the owner switches it", async () => {

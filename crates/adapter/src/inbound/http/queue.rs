@@ -21,7 +21,7 @@ use poe_queue_application::port::inbound::queue::{
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;
-use poe_queue_domain::queue::value::{Destination, QueueItemId};
+use poe_queue_domain::queue::value::{Destination, QueueItemId, QueueStatus};
 
 use super::error::{group_error_status, AppError};
 use super::items::{format_price, PriceTag};
@@ -464,9 +464,15 @@ pub async fn entry_action(
 
 #[derive(serde::Deserialize)]
 pub struct MoveForm {
-    pub to: usize,
+    /// 0-based index in the queue; the end when missing.
+    pub to: Option<usize>,
+    /// Target list: `queued` (the default, as up/down buttons send no
+    /// status), `staged` or `purchased`.
+    pub status: Option<String>,
 }
 
+/// `POST /groups/{id}/entries/{entry}/move`: reorder within the queue, or
+/// move to another list (drag-and-drop).
 pub async fn move_entry(
     State(state): State<AppState>,
     Extension(user): Extension<AuthenticatedUser>,
@@ -475,16 +481,26 @@ pub async fn move_entry(
     Form(form): Form<MoveForm>,
 ) -> Response {
     let group_id = GroupId::from_uuid(id);
+    let target = match form.status.as_deref().unwrap_or("queued").parse() {
+        Ok(t) => t,
+        Err(e) => return AppError(StatusCode::UNPROCESSABLE_ENTITY, e).into_response(),
+    };
+    let anchor = match target {
+        QueueStatus::Queued => "queue",
+        QueueStatus::Staged => "staging",
+        QueueStatus::Purchased => "purchased",
+    };
     let result = state
         .queue
         .move_entry(
             &user.user_id,
             &group_id,
             &QueueItemId::from_uuid(entry),
-            form.to,
+            target,
+            form.to.unwrap_or(usize::MAX),
         )
         .await;
-    respond(&state, &headers, user, group_id, "queue", result).await
+    respond(&state, &headers, user, group_id, anchor, result).await
 }
 
 #[derive(serde::Deserialize)]

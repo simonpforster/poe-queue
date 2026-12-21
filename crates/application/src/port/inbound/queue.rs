@@ -114,12 +114,16 @@ pub trait ManageQueue: Send + Sync {
         group_id: &GroupId,
         entry: &QueueItemId,
     ) -> Result<(), QueueServiceError>;
-    /// Move a queued entry to a 0-based index.
+    /// Move an entry to the `target` list, at a 0-based `index` when that is
+    /// the queue (staging and purchased are unordered). One change, audited
+    /// as the matching button would be: reordered, promoted, demoted or
+    /// marked purchased.
     async fn move_entry(
         &self,
         actor: &UserId,
         group_id: &GroupId,
         entry: &QueueItemId,
+        target: QueueStatus,
         index: usize,
     ) -> Result<(), QueueServiceError>;
     async fn edit(
