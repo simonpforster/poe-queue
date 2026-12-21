@@ -59,6 +59,10 @@
     .list{list-style:none;padding:0}
     .list li{padding:0.5rem 0;border-bottom:1px solid var(--border)}
     .list li:last-child{border-bottom:none}
+    .item{flex-wrap:nowrap}
+    .item-icon{width:32px;height:32px;object-fit:contain;flex-shrink:0}
+    .price{color:var(--price);font-weight:600;white-space:nowrap}
+    .price.stale{opacity:0.6}
   </style>
   <script>
     (function(){var t=localStorage.getItem('theme');if(t)document.documentElement.setAttribute('data-theme',t)})();
@@ -66,7 +70,7 @@
 </head>
 <body>
   <nav>
-    <a href="/dashboard"><strong>poe-queue</strong></a>
+    <div class="row"><a href="/dashboard"><strong>poe-queue</strong></a><a href="/items" class="small">Price check</a></div>
     <div class="nav-right">
       <button class="theme-toggle" onclick="toggleTheme()" aria-label="Toggle theme">
         <span id="theme-icon"></span>
@@ -95,6 +99,12 @@
     }
     updateIcon();
     window.matchMedia('(prefers-color-scheme:dark)').addEventListener('change',updateIcon);
+    // Load interactive JS after first paint (ADR 0004). Pages work without it.
+    requestAnimationFrame(function(){requestAnimationFrame(function(){
+      ['/static/fixi.js','/static/app.js'].forEach(function(src){
+        var s=document.createElement('script');s.src=src;s.async=false;document.head.appendChild(s);
+      });
+    })});
   </script>
 </body>
 </html>
