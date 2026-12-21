@@ -113,7 +113,9 @@
   function initInvite(){
     var input = document.querySelector("[data-invite-link]");
     if (!input) return;
-    if (input.value.charAt(0) === "/") input.value = location.origin + input.value;
+    // Set the default too: live updates hold off while an input differs from
+    // its default, treating it as the user's unsaved edit.
+    if (input.defaultValue.charAt(0) === "/") input.defaultValue = location.origin + input.defaultValue;
     var btn = document.querySelector("[data-copy-invite]");
     if (btn && navigator.clipboard) btn.hidden = false;
   }
