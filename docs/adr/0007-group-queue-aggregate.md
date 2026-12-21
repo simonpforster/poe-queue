@@ -16,7 +16,7 @@ The PRD also asks for custom entries for rares, which the PoE2 Scout catalogue d
 
 `crates/domain/src/queue/aggregate.rs` holds every entry of one group and owns all state changes:
 
-- `add` (to staging or the end of the queue), `promote` (staged → queue end), `demote` (queued or purchased → staging), `mark_purchased`, `remove`, `move_to(index)`, `move_entry(target list, index)`, `update_details`
+- `add` (to staging or the end of the queue), `promote` (staged → queue end), `demote` (queued or purchased → staging), `mark_purchased`, `remove`, `move_to(index)`, `move_entry(target list, index)`, `update_details` (queued or staged only: editing a purchased entry is refused)
 - Invalid transitions return `QueueError::InvalidTransition` (e.g. purchasing a staged entry)
 - Purchased entries leave the ordering; "Undo" moves them back to staging
 - `load` repairs drift (gaps or tied positions) by sorting on position then age, so a bad row can't break the queue
