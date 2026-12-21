@@ -108,6 +108,27 @@
   document.addEventListener("toggle", function(e){
     if (e.target.matches && e.target.matches("details[data-edit]")) loadEdit(e.target);
   }, true);
+  // Invite link: show it in full (the server only knows the path) and offer a
+  // copy button where the clipboard is available.
+  function initInvite(){
+    var input = document.querySelector("[data-invite-link]");
+    if (!input) return;
+    if (input.value.charAt(0) === "/") input.value = location.origin + input.value;
+    var btn = document.querySelector("[data-copy-invite]");
+    if (btn && navigator.clipboard) btn.hidden = false;
+  }
+  document.addEventListener("click", function(e){
+    var btn = e.target.closest("[data-copy-invite]");
+    if (!btn) return;
+    var input = document.querySelector("[data-invite-link]");
+    navigator.clipboard.writeText(input.value).then(function(){
+      btn.textContent = "Copied";
+      setTimeout(function(){ btn.textContent = "Copy"; }, 2000);
+    }, function(){ input.focus(); input.select(); });
+  });
+  document.addEventListener("fx:swapped", initInvite);
+  document.addEventListener("live:swapped", initInvite);
+  initInvite();
 
   // Live updates over WebSocket, only on pages that ask for them.
   if (document.querySelector("[data-live]")) {

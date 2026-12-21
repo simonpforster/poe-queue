@@ -445,3 +445,101 @@ async fn group_page_fits_the_14kb_budget() {
     let size = res.bytes().await.unwrap().len();
     assert!(size < 14 * 1024, "group page is {size} bytes gzipped");
 }
+
+#[tokio::test]
+async fn invite_links_bring_new_users_into_the_group() {
+    let app = spawn().await;
+    let owner = app.register("Owner", "owner@example.test").await;
+    let group = app.create_group(&owner, "Raiders").await;
+    let code = app.invite_code(&owner, &group).await;
+    let invite = format!("/invite/{code}");
+    let group_page = format!("/groups/{group}");
+    assert!(app.page(&group_page, Some(&owner)).await.contains(&invite));
+
+    // Anonymous: see the group, then log in or register and come back.
+    let page = app.page(&invite, None).await;
+    assert!(page.contains("Raiders"));
+    assert!(page.contains(&format!("/register?next={invite}")));
+    assert!(page.contains(&format!("/login?next={invite}")));
+    let page = app.page(&format!("/register?next={invite}"), None).await;
+    assert!(page.contains(&format!(r#"name="next" value="{invite}""#)));
+
+    let res = app
+        .post(
+            "/register",
+            None,
+            Via::Page,
+            &[
+                ("display_name", "Newbie"),
+                ("email", "new@example.test"),
+                ("password", PASSWORD),
+                ("next", &invite),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&res), invite, "register returns to the invite");
+    let newbie = support::User {
+        cookie: session_cookie(&res),
+    };
+
+    // Signed in: asked to join, joining lands on the group.
+    let page = app.page(&invite, Some(&newbie)).await;
+    assert!(page.contains("Join group"));
+    let res = app.post(&invite, Some(&newbie), Via::Page, &[]).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&res), group_page);
+    assert!(app
+        .page(&group_page, Some(&newbie))
+        .await
+        .contains("Newbie"));
+
+    // Members following the link again go straight to the group.
+    let res = app.get(&invite, Some(&newbie)).await;
+    assert_eq!(location(&res), group_page);
+    let res = app.post(&invite, Some(&newbie), Via::Page, &[]).await;
+    assert_eq!(location(&res), group_page);
+
+    // Logging in also returns to the invite.
+    let res = app
+        .post(
+            "/login",
+            None,
+            Via::Page,
+            &[
+                ("email", "owner@example.test"),
+                ("password", PASSWORD),
+                ("next", &invite),
+            ],
+        )
+        .await;
+    assert_eq!(location(&res), invite);
+
+    // Only invite paths are followed after login.
+    let res = app
+        .post(
+            "/login",
+            None,
+            Via::Page,
+            &[
+                ("email", "owner@example.test"),
+                ("password", PASSWORD),
+                ("next", "https://evil.example/invite/x"),
+            ],
+        )
+        .await;
+    assert_eq!(location(&res), "/dashboard");
+
+    // Unknown or replaced codes.
+    let res = app.get("/invite/nope1234", None).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert!(res.text().await.unwrap().contains("Invite not found"));
+    let res = app
+        .post("/invite/nope1234", Some(&newbie), Via::Page, &[])
+        .await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // Joining needs an account.
+    let res = app.post(&invite, None, Via::Page, &[]).await;
+    assert_eq!(location(&res), "/login");
+}

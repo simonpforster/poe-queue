@@ -11,8 +11,8 @@ use poe_queue_domain::user::value::UserId;
 use tracing::{info, warn};
 
 use crate::port::inbound::group::{
-    AuditView, GroupServiceError, GroupSummary, GroupView, LeaveOutcome, ManageGroups, MemberView,
-    QueryGroups,
+    AuditView, GroupServiceError, GroupSummary, GroupView, InvitePreview, LeaveOutcome,
+    ManageGroups, MemberView, QueryGroups,
 };
 use crate::port::outbound::audit_repo::AuditRepository;
 use crate::port::outbound::events::EventPublisher;
@@ -60,6 +60,18 @@ impl GroupUseCase {
 
     /// Load a group the actor belongs to. Non-members get `NotFound` unless
     /// the group is public, in which case they get `NotAMember`.
+    /// Codes are matched trimmed and case-insensitively.
+    async fn find_by_code(&self, invite_code: &str) -> Result<Group, GroupServiceError> {
+        let code = invite_code.trim().to_ascii_lowercase();
+        if code.is_empty() {
+            return Err(GroupServiceError::InvalidInviteCode);
+        }
+        self.groups
+            .find_by_invite_code(&code)
+            .await?
+            .ok_or(GroupServiceError::InvalidInviteCode)
+    }
+
     async fn load_as_member(
         &self,
         id: &GroupId,
@@ -120,6 +132,20 @@ impl QueryGroups for GroupUseCase {
                 })
             })
             .collect())
+    }
+
+    async fn preview_invite(
+        &self,
+        invite_code: &str,
+        viewer: Option<&UserId>,
+    ) -> Result<InvitePreview, GroupServiceError> {
+        let group = self.find_by_code(invite_code).await?;
+        Ok(InvitePreview {
+            group_id: group.id().clone(),
+            name: group.name().to_string(),
+            member_count: group.members().len(),
+            already_member: viewer.is_some_and(|v| group.is_member(v)),
+        })
     }
 
     async fn view(
@@ -208,15 +234,7 @@ impl ManageGroups for GroupUseCase {
     }
 
     async fn join(&self, actor: &UserId, invite_code: &str) -> Result<GroupId, GroupServiceError> {
-        let code = invite_code.trim().to_ascii_lowercase();
-        if code.is_empty() {
-            return Err(GroupServiceError::InvalidInviteCode);
-        }
-        let mut group = self
-            .groups
-            .find_by_invite_code(&code)
-            .await?
-            .ok_or(GroupServiceError::InvalidInviteCode)?;
+        let mut group = self.find_by_code(invite_code).await?;
         group.join(actor.clone())?;
         self.groups.save(&group).await?;
         self.record(group.id(), actor, AuditAction::MemberJoined, None)
@@ -455,6 +473,36 @@ mod tests {
             .unwrap()
             .invite_code()
             .to_string()
+    }
+
+    #[tokio::test]
+    async fn preview_invite_shows_the_group_and_membership() {
+        let (uc, groups, _) = setup();
+        let owner = UserId::new();
+        let id = uc.create(&owner, "Raiders").await.unwrap();
+        let code = invite_code(&groups, &id).await;
+
+        let anon = uc.preview_invite(&code.to_uppercase(), None).await.unwrap();
+        assert_eq!(anon.group_id, id);
+        assert_eq!(anon.name, "Raiders");
+        assert_eq!(anon.member_count, 1);
+        assert!(!anon.already_member);
+        assert!(
+            !uc.preview_invite(&code, Some(&UserId::new()))
+                .await
+                .unwrap()
+                .already_member
+        );
+        assert!(
+            uc.preview_invite(&code, Some(&owner))
+                .await
+                .unwrap()
+                .already_member
+        );
+        assert!(matches!(
+            uc.preview_invite("nope1234", None).await,
+            Err(GroupServiceError::InvalidInviteCode)
+        ));
     }
 
     #[tokio::test]

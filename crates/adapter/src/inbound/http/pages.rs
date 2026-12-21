@@ -1,5 +1,5 @@
 use askama::Template;
-use axum::extract::{Extension, State};
+use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 
@@ -28,6 +28,8 @@ pub fn render_template(template: &impl Template) -> Response {
 #[template(path = "pages/login.html")]
 pub struct LoginPage {
     pub error: Option<String>,
+    /// Where to go after success, already checked by `safe_next`.
+    pub next: Option<String>,
 }
 
 impl IntoResponse for LoginPage {
@@ -40,6 +42,8 @@ impl IntoResponse for LoginPage {
 #[template(path = "pages/register.html")]
 pub struct RegisterPage {
     pub error: Option<String>,
+    /// Where to go after success, already checked by `safe_next`.
+    pub next: Option<String>,
 }
 
 impl IntoResponse for RegisterPage {
@@ -70,12 +74,32 @@ pub struct GroupSummary {
     pub is_public: bool,
 }
 
-pub async fn login_page() -> LoginPage {
-    LoginPage { error: None }
+#[derive(serde::Deserialize, Default)]
+pub struct NextParam {
+    pub next: Option<String>,
 }
 
-pub async fn register_page() -> RegisterPage {
-    RegisterPage { error: None }
+/// Accept `next` only as an invite path (`/invite/<letters and digits>`), so
+/// it can never send anyone to another site or anywhere unexpected.
+pub fn safe_next(next: Option<&str>) -> Option<String> {
+    let code = next?.strip_prefix("/invite/")?;
+    let valid =
+        !code.is_empty() && code.len() <= 32 && code.chars().all(|c| c.is_ascii_alphanumeric());
+    valid.then(|| format!("/invite/{code}"))
+}
+
+pub async fn login_page(Query(q): Query<NextParam>) -> LoginPage {
+    LoginPage {
+        error: None,
+        next: safe_next(q.next.as_deref()),
+    }
+}
+
+pub async fn register_page(Query(q): Query<NextParam>) -> RegisterPage {
+    RegisterPage {
+        error: None,
+        next: safe_next(q.next.as_deref()),
+    }
 }
 
 pub async fn build_dashboard(
@@ -252,5 +276,30 @@ fn audit_label(action: AuditAction) -> &'static str {
         AuditAction::GroupCreated => "created the group",
         AuditAction::GroupVisibilityChanged => "changed visibility",
         AuditAction::InviteCodeRegenerated => "regenerated the invite code",
+    }
+}
+
+#[cfg(test)]
+mod next_tests {
+    use super::safe_next;
+
+    #[test]
+    fn only_invite_paths_are_accepted() {
+        assert_eq!(
+            safe_next(Some("/invite/ab12cd34")).as_deref(),
+            Some("/invite/ab12cd34")
+        );
+        for bad in [
+            "https://evil.example/invite/ab12",
+            "//evil.example",
+            "/invite/",
+            "/invite/ab/../../logout",
+            "/invite/ab?x=1",
+            "/dashboard",
+            "/invite/ab%2F",
+        ] {
+            assert_eq!(safe_next(Some(bad)), None, "{bad}");
+        }
+        assert_eq!(safe_next(None), None);
     }
 }

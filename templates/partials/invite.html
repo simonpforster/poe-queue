@@ -1,11 +1,16 @@
 <div id="invite">
 {% if let Some(code) = invite_code %}
 <div class="card">
-  <h2>Invite code</h2>
+  <h2>Invite link</h2>
+  <p class="dim small">Send this link to anyone you want in the group. They can join straight away, after logging in or registering if they need to.</p>
   <div class="row">
-    <code class="code">{{ code }}</code>
+    <input type="text" readonly value="/invite/{{ code }}" data-invite-link aria-label="Invite link" style="flex:1;font-family:monospace" onfocus="this.select()">
+    <button type="button" class="btn btn-sm" data-copy-invite hidden>Copy</button>
+  </div>
+  <div class="row small dim" style="margin-top:0.5rem">
+    <span>Or join from the dashboard with code <code class="code">{{ code }}</code></span>
     {% if is_owner %}
-    <form method="post" action="/groups/{{ id }}/invite/regenerate" class="inline" onsubmit="return confirm('Regenerate the invite code? The old code will stop working.')">
+    <form method="post" action="/groups/{{ id }}/invite/regenerate" class="inline push" onsubmit="return confirm('Regenerate the invite link? The old link and code will stop working.')">
       <button type="submit" class="btn btn-secondary btn-sm">Regenerate</button>
     </form>
     {% endif %}

@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Group invite - poe-queue{% endblock %}
+{% block nav_user %}
+{% if let Some(u) = user %}
+  <span style="font-size:0.875rem">{{ u.display_name }}</span>
+  <form method="post" action="/logout" class="inline">
+    <button type="submit" class="btn btn-secondary btn-sm">Logout</button>
+  </form>
+{% endif %}
+{% endblock %}
+{% block content %}
+<div style="max-width:400px;margin:2rem auto">
+  <div class="card">
+  {% if let Some(g) = group %}
+    <p class="dim small" style="margin:0">You've been invited to join</p>
+    <h1 style="margin:0.25rem 0">{{ g.name }}</h1>
+    <p class="dim small">{{ g.member_count }} member{% if g.member_count != 1 %}s{% endif %}</p>
+    {% if let Some(msg) = error %}<p class="error" role="alert">{{ msg }}</p>{% endif %}
+    {% if user.is_some() %}
+    <form method="post" action="{{ path }}">
+      <button type="submit" class="btn" style="width:100%;justify-content:center" autofocus>Join group</button>
+    </form>
+    <p style="margin-top:0.75rem;text-align:center;font-size:0.875rem"><a href="/dashboard">Not now</a></p>
+    {% else %}
+    <p>Log in or create an account to join. You'll come straight back here.</p>
+    <div class="row">
+      <a href="/login?next={{ path }}" class="btn" style="flex:1;justify-content:center">Log in</a>
+      <a href="/register?next={{ path }}" class="btn btn-secondary" style="flex:1;justify-content:center">Register</a>
+    </div>
+    {% endif %}
+  {% else %}
+    <h1>Invite not found</h1>
+    <p>This invite link isn't valid. The group's owner may have replaced it with a new one, or the group no longer exists. Ask a member for a fresh link.</p>
+    <a href="{% if user.is_some() %}/dashboard{% else %}/login{% endif %}" class="btn btn-secondary">{% if user.is_some() %}Go to your groups{% else %}Log in{% endif %}</a>
+  {% endif %}
+  </div>
+</div>
+{% endblock %}
