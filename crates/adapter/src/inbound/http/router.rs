@@ -1,11 +1,13 @@
 use axum::middleware;
 use axum::routing::{get, post};
 use axum::Router;
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
 use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 
 use super::auth;
+use super::error_page::{error_pages, not_found};
 use super::groups;
 use super::items;
 use super::live;
@@ -66,7 +68,12 @@ pub fn build_router(state: AppState) -> Router {
         .merge(optional_auth)
         .merge(protected)
         .nest_service("/static", ServeDir::new("static"))
+        .fallback(not_found)
+        // Inner to outer: a panic becomes a 500, cross-site posts a 403, and
+        // either becomes an error page before compression.
+        .layer(CatchPanicLayer::new())
         .layer(middleware::from_fn(reject_cross_origin))
+        .layer(middleware::from_fn(error_pages))
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
         .with_state(state)

@@ -194,9 +194,9 @@ See [ADR 0003](adr/0003-poe-data-sources.md) for details. Summary:
 
 - [ ] Dockerfile (multi-stage build)
 - [ ] docker-compose.yml
-- [ ] Brotli + Gzip compression
-- [ ] 14KB budget verification
-- [ ] Error pages (404, 500)
+- [x] Brotli + Gzip compression (negotiated per request)
+- [x] 14KB budget verification: every page under 14KB compressed; the group page up to ~65 entries (measurements in ADR 0004)
+- [x] Error pages (404, 500 and other errors) for browser requests, unknown routes and panics; fixi requests show the message in place
 - [x] CSRF protection: cross-origin form posts are refused by `Sec-Fetch-Site` / `Origin` (see ADR 0009)
 - [x] Rate limiting on login (per address and per email) and register (per address)
 - [ ] Integration tests

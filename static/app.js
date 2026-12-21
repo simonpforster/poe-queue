@@ -23,6 +23,23 @@
     }
   });
 
+  // Errors that aren't HTML fragments (a lost session, a deleted group, a
+  // server error) must not replace part of the page: log in again, or show the
+  // message above the target and keep its content.
+  document.addEventListener("fx:after", function(e){
+    var cfg = e.detail.cfg, res = cfg.response;
+    if (res.ok || /text\/html/.test(res.headers.get("content-type") || "")) return;
+    e.preventDefault();
+    if (res.status === 401) { location.href = "/login"; return; }
+    var old = cfg.target.querySelector(":scope > .fx-error");
+    if (old) old.remove();
+    var p = document.createElement("p");
+    p.className = "error fx-error";
+    p.setAttribute("role", "alert");
+    p.textContent = cfg.text || "Something went wrong. Please try again.";
+    cfg.target.prepend(p);
+  });
+
   // Drag-and-drop reordering for [data-sortable] lists. Dragula is only
   // loaded on pages that have one; up/down buttons work without it.
   var drake = null, loading = false, styled = false;
@@ -56,8 +73,11 @@
         headers: {"FX-Request": "true", "Content-Type": "application/x-www-form-urlencoded"},
         body: "to=" + index
       })
-        .then(function(r){ return r.text(); })
-        .then(function(html){ board.innerHTML = html; initSortable(); })
+        .then(function(r){
+          if (r.status === 401) { location.href = "/login"; return; }
+          if (!/text\/html/.test(r.headers.get("content-type") || "")) { location.reload(); return; }
+          return r.text().then(function(html){ board.innerHTML = html; initSortable(); });
+        })
         .catch(function(){ location.reload(); });
     });
   }
