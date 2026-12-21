@@ -45,7 +45,7 @@ pub struct SearchListings {
     pub unique_name: Option<String>,
 }
 
-#[derive(Debug, thiserror::Error, PartialEq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq)]
 pub enum TradeError {
     /// The trade site has no gem by that name.
     #[error("no gem is called that")]

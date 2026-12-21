@@ -2,9 +2,12 @@
 
 mod support;
 
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
 use support::{between, next_html, next_push, spawn, Pushed, Via};
-use tokio_tungstenite::tungstenite::Error as WsError;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 #[tokio::test]
 async fn members_see_each_others_changes() {
@@ -116,4 +119,27 @@ async fn shutting_down_closes_sockets_so_clients_reconnect() {
     app.shutdown.send(true).unwrap();
     // 1001 "going away": the client retries with backoff rather than reloading.
     assert!(matches!(next_push(&mut ws).await, Pushed::Closed(1001)));
+}
+
+#[tokio::test]
+async fn oversized_messages_close_the_socket() {
+    let app = spawn().await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let group = app.create_group(&alice, "Raid").await;
+    let mut ws = app.connect_ws(&group, Some(&alice), None).await.unwrap();
+    next_html(&mut ws).await;
+
+    ws.send(Message::Text("hi".into())).await.unwrap();
+    app.add_entry(&alice, &group, "Mirror Shard", false).await;
+    assert!(next_html(&mut ws).await.contains("Mirror Shard"));
+
+    // The server may hang up before everything is sent.
+    let _ = ws.send(Message::Binary(vec![0; 64 * 1024].into())).await;
+    let next = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .expect("still open after 5s");
+    assert!(
+        matches!(next, None | Some(Err(_) | Ok(Message::Close(_)))),
+        "{next:?}"
+    );
 }

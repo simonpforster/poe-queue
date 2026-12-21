@@ -10,8 +10,9 @@ use uuid::Uuid;
 
 use poe_queue_application::port::inbound::auth::AuthenticatedUser;
 use poe_queue_application::port::inbound::group::QueryGroups;
-use poe_queue_application::port::inbound::queue::QueryQueue;
+use poe_queue_application::port::inbound::queue::{QueryQueue, QueueServiceError};
 use poe_queue_domain::group::value::GroupId;
+use poe_queue_domain::queue::error::QueueError;
 use poe_queue_domain::queue::value::QueueItemId;
 
 use super::error::AppError;
@@ -105,11 +106,13 @@ pub async fn edit_form(
     }
     let gid = id.to_string();
     let entry = QueueItemId::from_uuid(entry);
+    if board.purchased.iter().any(|e| e.id == entry) {
+        return Err(QueueServiceError::from(QueueError::EditPurchased).into());
+    }
     let e = board
         .queued
         .into_iter()
         .chain(board.staged)
-        .chain(board.purchased)
         .find(|e| e.id == entry)
         .map(|e| entry_row(&gid, e, 0, 1))
         .ok_or_else(|| AppError(StatusCode::NOT_FOUND, "entry not found".into()))?;

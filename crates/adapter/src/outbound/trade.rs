@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 use std::io::Read;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -21,7 +22,7 @@ use reqwest::header::HeaderMap;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 
 use poe_queue_application::port::outbound::trade::{
     GemListings, SearchListings, TradeError, TradeListing, TradeSearch,
@@ -38,10 +39,14 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// At least this long between requests, whatever the limits allow.
 const MIN_REQUEST_INTERVAL: Duration = Duration::from_secs(1);
 const GEM_NAMES_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a failure to load the gem names is remembered.
+const GEM_NAMES_RETRY: Duration = Duration::from_secs(30);
 /// The fetch endpoint takes at most 10 ids.
 const FETCH_LISTINGS: usize = 10;
 /// Default wait after a 429 without `Retry-After`.
 const DEFAULT_RETRY: Duration = Duration::from_secs(60);
+/// The longest pause taken from a response's headers, whatever they say.
+const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// A decoded search id larger than this is refused rather than inflated.
 const MAX_QUERY_BYTES: u64 = 64 * 1024;
 
@@ -58,8 +63,16 @@ pub struct PoeTradeClient {
     base_url: String,
     last_request: Mutex<Option<Instant>>,
     blocked_until: Mutex<HashMap<Endpoint, Instant>>,
-    /// Lowercase name to the site's spelling, and when it was loaded.
-    gem_names: Mutex<Option<(Instant, HashMap<String, String>)>>,
+    /// The current load of the gem names, shared by every lookup that needs
+    /// it. Replaced once its outcome expires.
+    gem_names: std::sync::Mutex<Arc<OnceCell<GemNames>>>,
+}
+
+/// The outcome of loading the gem names, kept until `expires`.
+struct GemNames {
+    expires: Instant,
+    /// Lowercase name to the site's spelling.
+    names: Result<HashMap<String, String>, TradeError>,
 }
 
 impl PoeTradeClient {
@@ -79,7 +92,7 @@ impl PoeTradeClient {
             base_url: base_url.trim_end_matches('/').to_string(),
             last_request: Mutex::new(None),
             blocked_until: Mutex::new(HashMap::new()),
-            gem_names: Mutex::new(None),
+            gem_names: std::sync::Mutex::default(),
         })
     }
 
@@ -123,10 +136,9 @@ impl PoeTradeClient {
                 secs = wait.as_secs(),
                 "trade rate limit reached; pausing"
             );
-            self.blocked_until
-                .lock()
-                .await
-                .insert(endpoint, Instant::now() + wait);
+            if let Some(until) = Instant::now().checked_add(wait) {
+                self.blocked_until.lock().await.insert(endpoint, until);
+            }
         }
         if response.status() == StatusCode::TOO_MANY_REQUESTS {
             return Err(TradeError::RateLimited {
@@ -138,19 +150,41 @@ impl PoeTradeClient {
 
     /// The site's spelling of a gem name, matched ignoring case.
     async fn gem_name(&self, name: &str) -> Result<Option<String>, TradeError> {
-        let mut cached = self.gem_names.lock().await;
-        let fresh = cached
-            .as_ref()
-            .is_some_and(|(at, _)| at.elapsed() < GEM_NAMES_FOR);
-        if !fresh {
-            let url = format!("{}/api/trade2/data/items", self.base_url);
+        let load = {
+            let mut current = self
+                .gem_names
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if current.get().is_some_and(|n| n.expires <= Instant::now()) {
+                *current = Arc::default();
+            }
+            current.clone()
+        };
+        let loaded = load.get_or_init(|| self.load_gem_names()).await;
+        match &loaded.names {
+            Ok(names) => Ok(names.get(&name.to_lowercase()).cloned()),
+            Err(e) => Err(e.clone()),
+        }
+    }
+
+    async fn load_gem_names(&self) -> GemNames {
+        let url = format!("{}/api/trade2/data/items", self.base_url);
+        let names = async {
             let response = self.send(Endpoint::Data, self.http.get(&url)).await?;
             let data: ItemData = json_body(response).await?;
-            *cached = Some((Instant::now(), data.gem_names()));
+            Ok(data.gem_names())
         }
-        Ok(cached
-            .as_ref()
-            .and_then(|(_, names)| names.get(&name.to_lowercase()).cloned()))
+        .await;
+        let keep_for = match &names {
+            Ok(_) => GEM_NAMES_FOR,
+            // `send` refuses these itself, with the time left.
+            Err(TradeError::RateLimited { .. }) => Duration::ZERO,
+            Err(_) => GEM_NAMES_RETRY,
+        };
+        GemNames {
+            expires: Instant::now() + keep_for,
+            names,
+        }
     }
 
     /// Fetch the first listings of a search, when it found any.
@@ -354,7 +388,7 @@ fn wait_for_limits(headers: &HeaderMap) -> Option<Duration> {
             }
         }
     }
-    (wait > 0).then(|| Duration::from_secs(wait))
+    (wait > 0).then(|| Duration::from_secs(wait).min(MAX_WAIT))
 }
 
 fn retry_after(headers: &HeaderMap) -> Option<Duration> {
@@ -365,7 +399,7 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
         .trim()
         .parse()
         .ok()
-        .map(Duration::from_secs)
+        .map(|secs| Duration::from_secs(secs).min(MAX_WAIT))
 }
 
 #[derive(Deserialize)]
@@ -407,8 +441,9 @@ struct SearchResult {
 
 #[derive(Deserialize)]
 struct FetchResult {
-    /// `null` for listings removed since the search.
-    result: Vec<Option<Fetched>>,
+    /// `null` for listings removed since the search. Each is parsed on its
+    /// own, so a malformed one doesn't lose the rest.
+    result: Vec<Option<serde_json::Value>>,
 }
 
 #[derive(Deserialize)]
@@ -462,7 +497,20 @@ impl FetchResult {
     /// property (`30 [Spirit]`); skill gems don't.
     fn into_listings(self) -> FetchedListings {
         let mut out = FetchedListings::default();
-        for (i, f) in self.result.into_iter().flatten().enumerate() {
+        let returned: Vec<_> = self.result.into_iter().flatten().collect();
+        let count = returned.len();
+        let parsed: Vec<Fetched> = returned
+            .into_iter()
+            .filter_map(|v| serde_json::from_value(v).ok())
+            .collect();
+        if parsed.len() < count {
+            tracing::warn!(
+                skipped = count - parsed.len(),
+                of = count,
+                "skipped malformed trade listings"
+            );
+        }
+        for (i, f) in parsed.into_iter().enumerate() {
             let spirit = f.item.properties.iter().any(|p| p.name == "Reservation");
             out.kind = Some(if spirit {
                 GemKind::Spirit
@@ -530,6 +578,21 @@ mod tests {
             retry_after(&headers(&[("retry-after", "42")])),
             Some(Duration::from_secs(42))
         );
+    }
+
+    #[test]
+    fn huge_waits_are_capped() {
+        let max = u64::MAX.to_string();
+        assert_eq!(
+            retry_after(&headers(&[("retry-after", &max)])),
+            Some(MAX_WAIT)
+        );
+        let restricted = headers(&[
+            ("x-rate-limit-rules", "Ip"),
+            ("x-rate-limit-ip", "5:10:60"),
+            ("x-rate-limit-ip-state", &format!("6:10:{max}")),
+        ]);
+        assert_eq!(wait_for_limits(&restricted), Some(MAX_WAIT));
     }
 
     #[test]
@@ -601,6 +664,22 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn malformed_listings_are_skipped() {
+        let good = json!({"listing": {"price": {"amount": 1, "currency": "divine"}}, "item": {}});
+        for bad in [
+            json!({"listing": {"price": {"amount": 1, "currency": null}}, "item": {}}),
+            json!({"listing": {}, "item": {"properties": null}}),
+            json!({"listing": {}, "item": {"name": null}}),
+            json!({"listing": {}}),
+            json!("gone"),
+        ] {
+            let body = json!({ "result": [bad, good] });
+            let fetched: FetchResult = serde_json::from_value(body).unwrap();
+            assert_eq!(fetched.into_listings().listings.len(), 1, "{bad}");
+        }
     }
 
     #[test]
