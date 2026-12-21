@@ -44,7 +44,7 @@ GET handlers never change state, which this relies on. The WebSocket handshake i
 
 ### Client address
 
-By default the client is the TCP peer. Behind reverse proxies, set `TRUSTED_PROXY_HOPS` to the number of proxies that append to `X-Forwarded-For`. The client is then that many entries from the end, and anything before it (which the client can forge) is ignored. A missing or malformed header falls back to the peer.
+By default the client is the TCP peer. Behind reverse proxies, set `TRUSTED_PROXY_HOPS` to the number of proxies that append to `X-Forwarded-For`. The client is then that many entries from the end, and anything before it (which the client can forge) is ignored. Repeated `X-Forwarded-For` lines count as one list, in order, since a proxy may add its own line instead of extending the client's. A missing or malformed header falls back to the peer.
 
 ## Consequences
 

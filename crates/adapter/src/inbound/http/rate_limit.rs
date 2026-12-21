@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::request::Parts;
+use axum::http::HeaderMap;
 
 use crate::state::AppState;
 use poe_queue_domain::user::value::{normalize_email, MAX_EMAIL_LEN};
@@ -192,30 +193,28 @@ impl FromRequestParts<AppState> for ClientIp {
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ConnectInfo(addr)| addr.ip())
             .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-        let forwarded = parts
-            .headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok());
         Ok(ClientIp(client_ip(
             peer,
-            forwarded,
+            &parts.headers,
             state.trusted_proxy_hops,
         )))
     }
 }
 
-fn client_ip(peer: IpAddr, forwarded_for: Option<&str>, hops: usize) -> IpAddr {
-    if hops == 0 {
-        return peer;
-    }
-    let Some(list) = forwarded_for else {
+fn client_ip(peer: IpAddr, headers: &HeaderMap, hops: usize) -> IpAddr {
+    let Some(from_end) = hops.checked_sub(1) else {
         return peer;
     };
-    let entries: Vec<&str> = list.split(',').map(str::trim).collect();
-    entries
-        .len()
-        .checked_sub(hops)
-        .and_then(|i| entries[i].parse().ok())
+    // A proxy may append a header line of its own instead of extending the
+    // client's, so all lines count as one list. It is split as bytes: junk in
+    // the client's part mustn't hide the proxies' entries.
+    headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .rev()
+        .flat_map(|line| line.as_bytes().rsplit(|b| *b == b','))
+        .nth(from_end)
+        .and_then(|entry| std::str::from_utf8(entry).ok()?.trim().parse().ok())
         .unwrap_or(peer)
 }
 
@@ -228,6 +227,8 @@ pub fn retry_message(wait: Duration) -> String {
 
 #[cfg(test)]
 mod tests {
+    use axum::http::HeaderValue;
+
     use super::*;
 
     #[test]
@@ -308,20 +309,26 @@ mod tests {
     #[test]
     fn client_ip_trusts_only_proxy_appended_entries() {
         let peer: IpAddr = "10.0.0.1".parse().unwrap();
-        let xff = Some("6.6.6.6, 203.0.113.7");
-        assert_eq!(client_ip(peer, xff, 0), peer);
-        assert_eq!(
-            client_ip(peer, xff, 1),
-            "203.0.113.7".parse::<IpAddr>().unwrap()
-        );
-        assert_eq!(
-            client_ip(peer, xff, 2),
-            "6.6.6.6".parse::<IpAddr>().unwrap()
-        );
-        // Fewer entries than proxies, or garbage: fall back to the peer.
-        assert_eq!(client_ip(peer, xff, 3), peer);
-        assert_eq!(client_ip(peer, Some("junk"), 1), peer);
-        assert_eq!(client_ip(peer, None, 1), peer);
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let from = |lines: &[&[u8]], hops| {
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                headers.append("x-forwarded-for", HeaderValue::from_bytes(line).unwrap());
+            }
+            client_ip(peer, &headers, hops)
+        };
+        let one_line: &[&[u8]] = &[b"6.6.6.6, 203.0.113.7"];
+        let two_lines: &[&[u8]] = &[b"6.6.6.6", b"203.0.113.7"];
+        for xff in [one_line, two_lines] {
+            assert_eq!(from(xff, 0), peer);
+            assert_eq!(from(xff, 1), ip("203.0.113.7"));
+            assert_eq!(from(xff, 2), ip("6.6.6.6"));
+            // Fewer entries than proxies: fall back to the peer.
+            assert_eq!(from(xff, 3), peer);
+        }
+        assert_eq!(from(&[b"junk"], 1), peer);
+        assert_eq!(from(&[], 1), peer);
+        assert_eq!(from(&[b"\xff, 203.0.113.7"], 1), ip("203.0.113.7"));
     }
 
     #[test]

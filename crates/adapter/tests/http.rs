@@ -5,7 +5,7 @@ mod support;
 
 use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 use reqwest::StatusCode;
-use support::{between, content_type, location, session_cookie, spawn, Via, PASSWORD};
+use support::{between, content_type, location, session_cookie, spawn, spawn_with, Via, PASSWORD};
 
 #[tokio::test]
 async fn register_login_logout() {
@@ -527,6 +527,22 @@ async fn parallel_logins_share_one_allowance() {
         checked += usize::from(t.await.unwrap() != StatusCode::TOO_MANY_REQUESTS);
     }
     assert_eq!(checked, 10);
+}
+
+#[tokio::test]
+async fn a_forged_forwarded_header_does_not_dodge_the_limit() {
+    let app = spawn_with(|c| c.trusted_proxy_hops = 1).await;
+    let form = [("display_name", ""), ("email", "x"), ("password", "x")];
+    let mut last = StatusCode::OK;
+    for i in 0..11 {
+        let mut h = HeaderMap::new();
+        h.append("x-forwarded-for", format!("6.6.6.{i}").parse().unwrap());
+        // The line the proxy added.
+        h.append("x-forwarded-for", "203.0.113.7".parse().unwrap());
+        let res = app.post_with("/register", None, Via::Page, &form, h).await;
+        last = res.status();
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[tokio::test]
