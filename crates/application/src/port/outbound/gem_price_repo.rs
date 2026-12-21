@@ -38,4 +38,6 @@ pub trait GemPriceRepository: Send + Sync {
     /// Insert or replace the record for its league and gem; without an icon it
     /// keeps the stored one.
     async fn save(&self, record: &GemPriceRecord) -> Result<(), RepoError>;
+    /// Delete records of unknown gems last searched before `cutoff`.
+    async fn delete_unknown_before(&self, cutoff: DateTime<Utc>) -> Result<(), RepoError>;
 }
