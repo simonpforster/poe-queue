@@ -44,6 +44,7 @@ Set these as environment variables or in a `.env` file:
 | `POE_LEAGUE` | current softcore league | League to price items in, e.g. `Standard` |
 | `PRICE_REFRESH_MINUTES` | `30` | How often to refresh prices from PoE2 Scout |
 | `POE2SCOUT_URL` | `https://api.poe2scout.com` | PoE2 Scout API base URL |
+| `PUBLIC_URL` | (browser's address) | Address people use to reach the site, e.g. `https://queue.example.com`. Invite links are built from it; unset, they use whatever address the inviter's browser is on |
 | `TRUSTED_PROXY_HOPS` | `0` | Reverse proxies in front of the server that append to `X-Forwarded-For`. Used to find the client address for login rate limits; `0` uses the connection's address |
 
 ### Docker

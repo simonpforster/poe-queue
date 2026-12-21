@@ -14,6 +14,8 @@ services:
       # POE_LEAGUE: Standard
       # Behind a reverse proxy that appends to X-Forwarded-For:
       # TRUSTED_PROXY_HOPS: "1"
+      # Address people use to reach the site, for invite links:
+      # PUBLIC_URL: https://queue.example.com
     volumes:
       - data:/app/data
     restart: unless-stopped

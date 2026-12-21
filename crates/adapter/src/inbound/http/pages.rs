@@ -146,6 +146,8 @@ pub struct GroupPage {
     pub name: String,
     pub is_public: bool,
     pub invite_code: Option<String>,
+    /// Prefix for the invite link; empty means the browser's address.
+    pub invite_base: String,
     pub can_modify: bool,
     pub is_owner: bool,
     pub members: Vec<MemberRow>,
@@ -197,6 +199,7 @@ impl GroupPage {
             members: member_rows(view.members, self_id.as_ref()),
             name: view.name,
             invite_code: view.invite_code,
+            invite_base: String::new(),
             user,
             error,
             board,
@@ -215,6 +218,8 @@ impl GroupPage {
 pub struct GroupLive {
     pub id: String,
     pub invite_code: Option<String>,
+    /// Prefix for the invite link; empty means the browser's address.
+    pub invite_base: String,
     pub is_owner: bool,
     pub members: Vec<MemberRow>,
     pub audit: Vec<AuditRow>,
@@ -229,6 +234,7 @@ impl GroupLive {
             members: member_rows(view.members, viewer),
             audit: audit_rows(view.audit),
             invite_code: view.invite_code,
+            invite_base: String::new(),
             board,
         }
     }

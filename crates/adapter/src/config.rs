@@ -12,6 +12,9 @@ pub struct AppConfig {
     /// Reverse proxies in front of the server that append the client address
     /// to `X-Forwarded-For`; 0 uses the TCP peer address. Used for rate limits.
     pub trusted_proxy_hops: usize,
+    /// Address people use to reach the site, e.g. `https://queue.example.com`,
+    /// used to build invite links. `None` uses the address in the browser.
+    pub public_url: Option<String>,
 }
 
 impl AppConfig {
@@ -42,10 +45,63 @@ impl AppConfig {
                 .ok()
                 .and_then(|h| h.trim().parse().ok())
                 .unwrap_or(0),
+            public_url: std::env::var("PUBLIC_URL")
+                .ok()
+                .and_then(|u| parse_public_url(&u)),
         }
     }
 
     pub fn bind_addr(&self) -> String {
         format!("{}:{}", self.host, self.port)
+    }
+}
+
+/// An `http(s)://host[:port][/path]` origin without a trailing slash; anything
+/// else is ignored with a warning, falling back to the browser's address.
+pub fn parse_public_url(raw: &str) -> Option<String> {
+    let url = raw.trim().trim_end_matches('/');
+    if url.is_empty() {
+        return None;
+    }
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"));
+    let valid = rest.is_some_and(|r| {
+        !r.is_empty() && !r.starts_with('/') && !r.contains(['?', '#', ' ', '"', '<', '>'])
+    });
+    if !valid {
+        tracing::warn!(
+            value = raw,
+            "PUBLIC_URL must look like https://example.com; ignoring it"
+        );
+        return None;
+    }
+    Some(url.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_public_url;
+
+    #[test]
+    fn public_url_is_an_http_origin_without_trailing_slash() {
+        assert_eq!(
+            parse_public_url(" https://queue.example.com/ ").as_deref(),
+            Some("https://queue.example.com")
+        );
+        assert_eq!(
+            parse_public_url("http://armitage:8080").as_deref(),
+            Some("http://armitage:8080")
+        );
+        for bad in [
+            "",
+            "queue.example.com",
+            "ftp://x",
+            "https://",
+            "https:///x",
+            "https://x?y",
+        ] {
+            assert_eq!(parse_public_url(bad), None, "{bad}");
+        }
     }
 }

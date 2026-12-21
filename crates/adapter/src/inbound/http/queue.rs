@@ -207,7 +207,8 @@ pub async fn render_group_page(
     } else {
         vec![]
     };
-    let page = GroupPage::from_view(view, user, errors.group, board, add_query, results);
+    let mut page = GroupPage::from_view(view, user, errors.group, board, add_query, results);
+    page.invite_base = state.invite_base.clone();
     (status, render_template(&page)).into_response()
 }
 

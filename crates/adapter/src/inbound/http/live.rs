@@ -158,7 +158,8 @@ async fn render(
         is_owner: view.access.is_owner(),
         is_public: view.visibility == Visibility::Public,
     };
-    let live = GroupLive::from_view(view, viewer, BoardRows::from_view(board, None));
+    let mut live = GroupLive::from_view(view, viewer, BoardRows::from_view(board, None));
+    live.invite_base = state.invite_base.clone();
     let html = live.render().map_err(|e| {
         tracing::error!("template render error: {e}");
         AppError(StatusCode::INTERNAL_SERVER_ERROR, "render error".into())
