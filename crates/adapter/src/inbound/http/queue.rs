@@ -22,7 +22,7 @@ use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::queue::value::{Destination, QueueItemId};
 
 use super::error::{group_error_status, AppError};
-use super::items::format_price;
+use super::items::{format_price, PriceTag};
 use super::pages::{render_template, GroupPage};
 use crate::state::AppState;
 
@@ -35,8 +35,8 @@ pub struct BoardRows {
     pub queued: Vec<EntryRow>,
     pub staged: Vec<EntryRow>,
     pub purchased: Vec<EntryRow>,
-    /// Priced total of the queue, e.g. `412 div`; `None` when nothing is priced.
-    pub total: Option<String>,
+    /// Priced total of the queue; `None` when nothing is priced.
+    pub total: Option<PriceTag>,
     pub unpriced: usize,
     pub error: Option<String>,
 }
@@ -49,7 +49,7 @@ pub struct EntryRow {
     pub item_name: Option<String>,
     pub base_type: Option<String>,
     pub icon_url: String,
-    pub price: Option<String>,
+    pub price: Option<PriceTag>,
     pub price_exact: Option<String>,
     pub stale: bool,
     pub trade_link: Option<String>,
@@ -68,7 +68,7 @@ pub struct AddResultRow {
     pub name: String,
     pub base_type: Option<String>,
     pub icon_url: String,
-    pub price: Option<String>,
+    pub price: Option<PriceTag>,
 }
 
 impl From<ItemView> for AddResultRow {

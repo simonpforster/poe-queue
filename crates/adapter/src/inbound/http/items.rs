@@ -23,8 +23,8 @@ pub struct ItemRow {
     pub base_type: Option<String>,
     pub category: String,
     pub icon_url: String,
-    /// Short display price, e.g. `412 div` or `3.5 ex`.
-    pub price: Option<String>,
+    /// Short display price, e.g. 412 divine or 3.5 exalted.
+    pub price: Option<PriceTag>,
     /// Exact price in exalted, for the tooltip.
     pub price_exact: Option<String>,
     pub stale: bool,
@@ -44,8 +44,50 @@ impl From<ItemView> for ItemRow {
     }
 }
 
+/// The currency a price is shown in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Currency {
+    Divine,
+    Exalted,
+}
+
+impl Currency {
+    /// Icon from the PoE CDN, the same host as the item icons.
+    pub fn icon(&self) -> &'static str {
+        match self {
+            Currency::Divine => "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lNb2RWYWx1ZXMiLCJzY2FsZSI6MSwicmVhbG0iOiJwb2UyIn1d/2986e220b3/CurrencyModValues.png",
+            Currency::Exalted => "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lBZGRNb2RUb1JhcmUiLCJzY2FsZSI6MSwicmVhbG0iOiJwb2UyIn1d/ad7c366789/CurrencyAddModToRare.png",
+        }
+    }
+
+    /// Spoken by screen readers and shown if the icon fails to load.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Currency::Divine => "divine",
+            Currency::Exalted => "exalted",
+        }
+    }
+}
+
+/// A short display price: an amount and the currency icon next to it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PriceTag {
+    pub amount: String,
+    pub currency: Currency,
+}
+
+impl PriceTag {
+    pub fn icon(&self) -> &'static str {
+        self.currency.icon()
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.currency.name()
+    }
+}
+
 /// Show divines once an item is worth at least one, otherwise exalted.
-pub(crate) fn format_price(exalted: f64, divine: Option<f64>) -> String {
+pub(crate) fn format_price(exalted: f64, divine: Option<f64>) -> PriceTag {
     fn short(n: f64) -> String {
         let s = if n >= 100.0 {
             format!("{n:.0}")
@@ -61,8 +103,14 @@ pub(crate) fn format_price(exalted: f64, divine: Option<f64>) -> String {
         }
     }
     match divine {
-        Some(d) if d >= 1.0 => format!("{} div", short(d)),
-        _ => format!("{} ex", short(exalted)),
+        Some(d) if d >= 1.0 => PriceTag {
+            amount: short(d),
+            currency: Currency::Divine,
+        },
+        _ => PriceTag {
+            amount: short(exalted),
+            currency: Currency::Exalted,
+        },
     }
 }
 
@@ -128,15 +176,26 @@ pub async fn search_items(
 
 #[cfg(test)]
 mod tests {
-    use super::format_price;
+    use super::{format_price, Currency};
+
+    fn tag(exalted: f64, divine: Option<f64>) -> (String, Currency) {
+        let t = format_price(exalted, divine);
+        (t.amount, t.currency)
+    }
 
     #[test]
     fn formats_prices() {
-        assert_eq!(format_price(120_000.0, Some(400.0)), "400 div");
-        assert_eq!(format_price(465.0, Some(1.5)), "1.5 div");
-        assert_eq!(format_price(42.26, Some(0.14)), "42.3 ex");
-        assert_eq!(format_price(10.0, None), "10 ex");
-        assert_eq!(format_price(0.25, None), "0.25 ex");
-        assert_eq!(format_price(3.0, None), "3 ex");
+        assert_eq!(
+            tag(120_000.0, Some(400.0)),
+            ("400".to_string(), Currency::Divine)
+        );
+        assert_eq!(tag(465.0, Some(1.5)), ("1.5".to_string(), Currency::Divine));
+        assert_eq!(
+            tag(42.26, Some(0.14)),
+            ("42.3".to_string(), Currency::Exalted)
+        );
+        assert_eq!(tag(10.0, None), ("10".to_string(), Currency::Exalted));
+        assert_eq!(tag(0.25, None), ("0.25".to_string(), Currency::Exalted));
+        assert_eq!(tag(3.0, None), ("3".to_string(), Currency::Exalted));
     }
 }
