@@ -17,12 +17,14 @@ use tracing_subscriber::EnvFilter;
 use poe_queue_application::usecase::auth::AuthUseCase;
 use poe_queue_application::usecase::group::GroupUseCase;
 use poe_queue_application::usecase::item::ItemUseCase;
+use poe_queue_application::usecase::queue::QueueUseCase;
 
 use crate::config::AppConfig;
 use crate::inbound::http::router::build_router;
 use crate::outbound::persistence::audit_repo::SqliteAuditRepository;
 use crate::outbound::persistence::group_repo::SqliteGroupRepository;
 use crate::outbound::persistence::item_repo::SqliteItemRepository;
+use crate::outbound::persistence::queue_repo::SqliteQueueRepository;
 use crate::outbound::persistence::user_repo::SqliteUserRepository;
 use crate::outbound::pricing::poe2scout::Poe2ScoutClient;
 use crate::password::Argon2PasswordHasher;
@@ -80,6 +82,7 @@ async fn main() {
     let group_repo = Arc::new(SqliteGroupRepository::new(pool.clone()));
     let audit_repo = Arc::new(SqliteAuditRepository::new(pool.clone()));
     let item_repo = Arc::new(SqliteItemRepository::new(pool.clone()));
+    let queue_repo = Arc::new(SqliteQueueRepository::new(pool.clone()));
     let pricing = Arc::new(
         Poe2ScoutClient::new(config.poe2scout_url.clone(), config.poe_league.clone())
             .expect("failed to build PoE2 Scout client"),
@@ -88,11 +91,23 @@ async fn main() {
 
     // Wire use cases
     let auth_use_case = Arc::new(AuthUseCase::new(user_repo.clone(), password_hasher));
-    let group_use_case = Arc::new(GroupUseCase::new(group_repo, user_repo, audit_repo));
+    let group_use_case = Arc::new(GroupUseCase::new(
+        group_repo.clone(),
+        user_repo.clone(),
+        audit_repo.clone(),
+    ));
     let refresh_every = std::time::Duration::from_secs(config.price_refresh_minutes * 60);
     // Prices count as stale once a scheduled refresh has been missed.
     let stale_after = chrono::Duration::minutes(config.price_refresh_minutes as i64 * 2);
-    let item_use_case = Arc::new(ItemUseCase::new(item_repo, pricing, stale_after));
+    let item_use_case = Arc::new(ItemUseCase::new(item_repo.clone(), pricing, stale_after));
+    let queue_use_case = Arc::new(QueueUseCase::new(
+        group_repo,
+        queue_repo,
+        item_repo,
+        user_repo,
+        audit_repo,
+        stale_after,
+    ));
 
     // Background jobs
     crate::inbound::jobs::spawn_price_refresh(item_use_case.clone(), refresh_every);
@@ -102,6 +117,7 @@ async fn main() {
         auth: auth_use_case,
         groups: group_use_case,
         items: item_use_case,
+        queue: queue_use_case,
     };
 
     // Build router

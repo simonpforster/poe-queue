@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
@@ -101,6 +103,27 @@ impl ItemRepository for SqliteItemRepository {
         .map_err(db_err)?
         .map(ItemRow::into_entity)
         .transpose()
+    }
+
+    async fn find_by_ids(
+        &self,
+        ids: &[PoeItemId],
+    ) -> Result<HashMap<PoeItemId, PoeItem>, RepoError> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let placeholders = vec!["?"; ids.len()].join(",");
+        // Only `?` placeholders are interpolated; values are bound.
+        let mut query = sqlx::query_as::<_, ItemRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLUMNS} FROM poe_items WHERE id IN ({placeholders})"
+        )));
+        for id in ids {
+            query = query.bind(id.as_uuid().to_string());
+        }
+        let rows = query.fetch_all(&self.pool).await.map_err(db_err)?;
+        rows.into_iter()
+            .map(|r| r.into_entity().map(|i| (i.id().clone(), i)))
+            .collect()
     }
 
     async fn find_by_api_id(&self, api_id: &str) -> Result<Option<PoeItem>, RepoError> {

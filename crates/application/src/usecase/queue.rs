@@ -1,0 +1,734 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use chrono::Duration;
+use poe_queue_domain::audit::entity::AuditEntry;
+use poe_queue_domain::audit::value::AuditAction;
+use poe_queue_domain::group::value::GroupId;
+use poe_queue_domain::item::entity::PoeItem;
+use poe_queue_domain::item::value::PoeItemId;
+use poe_queue_domain::queue::aggregate::GroupQueue;
+use poe_queue_domain::queue::entity::QueueItem;
+use poe_queue_domain::queue::value::{Destination, EntryDetails, QueueItemId, QueueStatus};
+use poe_queue_domain::user::value::UserId;
+use tokio::sync::OwnedMutexGuard;
+use tracing::warn;
+
+use super::item::{divine_rate, item_view};
+use crate::port::inbound::queue::{
+    BoardView, EntryEdit, EntryView, ManageQueue, NewEntry, QueryQueue, QueueServiceError,
+};
+use crate::port::outbound::audit_repo::AuditRepository;
+use crate::port::outbound::group_repo::GroupRepository;
+use crate::port::outbound::item_repo::ItemRepository;
+use crate::port::outbound::queue_repo::QueueRepository;
+use crate::port::outbound::user_repo::UserRepository;
+use crate::port::outbound::RepoError;
+
+const UNKNOWN_ITEM: &str = "(unknown item)";
+const UNKNOWN_USER: &str = "(unknown user)";
+
+impl From<RepoError> for QueueServiceError {
+    fn from(e: RepoError) -> Self {
+        QueueServiceError::Internal(e.to_string())
+    }
+}
+
+pub struct QueueUseCase {
+    groups: Arc<dyn GroupRepository>,
+    queues: Arc<dyn QueueRepository>,
+    items: Arc<dyn ItemRepository>,
+    users: Arc<dyn UserRepository>,
+    audit: Arc<dyn AuditRepository>,
+    stale_after: Duration,
+    /// Serialises read-modify-write cycles per group within this process.
+    locks: Mutex<HashMap<GroupId, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl QueueUseCase {
+    pub fn new(
+        groups: Arc<dyn GroupRepository>,
+        queues: Arc<dyn QueueRepository>,
+        items: Arc<dyn ItemRepository>,
+        users: Arc<dyn UserRepository>,
+        audit: Arc<dyn AuditRepository>,
+        stale_after: Duration,
+    ) -> Self {
+        Self {
+            groups,
+            queues,
+            items,
+            users,
+            audit,
+            stale_after,
+            locks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Lock the group's queue and load it, checking the actor is a member.
+    async fn begin(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+    ) -> Result<(OwnedMutexGuard<()>, GroupQueue), QueueServiceError> {
+        let group = self
+            .groups
+            .find_by_id(group_id)
+            .await?
+            .ok_or(QueueServiceError::GroupNotFound)?;
+        let access = group.access_for(Some(actor));
+        if !access.can_view() {
+            return Err(QueueServiceError::GroupNotFound);
+        }
+        if !access.can_modify() {
+            return Err(QueueServiceError::NotAMember);
+        }
+        let lock = self
+            .locks
+            .lock()
+            .expect("queue lock map poisoned")
+            .entry(group_id.clone())
+            .or_default()
+            .clone();
+        let guard = lock.lock_owned().await;
+        let entries = self.queues.load(group_id).await?;
+        Ok((guard, GroupQueue::load(group_id.clone(), entries)))
+    }
+
+    async fn commit(
+        &self,
+        queue: &GroupQueue,
+        actor: &UserId,
+        action: AuditAction,
+        details: Option<String>,
+    ) -> Result<(), QueueServiceError> {
+        self.queues.save(queue).await?;
+        let entry = AuditEntry::new(queue.group_id().clone(), actor.clone(), action, details);
+        if let Err(e) = self.audit.append(&entry).await {
+            warn!(%action, error = %e, "failed to write audit entry");
+        }
+        Ok(())
+    }
+
+    /// Name for the activity log: custom name, else the catalogue item's name.
+    async fn entry_name(&self, entry: &QueueItem) -> String {
+        if let Some(name) = entry.custom_name() {
+            return name.to_string();
+        }
+        match entry.poe_item_id() {
+            Some(id) => self
+                .items
+                .find_by_id(id)
+                .await
+                .ok()
+                .flatten()
+                .map(|i| i.name().to_string())
+                .unwrap_or_else(|| UNKNOWN_ITEM.to_string()),
+            None => UNKNOWN_ITEM.to_string(),
+        }
+    }
+
+    fn entry_view(
+        &self,
+        entry: &QueueItem,
+        items: &HashMap<PoeItemId, PoeItem>,
+        names: &HashMap<UserId, String>,
+        rate: Option<f64>,
+    ) -> EntryView {
+        let item = entry
+            .poe_item_id()
+            .and_then(|id| items.get(id))
+            .map(|i| item_view(i, rate, self.stale_after));
+        let display_name = entry
+            .custom_name()
+            .map(str::to_string)
+            .or_else(|| item.as_ref().map(|i| i.name.clone()))
+            .unwrap_or_else(|| UNKNOWN_ITEM.to_string());
+        EntryView {
+            id: entry.id().clone(),
+            status: *entry.status(),
+            position: entry.position().map(|p| p.as_i32()),
+            display_name,
+            custom_name: entry.custom_name().map(str::to_string),
+            item,
+            trade_link: entry.trade_link().map(str::to_string),
+            notes: entry.notes().map(str::to_string),
+            added_by_name: names
+                .get(entry.added_by())
+                .cloned()
+                .unwrap_or_else(|| UNKNOWN_USER.to_string()),
+            updated_at: *entry.updated_at(),
+        }
+    }
+}
+
+#[async_trait]
+impl QueryQueue for QueueUseCase {
+    async fn board(
+        &self,
+        group_id: &GroupId,
+        viewer: Option<&UserId>,
+    ) -> Result<BoardView, QueueServiceError> {
+        let group = self
+            .groups
+            .find_by_id(group_id)
+            .await?
+            .ok_or(QueueServiceError::GroupNotFound)?;
+        let access = group.access_for(viewer);
+        if !access.can_view() {
+            return Err(QueueServiceError::GroupNotFound);
+        }
+
+        let queue = GroupQueue::load(group_id.clone(), self.queues.load(group_id).await?);
+        let item_ids: Vec<PoeItemId> = queue
+            .entries()
+            .iter()
+            .filter_map(|e| e.poe_item_id().cloned())
+            .collect();
+        let items = self.items.find_by_ids(&item_ids).await?;
+        let mut user_ids: Vec<UserId> = queue
+            .entries()
+            .iter()
+            .map(|e| e.added_by().clone())
+            .collect();
+        user_ids.sort_by_key(|id| *id.as_uuid());
+        user_ids.dedup();
+        let names = self.users.display_names(&user_ids).await?;
+        let rate = divine_rate(self.items.as_ref()).await?;
+
+        let view = |entries: Vec<&QueueItem>| -> Vec<EntryView> {
+            entries
+                .into_iter()
+                .map(|e| self.entry_view(e, &items, &names, rate))
+                .collect()
+        };
+        let queued = view(queue.queued());
+        let prices: Vec<Option<f64>> = queued
+            .iter()
+            .map(|e| e.item.as_ref().and_then(|i| i.price_exalted))
+            .collect();
+        let queued_total_exalted: f64 = prices.iter().flatten().sum();
+
+        Ok(BoardView {
+            group_id: group_id.clone(),
+            staged: view(queue.staged()),
+            purchased: view(queue.purchased()),
+            queued_total_divine: rate.map(|r| queued_total_exalted / r),
+            queued_unpriced: prices.iter().filter(|p| p.is_none()).count(),
+            queued_total_exalted,
+            queued,
+            can_modify: access.can_modify(),
+        })
+    }
+}
+
+#[async_trait]
+impl ManageQueue for QueueUseCase {
+    async fn add(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        entry: NewEntry,
+    ) -> Result<QueueItemId, QueueServiceError> {
+        let details = EntryDetails::new(
+            entry.custom_name.as_deref(),
+            entry.trade_link.as_deref(),
+            entry.notes.as_deref(),
+        )?;
+        if let Some(id) = &entry.poe_item_id {
+            if self.items.find_by_id(id).await?.is_none() {
+                return Err(QueueServiceError::ItemNotFound);
+            }
+        }
+        let (_guard, mut queue) = self.begin(actor, group_id).await?;
+        let id = queue.add(entry.poe_item_id, actor.clone(), details, entry.destination)?;
+        let name = self.entry_name(queue.get(&id).expect("just added")).await;
+        let action = match entry.destination {
+            Destination::Queue => AuditAction::ItemAddedToQueue,
+            Destination::Staging => AuditAction::ItemAddedToStaging,
+        };
+        self.commit(&queue, actor, action, Some(name)).await?;
+        Ok(id)
+    }
+
+    async fn promote(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        entry: &QueueItemId,
+    ) -> Result<(), QueueServiceError> {
+        let (_guard, mut queue) = self.begin(actor, group_id).await?;
+        queue.promote(entry)?;
+        let name = self.entry_name(queue.get(entry).expect("exists")).await;
+        self.commit(&queue, actor, AuditAction::ItemPromotedToQueue, Some(name))
+            .await
+    }
+
+    async fn demote(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        entry: &QueueItemId,
+    ) -> Result<(), QueueServiceError> {
+        let (_guard, mut queue) = self.begin(actor, group_id).await?;
+        queue.demote(entry)?;
+        let name = self.entry_name(queue.get(entry).expect("exists")).await;
+        self.commit(&queue, actor, AuditAction::ItemDemotedToStaging, Some(name))
+            .await
+    }
+
+    async fn mark_purchased(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        entry: &QueueItemId,
+    ) -> Result<(), QueueServiceError> {
+        let (_guard, mut queue) = self.begin(actor, group_id).await?;
+        queue.mark_purchased(entry)?;
+        let name = self.entry_name(queue.get(entry).expect("exists")).await;
+        self.commit(&queue, actor, AuditAction::ItemMarkedPurchased, Some(name))
+            .await
+    }
+
+    async fn remove(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        entry: &QueueItemId,
+    ) -> Result<(), QueueServiceError> {
+        let (_guard, mut queue) = self.begin(actor, group_id).await?;
+        let removed = queue.remove(entry)?;
+        let name = self.entry_name(&removed).await;
+        let action = match removed.status() {
+            QueueStatus::Staged => AuditAction::ItemRemovedFromStaging,
+            QueueStatus::Queued | QueueStatus::Purchased => AuditAction::ItemRemovedFromQueue,
+        };
+        self.commit(&queue, actor, action, Some(name)).await
+    }
+
+    async fn move_entry(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        entry: &QueueItemId,
+        index: usize,
+    ) -> Result<(), QueueServiceError> {
+        let (_guard, mut queue) = self.begin(actor, group_id).await?;
+        let from = queue.get(entry).and_then(|e| e.position().copied());
+        if !queue.move_to(entry, index)? {
+            return Ok(());
+        }
+        let moved = queue.get(entry).expect("exists");
+        let to = moved.position().copied();
+        let name = self.entry_name(moved).await;
+        let details = match (from, to) {
+            (Some(f), Some(t)) => {
+                format!("{name}: #{} \u{2192} #{}", f.as_i32() + 1, t.as_i32() + 1)
+            }
+            _ => name,
+        };
+        self.commit(&queue, actor, AuditAction::QueueReordered, Some(details))
+            .await
+    }
+
+    async fn edit(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        entry: &QueueItemId,
+        edit: EntryEdit,
+    ) -> Result<(), QueueServiceError> {
+        let details = EntryDetails::new(
+            edit.custom_name.as_deref(),
+            edit.trade_link.as_deref(),
+            edit.notes.as_deref(),
+        )?;
+        let (_guard, mut queue) = self.begin(actor, group_id).await?;
+        queue.update_details(entry, details)?;
+        let name = self.entry_name(queue.get(entry).expect("exists")).await;
+        self.commit(&queue, actor, AuditAction::ItemUpdated, Some(name))
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex as StdMutex;
+
+    use chrono::{DateTime, Utc};
+    use poe_queue_domain::group::entity::Group;
+    use poe_queue_domain::group::value::Visibility;
+    use poe_queue_domain::item::value::Price;
+    use poe_queue_domain::queue::error::QueueError;
+    use poe_queue_domain::user::entity::User;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Groups(StdMutex<HashMap<GroupId, Group>>);
+    #[async_trait]
+    impl GroupRepository for Groups {
+        async fn save(&self, g: &Group) -> Result<(), RepoError> {
+            self.0.lock().unwrap().insert(g.id().clone(), g.clone());
+            Ok(())
+        }
+        async fn find_by_id(&self, id: &GroupId) -> Result<Option<Group>, RepoError> {
+            Ok(self.0.lock().unwrap().get(id).cloned())
+        }
+        async fn find_by_invite_code(&self, _: &str) -> Result<Option<Group>, RepoError> {
+            Ok(None)
+        }
+        async fn list_for_user(&self, _: &UserId) -> Result<Vec<Group>, RepoError> {
+            Ok(vec![])
+        }
+        async fn delete(&self, _: &GroupId) -> Result<(), RepoError> {
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct Queues(StdMutex<HashMap<QueueItemId, QueueItem>>);
+    #[async_trait]
+    impl QueueRepository for Queues {
+        async fn load(&self, group_id: &GroupId) -> Result<Vec<QueueItem>, RepoError> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|e| e.group_id() == group_id)
+                .cloned()
+                .collect())
+        }
+        async fn save(&self, queue: &GroupQueue) -> Result<(), RepoError> {
+            let mut map = self.0.lock().unwrap();
+            for id in queue.removed() {
+                map.remove(id);
+            }
+            for e in queue.entries() {
+                map.insert(e.id().clone(), e.clone());
+            }
+            Ok(())
+        }
+    }
+
+    struct Items(Vec<PoeItem>);
+    #[async_trait]
+    impl ItemRepository for Items {
+        async fn upsert_catalogue(&self, _: &[PoeItem]) -> Result<usize, RepoError> {
+            Ok(0)
+        }
+        async fn search(&self, _: &str, _: u32) -> Result<Vec<PoeItem>, RepoError> {
+            Ok(vec![])
+        }
+        async fn find_by_id(&self, id: &PoeItemId) -> Result<Option<PoeItem>, RepoError> {
+            Ok(self.0.iter().find(|i| i.id() == id).cloned())
+        }
+        async fn find_by_ids(
+            &self,
+            ids: &[PoeItemId],
+        ) -> Result<HashMap<PoeItemId, PoeItem>, RepoError> {
+            Ok(self
+                .0
+                .iter()
+                .filter(|i| ids.contains(i.id()))
+                .map(|i| (i.id().clone(), i.clone()))
+                .collect())
+        }
+        async fn find_by_api_id(&self, api_id: &str) -> Result<Option<PoeItem>, RepoError> {
+            Ok(self.0.iter().find(|i| i.api_id() == api_id).cloned())
+        }
+        async fn last_price_update(&self) -> Result<Option<DateTime<Utc>>, RepoError> {
+            Ok(None)
+        }
+    }
+
+    struct Users;
+    #[async_trait]
+    impl UserRepository for Users {
+        async fn save(&self, _: &User) -> Result<(), RepoError> {
+            Ok(())
+        }
+        async fn find_by_id(&self, _: &UserId) -> Result<Option<User>, RepoError> {
+            Ok(None)
+        }
+        async fn find_by_email(&self, _: &str) -> Result<Option<User>, RepoError> {
+            Ok(None)
+        }
+        async fn display_names(
+            &self,
+            ids: &[UserId],
+        ) -> Result<HashMap<UserId, String>, RepoError> {
+            Ok(ids
+                .iter()
+                .map(|id| (id.clone(), "Alice".to_string()))
+                .collect())
+        }
+    }
+
+    #[derive(Default)]
+    struct Audit(StdMutex<Vec<AuditEntry>>);
+    #[async_trait]
+    impl AuditRepository for Audit {
+        async fn append(&self, e: &AuditEntry) -> Result<(), RepoError> {
+            self.0.lock().unwrap().push(e.clone());
+            Ok(())
+        }
+        async fn list_for_group(&self, _: &GroupId, _: u32) -> Result<Vec<AuditEntry>, RepoError> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+    }
+
+    fn priced(api_id: &str, name: &str, ex: f64) -> PoeItem {
+        let mut i = PoeItem::new(
+            api_id.into(),
+            name.into(),
+            None,
+            "currency".into(),
+            String::new(),
+            true,
+        );
+        i.update_price(Price::exalted(ex));
+        i
+    }
+
+    struct Fixture {
+        uc: QueueUseCase,
+        audit: Arc<Audit>,
+        group: GroupId,
+        owner: UserId,
+        hh: PoeItemId,
+    }
+
+    async fn fixture() -> Fixture {
+        let owner = UserId::new();
+        let group = Group::create("G", owner.clone()).unwrap();
+        let groups = Arc::new(Groups::default());
+        groups.save(&group).await.unwrap();
+        let divine = priced("divine", "Divine Orb", 300.0);
+        let hh = priced("unique/hh", "Headhunter", 120_000.0);
+        let hh_id = hh.id().clone();
+        let audit = Arc::new(Audit::default());
+        let uc = QueueUseCase::new(
+            groups,
+            Arc::new(Queues::default()),
+            Arc::new(Items(vec![divine, hh])),
+            Arc::new(Users),
+            audit.clone(),
+            Duration::minutes(60),
+        );
+        Fixture {
+            uc,
+            audit,
+            group: group.id().clone(),
+            owner,
+            hh: hh_id,
+        }
+    }
+
+    fn new_entry(item: Option<PoeItemId>, name: Option<&str>, dest: Destination) -> NewEntry {
+        NewEntry {
+            poe_item_id: item,
+            custom_name: name.map(Into::into),
+            trade_link: None,
+            notes: None,
+            destination: dest,
+        }
+    }
+
+    #[tokio::test]
+    async fn board_shows_entries_with_prices_and_totals() {
+        let f = fixture().await;
+        f.uc.add(
+            &f.owner,
+            &f.group,
+            new_entry(Some(f.hh.clone()), None, Destination::Queue),
+        )
+        .await
+        .unwrap();
+        f.uc.add(
+            &f.owner,
+            &f.group,
+            new_entry(None, Some("Doom Visor"), Destination::Queue),
+        )
+        .await
+        .unwrap();
+        f.uc.add(
+            &f.owner,
+            &f.group,
+            new_entry(None, Some("Maybe"), Destination::Staging),
+        )
+        .await
+        .unwrap();
+
+        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        assert!(board.can_modify);
+        let names: Vec<_> = board
+            .queued
+            .iter()
+            .map(|e| e.display_name.as_str())
+            .collect();
+        assert_eq!(names, ["Headhunter", "Doom Visor"]);
+        assert_eq!(
+            board.queued[0].item.as_ref().unwrap().price_divine,
+            Some(400.0)
+        );
+        assert_eq!(board.queued[1].added_by_name, "Alice");
+        assert_eq!(board.staged[0].display_name, "Maybe");
+        assert_eq!(board.queued_total_exalted, 120_000.0);
+        assert_eq!(board.queued_total_divine, Some(400.0));
+        assert_eq!(board.queued_unpriced, 1);
+
+        let actions: Vec<_> = f
+            .audit
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|a| *a.action())
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                AuditAction::ItemAddedToQueue,
+                AuditAction::ItemAddedToQueue,
+                AuditAction::ItemAddedToStaging
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn lifecycle_and_reorder_audit() {
+        let f = fixture().await;
+        let a =
+            f.uc.add(
+                &f.owner,
+                &f.group,
+                new_entry(None, Some("A"), Destination::Queue),
+            )
+            .await
+            .unwrap();
+        let b =
+            f.uc.add(
+                &f.owner,
+                &f.group,
+                new_entry(None, Some("B"), Destination::Queue),
+            )
+            .await
+            .unwrap();
+
+        f.uc.move_entry(&f.owner, &f.group, &b, 0).await.unwrap();
+        let last = f.audit.0.lock().unwrap().last().unwrap().clone();
+        assert_eq!(*last.action(), AuditAction::QueueReordered);
+        assert_eq!(last.details(), Some("B: #2 \u{2192} #1"));
+
+        // A no-op move writes nothing.
+        let before = f.audit.0.lock().unwrap().len();
+        f.uc.move_entry(&f.owner, &f.group, &b, 0).await.unwrap();
+        assert_eq!(f.audit.0.lock().unwrap().len(), before);
+
+        f.uc.mark_purchased(&f.owner, &f.group, &b).await.unwrap();
+        f.uc.demote(&f.owner, &f.group, &a).await.unwrap();
+        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        assert!(board.queued.is_empty());
+        assert_eq!(board.purchased[0].display_name, "B");
+        assert_eq!(board.staged[0].display_name, "A");
+
+        f.uc.promote(&f.owner, &f.group, &a).await.unwrap();
+        f.uc.remove(&f.owner, &f.group, &b).await.unwrap();
+        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        assert_eq!(board.queued.len(), 1);
+        assert!(board.purchased.is_empty());
+    }
+
+    #[tokio::test]
+    async fn validation_and_errors() {
+        let f = fixture().await;
+        assert!(matches!(
+            f.uc.add(
+                &f.owner,
+                &f.group,
+                new_entry(Some(PoeItemId::new()), None, Destination::Queue)
+            )
+            .await,
+            Err(QueueServiceError::ItemNotFound)
+        ));
+        assert!(matches!(
+            f.uc.add(
+                &f.owner,
+                &f.group,
+                new_entry(None, None, Destination::Queue)
+            )
+            .await,
+            Err(QueueServiceError::Queue(QueueError::MissingItem))
+        ));
+        let mut bad = new_entry(None, Some("X"), Destination::Queue);
+        bad.trade_link = Some("javascript:alert(1)".into());
+        assert!(matches!(
+            f.uc.add(&f.owner, &f.group, bad).await,
+            Err(QueueServiceError::Queue(
+                QueueError::InvalidTradeLink { .. }
+            ))
+        ));
+
+        let id =
+            f.uc.add(
+                &f.owner,
+                &f.group,
+                new_entry(None, Some("X"), Destination::Queue),
+            )
+            .await
+            .unwrap();
+        f.uc.edit(
+            &f.owner,
+            &f.group,
+            &id,
+            EntryEdit {
+                custom_name: Some("Y".into()),
+                trade_link: Some("https://www.pathofexile.com/trade2/search/poe2/x".into()),
+                notes: Some("buy at 5 div".into()),
+            },
+        )
+        .await
+        .unwrap();
+        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        assert_eq!(board.queued[0].display_name, "Y");
+        assert_eq!(board.queued[0].notes.as_deref(), Some("buy at 5 div"));
+    }
+
+    #[tokio::test]
+    async fn access_control() {
+        let f = fixture().await;
+        let stranger = UserId::new();
+        assert!(matches!(
+            f.uc.board(&f.group, Some(&stranger)).await,
+            Err(QueueServiceError::GroupNotFound)
+        ));
+        assert!(matches!(
+            f.uc.add(
+                &stranger,
+                &f.group,
+                new_entry(None, Some("X"), Destination::Queue)
+            )
+            .await,
+            Err(QueueServiceError::GroupNotFound)
+        ));
+
+        // Public: strangers can view read-only but not modify.
+        let mut group = f.uc.groups.find_by_id(&f.group).await.unwrap().unwrap();
+        group.set_visibility(&f.owner, Visibility::Public).unwrap();
+        f.uc.groups.save(&group).await.unwrap();
+        let board = f.uc.board(&f.group, None).await.unwrap();
+        assert!(!board.can_modify);
+        assert!(matches!(
+            f.uc.add(
+                &stranger,
+                &f.group,
+                new_entry(None, Some("X"), Destination::Queue)
+            )
+            .await,
+            Err(QueueServiceError::NotAMember)
+        ));
+    }
+}

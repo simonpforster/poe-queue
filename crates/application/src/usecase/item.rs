@@ -41,29 +41,33 @@ impl ItemUseCase {
             stale_after,
         }
     }
+}
 
-    async fn divine_rate(&self) -> Result<Option<f64>, ItemServiceError> {
-        Ok(self
-            .items
-            .find_by_api_id(DIVINE_API_ID)
-            .await?
-            .and_then(|d| d.current_price().map(|p| p.amount))
-            .filter(|rate| *rate > 0.0))
-    }
+/// Exalted Orbs per Divine Orb, from the cached Divine Orb price.
+pub(crate) async fn divine_rate(items: &dyn ItemRepository) -> Result<Option<f64>, RepoError> {
+    Ok(items
+        .find_by_api_id(DIVINE_API_ID)
+        .await?
+        .and_then(|d| d.current_price().map(|p| p.amount))
+        .filter(|rate| *rate > 0.0))
+}
 
-    fn to_view(&self, item: &PoeItem, divine_rate: Option<f64>) -> ItemView {
-        let price_exalted = item.current_price().map(|p| p.amount);
-        ItemView {
-            id: item.id().clone(),
-            name: item.name().to_string(),
-            base_type: item.base_type().map(str::to_string),
-            category: item.category().to_string(),
-            icon_url: item.icon_url().to_string(),
-            price_exalted,
-            price_divine: price_exalted.zip(divine_rate).map(|(ex, rate)| ex / rate),
-            price_updated_at: item.last_price_update().copied(),
-            price_stale: item.is_price_stale(self.stale_after),
-        }
+pub(crate) fn item_view(
+    item: &PoeItem,
+    divine_rate: Option<f64>,
+    stale_after: Duration,
+) -> ItemView {
+    let price_exalted = item.current_price().map(|p| p.amount);
+    ItemView {
+        id: item.id().clone(),
+        name: item.name().to_string(),
+        base_type: item.base_type().map(str::to_string),
+        category: item.category().to_string(),
+        icon_url: item.icon_url().to_string(),
+        price_exalted,
+        price_divine: price_exalted.zip(divine_rate).map(|(ex, rate)| ex / rate),
+        price_updated_at: item.last_price_update().copied(),
+        price_stale: item.is_price_stale(stale_after),
     }
 }
 
@@ -75,8 +79,11 @@ impl SearchItems for ItemUseCase {
             return Ok(vec![]);
         }
         let items = self.items.search(query, SEARCH_LIMIT).await?;
-        let rate = self.divine_rate().await?;
-        Ok(items.iter().map(|i| self.to_view(i, rate)).collect())
+        let rate = divine_rate(self.items.as_ref()).await?;
+        Ok(items
+            .iter()
+            .map(|i| item_view(i, rate, self.stale_after))
+            .collect())
     }
 }
 
@@ -178,6 +185,19 @@ mod tests {
         }
         async fn find_by_api_id(&self, api_id: &str) -> Result<Option<PoeItem>, RepoError> {
             Ok(self.0.lock().unwrap().get(api_id).cloned())
+        }
+        async fn find_by_ids(
+            &self,
+            ids: &[PoeItemId],
+        ) -> Result<HashMap<PoeItemId, PoeItem>, RepoError> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|i| ids.contains(i.id()))
+                .map(|i| (i.id().clone(), i.clone()))
+                .collect())
         }
         async fn last_price_update(&self) -> Result<Option<DateTime<Utc>>, RepoError> {
             Ok(self
