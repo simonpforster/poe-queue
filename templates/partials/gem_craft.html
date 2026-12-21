@@ -16,7 +16,7 @@
   <ul class="list small">
     {% for i in r.inputs %}<li class="row">{{ i.quantity }} &times; {{ i.name }}<span class="push price">{% call price::tag(i.total) %}{% endcall %}</span></li>{% endfor %}
   </ul>
-  <p class="dim small">Each attempt: a level 18 gem, 4 Gemcutter's Prisms (20% quality), a Perfect Jeweller's Orb (5 sockets), then a Vaal Orb. {{ r.chance }} gains +1 level; failures count as worthless. A level 20 gem then levels the success to 21/20. Buy price: median of the 5 cheapest online listings of corrupted 21/20 five-socket gems.</p>
+  <p class="dim small">Each attempt: a level 18 gem, 4 Gemcutter's Prisms (20% quality), a Perfect Jeweller's Orb (5 sockets), then a Vaal Orb. {{ r.chance }} gains +1 level; failures count as worthless. A level 20 gem then levels the success to 21/20. Buy price: median of the 5 cheapest instant buyout listings of corrupted 21/20 five-socket gems.</p>
 </details>
 {% else %}
 <p class="dim">Type a skill or spirit gem, e.g. Spark, to compare crafting it at 21/20 with five sockets against buying one.</p>

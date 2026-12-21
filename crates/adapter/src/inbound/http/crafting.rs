@@ -79,7 +79,9 @@ fn problem_text(problem: TradeProblem, gem: &str) -> String {
         TradeProblem::UnknownGem => {
             format!("The trade site has no gem called \u{201c}{gem}\u{201d}.")
         }
-        TradeProblem::NoListings => "Nobody is selling one online right now.".to_string(),
+        TradeProblem::NoListings => {
+            "Nobody is selling one for instant buyout right now.".to_string()
+        }
         TradeProblem::RateLimited { retry_after_secs } => {
             format!("Trade search is busy; try again in {retry_after_secs}s.")
         }

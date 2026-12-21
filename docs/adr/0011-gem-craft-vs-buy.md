@@ -29,7 +29,7 @@ Attempts are independent and cost the same, so the number needed follows a geome
 - expected cost = attempt cost × 8 + level 20 gem
 - the **unlucky case** is the number of attempts that 9 in 10 crafts need fewer than: 18 at 1 in 8
 
-The **buy price** is the median of the 5 cheapest online listings of the gem: corrupted, level 21 or more, quality 20% or more, 5 sockets. That matches what the craft makes, and the median keeps one bait listing from setting the price. Listings in other currencies are converted with the catalogue's prices in the league.
+The **buy price** is the median of the 5 cheapest instant buyout listings of the gem (trade status `securable`; in-person listings are left out, since their sellers may not answer and their prices are often bait): corrupted, level 21 or more, quality 20% or more, 5 sockets. That matches what the craft makes, and the median keeps one bait listing from setting the price. Listings in other currencies are converted with the catalogue's prices in the league.
 
 Spirit gems are cut from uncut spirit gems, which are priced separately. The trade listings tell the two apart: spirit gems carry a `Reservation` property. So a target's kind is learnt from its first search, and is assumed to be skill until then.
 

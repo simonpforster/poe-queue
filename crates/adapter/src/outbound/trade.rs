@@ -216,12 +216,12 @@ async fn json_body<T: serde::de::DeserializeOwned>(
         .map_err(|e| TradeError::InvalidResponse(e.to_string()))
 }
 
-/// Online listings of the gem, corrupted, level 21+, 20%+ quality, five
+/// Instant buyout listings of the gem (not in-person trade), corrupted, level 21+, 20%+ quality, five
 /// support sockets, cheapest first.
 fn search_query(name: &str) -> serde_json::Value {
     json!({
         "query": {
-            "status": { "option": "online" },
+            "status": { "option": "securable" },
             "type": name,
             "filters": {
                 "misc_filters": { "filters": {
@@ -469,6 +469,10 @@ mod tests {
     #[test]
     fn search_asks_for_corrupted_five_socket_21_20() {
         let q = search_query("Spark");
+        assert_eq!(
+            q["query"]["status"]["option"], "securable",
+            "instant buyout only"
+        );
         assert_eq!(q["query"]["type"], "Spark");
         let misc = &q["query"]["filters"]["misc_filters"]["filters"];
         assert_eq!(misc["gem_level"]["min"], 21);
