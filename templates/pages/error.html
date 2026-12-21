@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} - poe-queue{% endblock %}
+{% block content %}
+<div style="max-width:480px;margin:2rem auto">
+  <div class="card">
+    <p class="dim small">Error {{ status }}</p>
+    <h1>{{ title }}</h1>
+    {% if let Some(msg) = message %}<p>{{ msg }}</p>{% endif %}
+    <p style="margin-top:1rem" class="row">
+      <a href="/dashboard" class="btn btn-sm">Go to dashboard</a>
+    </p>
+  </div>
+</div>
+{% endblock %}

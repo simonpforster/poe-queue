@@ -45,3 +45,18 @@ The 14KB rule stems from TCP slow start: the first ~14KB of compressed response 
 - Progressive enhancement: core flows work without JavaScript (form submissions, page navigation)
 - More logic lives on the server (rendering partials for WS broadcast), which is fine for Rust's performance
 - Drag-and-drop gracefully degrades — users can still use promote/demote buttons without JS
+
+## Measurements (Phase 6)
+
+`CompressionLayer` negotiates Brotli or gzip for every response. Page sizes, compressed with gzip (Brotli is within a few percent):
+
+| Page | Raw | gzip |
+|------|-----|------|
+| Login, register, dashboard, price check | ~7 KB | ~2.4 KB |
+| Group page, 20 entries | 86 KB | 6.7 KB |
+| Group page, 60 entries | 252 KB | 12.4 KB |
+| Group page, 100 entries | 411 KB | 17.5 KB |
+
+Each queue entry adds about 4 KB of HTML (its action and edit forms) but only about 140 bytes gzipped, so the group page stays under 14 KB up to roughly 65 entries. Past that, first paint is still one round trip: the inline CSS, nav and the top of the queue are in the first ~3 KB, and the browser renders streamed HTML as it arrives. An integration test holds the group page with 30 entries under the budget.
+
+If long-lived groups pile up purchased entries, render only the most recent ones and link to the rest.
