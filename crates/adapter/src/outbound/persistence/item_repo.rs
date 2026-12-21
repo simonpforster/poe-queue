@@ -30,6 +30,15 @@ impl SqliteItemRepository {
     }
 }
 
+/// Longer than any item name. SQLite refuses LIKE patterns over 50,000 bytes.
+const MAX_QUERY_CHARS: usize = 100;
+
+/// Whether an item name could contain `query`. Control characters never appear
+/// in names, and SQLite ends a pattern at a NUL, which would match everything.
+fn is_searchable(query: &str) -> bool {
+    query.chars().count() <= MAX_QUERY_CHARS && !query.contains(char::is_control)
+}
+
 /// Escape LIKE wildcards in user input (used with `ESCAPE '\'`).
 fn escape_like(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -115,6 +124,9 @@ impl ItemRepository for SqliteItemRepository {
         query: &str,
         limit: u32,
     ) -> Result<Vec<PoeItem>, RepoError> {
+        if !is_searchable(query) {
+            return Ok(vec![]);
+        }
         let escaped = escape_like(query);
         let rows = sqlx::query_as::<_, ItemRow>(sqlx::AssertSqlSafe(format!(
             "{SELECT}
@@ -243,11 +255,20 @@ impl ItemRow {
 
 #[cfg(test)]
 mod tests {
-    use super::escape_like;
+    use super::{escape_like, is_searchable, MAX_QUERY_CHARS};
 
     #[test]
     fn escapes_like_wildcards() {
         assert_eq!(escape_like("50%_off\\"), "50\\%\\_off\\\\");
         assert_eq!(escape_like("Headhunter"), "Headhunter");
+    }
+
+    #[test]
+    fn refuses_queries_no_name_can_match() {
+        assert!(is_searchable("Atziri's Splendour"));
+        assert!(is_searchable(&"é".repeat(MAX_QUERY_CHARS)));
+        assert!(!is_searchable(&"a".repeat(MAX_QUERY_CHARS + 1)));
+        assert!(!is_searchable("\0zzz"));
+        assert!(!is_searchable("Divine\nOrb"));
     }
 }
