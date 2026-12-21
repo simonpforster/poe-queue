@@ -25,6 +25,8 @@ pub struct TestApp {
     pub base: String,
     addr: SocketAddr,
     http: reqwest::Client,
+    /// The app's database, for tests that need to break or inspect it.
+    pub db: sqlx::SqlitePool,
     _dir: tempfile::TempDir,
 }
 
@@ -49,7 +51,7 @@ pub async fn spawn() -> TestApp {
         trusted_proxy_hops: 0,
     };
     let pool = connect_database(&database_url).await.unwrap();
-    let app = build_app(&config, pool).await.unwrap();
+    let app = build_app(&config, pool.clone()).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -68,6 +70,7 @@ pub async fn spawn() -> TestApp {
             .redirect(redirect::Policy::none())
             .build()
             .unwrap(),
+        db: pool,
         _dir: dir,
     }
 }

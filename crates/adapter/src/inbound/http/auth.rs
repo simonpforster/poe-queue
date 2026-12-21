@@ -25,6 +25,22 @@ fn too_many(page: impl IntoResponse, wait: Duration) -> Response {
         .into_response()
 }
 
+/// What the form shows for a failed login or registration. Internal errors are
+/// logged and replaced with a generic message, so database or hashing details
+/// never reach the page.
+fn form_error(action: &str, err: AuthError) -> (StatusCode, String) {
+    match err {
+        AuthError::Internal(detail) => {
+            tracing::error!("{action} failed: {detail}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Something went wrong on our side. Please try again.".to_string(),
+            )
+        }
+        other => (StatusCode::OK, other.to_string()),
+    }
+}
+
 #[derive(serde::Deserialize)]
 pub struct LoginForm {
     pub email: String,
@@ -78,10 +94,11 @@ pub async fn handle_login(
                 limits.login_per_ip.record(&ip_key);
                 limits.login_per_email.record(&email_key);
             }
-            LoginPage {
-                error: Some(e.to_string()),
-            }
-            .into_response()
+            let (status, message) = form_error("login", e);
+            let page = LoginPage {
+                error: Some(message),
+            };
+            (status, page).into_response()
         }
     }
 }
@@ -117,10 +134,13 @@ pub async fn handle_register(
             set_session_user(&session, &authenticated).await;
             Redirect::to("/dashboard").into_response()
         }
-        Err(e) => RegisterPage {
-            error: Some(e.to_string()),
+        Err(e) => {
+            let (status, message) = form_error("registration", e);
+            let page = RegisterPage {
+                error: Some(message),
+            };
+            (status, page).into_response()
         }
-        .into_response(),
     }
 }
 

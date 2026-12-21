@@ -246,6 +246,41 @@ async fn repeated_failed_logins_are_rate_limited() {
 }
 
 #[tokio::test]
+async fn auth_pages_hide_internal_errors() {
+    let app = spawn().await;
+    app.register("Alice", "alice@example.test").await;
+    // Break storage the way a missing migration would.
+    sqlx::query("DROP TABLE users")
+        .execute(&app.db)
+        .await
+        .unwrap();
+
+    let attempts: [(&str, &[(&str, &str)]); 2] = [
+        (
+            "/register",
+            &[
+                ("display_name", "Bob"),
+                ("email", "bob@example.test"),
+                ("password", PASSWORD),
+            ],
+        ),
+        (
+            "/login",
+            &[("email", "alice@example.test"), ("password", PASSWORD)],
+        ),
+    ];
+    for (path, form) in attempts {
+        let res = app.post(path, None, Via::Page, form).await;
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR, "{path}");
+        let body = res.text().await.unwrap();
+        assert!(body.contains("Something went wrong"), "{path}: {body}");
+        for leak in ["no such table", "database", "internal error"] {
+            assert!(!body.contains(leak), "{path} leaks {leak:?}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn errors_are_pages_for_browsers_and_text_for_fixi() {
     let app = spawn().await;
     let alice = app.register("Alice", "alice@example.test").await;
