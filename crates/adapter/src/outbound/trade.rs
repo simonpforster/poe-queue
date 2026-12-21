@@ -27,8 +27,9 @@ use poe_queue_application::port::outbound::trade::{
     GemListings, SearchListings, TradeError, TradeListing, TradeSearch,
 };
 use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
+use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
-use poe_queue_domain::trade::{ListingIcon, TradeSearchLink};
+use poe_queue_domain::trade::TradeSearchLink;
 
 use super::pricing::poe2scout::encode_path_segment;
 
@@ -432,7 +433,7 @@ struct FetchedListings {
     kind: Option<GemKind>,
     listings: Vec<TradeListing>,
     /// From the cheapest listing with an image on the game's image server.
-    icon: Option<ListingIcon>,
+    icon: Option<ItemIcon>,
     /// The cheapest listing's name, when it is a unique.
     unique_name: Option<String>,
 }
@@ -450,7 +451,7 @@ impl FetchResult {
                 GemKind::Skill
             });
             if out.icon.is_none() {
-                out.icon = f.item.icon.as_deref().and_then(ListingIcon::parse);
+                out.icon = f.item.icon.as_deref().and_then(ItemIcon::parse);
             }
             let unique = f.item.rarity.as_deref() == Some("Unique");
             if i == 0 && unique && !f.item.name.trim().is_empty() {
@@ -587,7 +588,7 @@ mod tests {
         .unwrap();
         let out = fetched.into_listings();
         assert_eq!(
-            out.icon.as_ref().map(ListingIcon::as_str),
+            out.icon.as_ref().map(ItemIcon::as_str),
             Some("https://web.poecdn.com/gen/image/hh.png"),
             "images off the game's image server are skipped"
         );

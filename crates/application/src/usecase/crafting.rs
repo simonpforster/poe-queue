@@ -336,7 +336,7 @@ mod tests {
     use crate::port::outbound::events::RecordedEvents;
     use crate::port::outbound::trade::{GemListings, TradeListing};
     use crate::testing::MemItems;
-    use poe_queue_domain::trade::ListingIcon;
+    use poe_queue_domain::item::icon::ItemIcon;
 
     fn l() -> League {
         League::new("Conquerors").unwrap()
@@ -434,7 +434,7 @@ mod tests {
                 })
                 .collect(),
             search_url: format!("https://trade.test/{name}"),
-            icon: ListingIcon::parse(&format!("https://web.poecdn.com/gen/{name}.png")),
+            icon: ItemIcon::parse(&format!("https://web.poecdn.com/gen/{name}.png")),
         }
     }
 
@@ -539,7 +539,7 @@ mod tests {
         assert_eq!(v.problem, None);
         assert_eq!(v.search_url.as_deref(), Some("https://trade.test/Spark"));
         assert_eq!(
-            v.icon.as_ref().map(ListingIcon::as_str),
+            v.icon.as_ref().map(ItemIcon::as_str),
             Some("https://web.poecdn.com/gen/Spark.png"),
             "the gem's image from its listings"
         );

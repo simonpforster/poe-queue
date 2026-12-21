@@ -475,8 +475,8 @@ mod tests {
 
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
+    use poe_queue_domain::item::icon::ItemIcon;
     use poe_queue_domain::league::League;
-    use poe_queue_domain::trade::ListingIcon;
 
     #[derive(Default)]
     struct Groups(StdMutex<HashMap<GroupId, Group>>);
@@ -996,7 +996,7 @@ mod tests {
                     fetched_at: chrono::Utc::now(),
                 }),
                 search_url: None,
-                icon: ListingIcon::parse(&format!("https://web.poecdn.com/gem/{name}.png")),
+                icon: ItemIcon::parse(&format!("https://web.poecdn.com/gem/{name}.png")),
                 problem: None,
                 verdict: None,
             })
@@ -1058,7 +1058,7 @@ mod tests {
                 listings: if priced { 9 } else { 0 },
                 fetched_at: None,
                 icon: priced
-                    .then(|| ListingIcon::parse("https://web.poecdn.com/link/item.png"))
+                    .then(|| ItemIcon::parse("https://web.poecdn.com/link/item.png"))
                     .flatten(),
                 unique_name: priced.then(|| "Headhunter".to_string()),
                 problem: (!priced).then_some(TradeLinkProblem::NoListings),

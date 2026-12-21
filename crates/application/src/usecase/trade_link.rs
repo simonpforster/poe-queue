@@ -241,7 +241,7 @@ mod tests {
     use crate::port::outbound::events::RecordedEvents;
     use crate::port::outbound::trade::{GemListings, SearchListings, TradeListing};
     use crate::testing::MemItems;
-    use poe_queue_domain::trade::ListingIcon;
+    use poe_queue_domain::item::icon::ItemIcon;
 
     const PRICED: &str = "https://www.pathofexile.com/trade2/search/poe2/Conquerors/priced";
     const HEADHUNTER_ICON: &str = "https://web.poecdn.com/gen/image/Headhunter.png";
@@ -313,7 +313,7 @@ mod tests {
                     })
                     .collect(),
                 icon: (!prices.is_empty())
-                    .then(|| ListingIcon::parse(HEADHUNTER_ICON))
+                    .then(|| ItemIcon::parse(HEADHUNTER_ICON))
                     .flatten(),
                 unique_name: (!prices.is_empty()).then(|| "Headhunter".to_string()),
             })
@@ -413,7 +413,7 @@ mod tests {
         assert_eq!(p.problem, None);
         assert_eq!(p.league, Some(League::new("Conquerors").unwrap()));
         assert_eq!(
-            p.icon.as_ref().map(ListingIcon::as_str),
+            p.icon.as_ref().map(ItemIcon::as_str),
             Some(HEADHUNTER_ICON),
             "the item's image from the cached search"
         );
