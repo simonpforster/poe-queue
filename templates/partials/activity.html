@@ -1,15 +1,25 @@
+{%- macro row(a) -%}
+<li>
+  <strong>{{ a.actor_name }}</strong> {{ a.label }}{% if let Some(d) = a.details %} <span class="dim">&middot; {{ d }}</span>{% endif %}
+  <time class="dim small" datetime="{{ a.timestamp }}" style="float:right">{{ a.display_time }}</time>
+</li>
+{%- endmacro -%}
 <div class="card" id="activity">
   <h2>Activity</h2>
   {% if audit.is_empty() %}
     <p class="dim">No activity yet.</p>
   {% else %}
   <ul class="list">
-    {% for a in audit %}
-    <li>
-      <strong>{{ a.actor_name }}</strong> {{ a.label }}{% if let Some(d) = a.details %} <span class="dim">&middot; {{ d }}</span>{% endif %}
-      <time class="dim small" datetime="{{ a.timestamp }}" style="float:right">{{ a.display_time }}</time>
-    </li>
-    {% endfor %}
+    {% for a in audit.iter().take(RECENT_ACTIVITY) %}{% call row(a) %}{% endcall %}{% endfor %}
   </ul>
+  {% if audit.len() > RECENT_ACTIVITY %}
+  {#- The rest stays collapsed until asked for; live updates keep it open or closed. -#}
+  <details data-keep="activity-more"{% if activity_open %} open{% endif %}>
+    <summary class="small">Show {{ audit.len() - RECENT_ACTIVITY }} older</summary>
+    <ul class="list">
+      {% for a in audit.iter().skip(RECENT_ACTIVITY) %}{% call row(a) %}{% endcall %}{% endfor %}
+    </ul>
+  </details>
+  {% endif %}
   {% endif %}
 </div>

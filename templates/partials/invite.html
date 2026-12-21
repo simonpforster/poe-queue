@@ -1,7 +1,8 @@
 <div id="invite">
 {% if let Some(code) = invite_code %}
-<div class="card">
-  <h2>Invite link</h2>
+{#- Collapsed until wanted; live updates keep it open or closed. -#}
+<details class="card" data-keep="invite">
+  <summary><h2 style="display:inline">Invite people</h2></summary>
   <p class="dim small">Send this link to anyone you want in the group. They can join straight away, after logging in or registering if they need to.</p>
   <div class="row">
     <input type="text" readonly value="/invite/{{ code }}" data-invite-link aria-label="Invite link" style="flex:1;font-family:monospace" onfocus="this.select()">
@@ -15,6 +16,6 @@
     </form>
     {% endif %}
   </div>
-</div>
+</details>
 {% endif %}
 </div>

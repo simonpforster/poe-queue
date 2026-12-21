@@ -207,6 +207,9 @@ impl GroupPage {
     }
 }
 
+/// Activity entries shown before "Show N older".
+pub const RECENT_ACTIVITY: usize = 5;
+
 /// The parts of the group page that change while it is open, pushed to
 /// viewers over the WebSocket. Field names match `GroupPage` because both
 /// render the same partials.
@@ -218,6 +221,8 @@ pub struct GroupLive {
     pub is_owner: bool,
     pub members: Vec<MemberRow>,
     pub audit: Vec<AuditRow>,
+    /// Whether older activity starts expanded (only on its own page).
+    pub activity_open: bool,
     pub board: BoardRows,
 }
 
@@ -228,6 +233,7 @@ impl GroupLive {
             is_owner: view.access.is_owner(),
             members: member_rows(view.members, viewer),
             audit: audit_rows(view.audit),
+            activity_open: false,
             invite_code: view.invite_code,
             board,
         }
