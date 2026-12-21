@@ -1,13 +1,29 @@
+use std::time::Duration;
+
 use axum::extract::State;
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Form;
 use tower_sessions::Session;
 
 use super::middleware::{clear_session, set_session_user};
+use super::pages::{LoginPage, RegisterPage};
+use super::rate_limit::{retry_message, ClientIp};
 use crate::state::AppState;
 use poe_queue_application::port::inbound::auth::{
-    AuthenticateUser, LoginRequest, RegisterRequest, RegisterUser,
+    AuthError, AuthenticateUser, LoginRequest, RegisterRequest, RegisterUser,
 };
+
+/// 429 with `Retry-After`, showing the form again with the reason.
+fn too_many(page: impl IntoResponse, wait: Duration) -> Response {
+    let secs = wait.as_secs().max(1).to_string();
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [(header::RETRY_AFTER, secs)],
+        page,
+    )
+        .into_response()
+}
 
 #[derive(serde::Deserialize)]
 pub struct LoginForm {
@@ -24,33 +40,68 @@ pub struct RegisterForm {
 
 pub async fn handle_login(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     session: Session,
     Form(form): Form<LoginForm>,
 ) -> Response {
+    // Checked before the password hash, which is deliberately expensive.
+    let limits = &state.limits;
+    let ip_key = ip.to_string();
+    let email_key = form.email.trim().to_ascii_lowercase();
+    let wait = [
+        limits.login_per_ip.check(&ip_key),
+        limits.login_per_email.check(&email_key),
+    ]
+    .into_iter()
+    .filter_map(Result::err)
+    .max();
+    if let Some(wait) = wait {
+        tracing::warn!(%ip, "login rate limited");
+        let page = LoginPage {
+            error: Some(retry_message(wait)),
+        };
+        return too_many(page, wait);
+    }
+
     let req = LoginRequest {
         email: form.email,
         password: form.password,
     };
-
     match state.auth.authenticate(req).await {
         Ok(user) => {
+            limits.login_per_email.clear(&email_key);
             set_session_user(&session, &user).await;
             Redirect::to("/dashboard").into_response()
         }
         Err(e) => {
-            let template = super::pages::LoginPage {
+            if matches!(e, AuthError::InvalidCredentials) {
+                limits.login_per_ip.record(&ip_key);
+                limits.login_per_email.record(&email_key);
+            }
+            LoginPage {
                 error: Some(e.to_string()),
-            };
-            template.into_response()
+            }
+            .into_response()
         }
     }
 }
 
 pub async fn handle_register(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     session: Session,
     Form(form): Form<RegisterForm>,
 ) -> Response {
+    let ip_key = ip.to_string();
+    if let Err(wait) = state.limits.register_per_ip.check(&ip_key) {
+        tracing::warn!(%ip, "registration rate limited");
+        let page = RegisterPage {
+            error: Some(retry_message(wait)),
+        };
+        return too_many(page, wait);
+    }
+    state.limits.register_per_ip.record(&ip_key);
+
     let req = RegisterRequest {
         email: form.email,
         password: form.password,
@@ -66,12 +117,10 @@ pub async fn handle_register(
             set_session_user(&session, &authenticated).await;
             Redirect::to("/dashboard").into_response()
         }
-        Err(e) => {
-            let template = super::pages::RegisterPage {
-                error: Some(e.to_string()),
-            };
-            template.into_response()
+        Err(e) => RegisterPage {
+            error: Some(e.to_string()),
         }
+        .into_response(),
     }
 }
 

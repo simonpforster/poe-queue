@@ -4,6 +4,7 @@ mod outbound;
 mod password;
 mod state;
 
+use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -20,6 +21,7 @@ use poe_queue_application::usecase::item::ItemUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
 
 use crate::config::AppConfig;
+use crate::inbound::http::rate_limit::AuthLimits;
 use crate::inbound::http::router::build_router;
 use crate::outbound::persistence::audit_repo::SqliteAuditRepository;
 use crate::outbound::persistence::group_repo::SqliteGroupRepository;
@@ -120,6 +122,8 @@ async fn main() {
 
     // Background jobs
     crate::inbound::jobs::spawn_price_refresh(item_use_case.clone(), refresh_every);
+    let limits = Arc::new(AuthLimits::new());
+    crate::inbound::jobs::spawn_rate_limit_sweep(limits.clone());
 
     // Build state
     let app_state = AppState {
@@ -128,6 +132,8 @@ async fn main() {
         items: item_use_case,
         queue: queue_use_case,
         events,
+        limits,
+        trusted_proxy_hops: config.trusted_proxy_hops,
     };
 
     // Build router
@@ -138,5 +144,11 @@ async fn main() {
 
     let listener = TcpListener::bind(&bind_addr).await.expect("failed to bind");
 
-    axum::serve(listener, app).await.expect("server error");
+    // Peer addresses feed the auth rate limits.
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .expect("server error");
 }

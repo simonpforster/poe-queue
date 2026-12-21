@@ -10,6 +10,7 @@ use super::groups;
 use super::items;
 use super::live;
 use super::middleware::{auth_optional, auth_required};
+use super::origin::reject_cross_origin;
 use super::pages;
 use super::queue;
 use crate::state::AppState;
@@ -65,6 +66,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(optional_auth)
         .merge(protected)
         .nest_service("/static", ServeDir::new("static"))
+        .layer(middleware::from_fn(reject_cross_origin))
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
         .with_state(state)

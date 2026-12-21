@@ -5,6 +5,7 @@ use poe_queue_application::usecase::group::GroupUseCase;
 use poe_queue_application::usecase::item::ItemUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
 
+use crate::inbound::http::rate_limit::AuthLimits;
 use crate::outbound::realtime::GroupBroadcaster;
 
 #[derive(Clone)]
@@ -14,4 +15,7 @@ pub struct AppState {
     pub items: Arc<ItemUseCase>,
     pub queue: Arc<QueueUseCase>,
     pub events: Arc<GroupBroadcaster>,
+    pub limits: Arc<AuthLimits>,
+    /// Reverse proxies in front of the server that append to `X-Forwarded-For`.
+    pub trusted_proxy_hops: usize,
 }

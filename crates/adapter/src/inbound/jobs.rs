@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use poe_queue_application::port::inbound::item::RefreshPrices;
 
+use super::http::rate_limit::AuthLimits;
+
 /// Refresh the price catalogue on startup when it is stale, then on every
 /// interval. Failures are logged and retried on the next tick; search keeps
 /// serving cached prices in the meantime.
@@ -29,4 +31,15 @@ async fn refresh(prices: &dyn RefreshPrices) {
     if let Err(e) = prices.refresh().await {
         tracing::warn!(error = %e, "price refresh failed; serving cached prices");
     }
+}
+
+/// Drop expired rate-limit entries every few minutes.
+pub fn spawn_rate_limit_sweep(limits: Arc<AuthLimits>) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(300));
+        loop {
+            ticker.tick().await;
+            limits.sweep();
+        }
+    });
 }
