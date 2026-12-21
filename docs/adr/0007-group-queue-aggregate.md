@@ -16,7 +16,7 @@ The PRD also asks for custom entries for rares, which the PoE2 Scout catalogue d
 
 `crates/domain/src/queue/aggregate.rs` holds every entry of one group and owns all state changes:
 
-- `add` (to staging or the end of the queue), `promote` (staged → queue end), `demote` (queued or purchased → staging), `mark_purchased`, `remove`, `move_to(index)`, `move_entry(target list, index)`, `update_details`
+- `add` (to staging or the end of the queue), `promote` (staged → queue end), `demote` (queued or purchased → staging), `mark_purchased`, `remove`, `move_to(index)`, `move_entry(target list, index)`, `update_details` (queued or staged only: editing a purchased entry is refused)
 - Invalid transitions return `QueueError::InvalidTransition` (e.g. purchasing a staged entry)
 - Purchased entries leave the ordering; "Undo" moves them back to staging
 - `load` repairs drift (gaps or tied positions) by sorting on position then age, so a bad row can't break the queue
@@ -38,6 +38,8 @@ Over HTTP, `POST /groups/{id}/entries/{entry}/move` takes `to` (the index, defau
 ### Concurrency: per-group lock
 
 `QueueUseCase` serialises load → change → save per group with an in-process `tokio::sync::Mutex`. That's enough for a single server process with SQLite. Running several processes would need optimistic locking (a version column on the group) instead.
+
+`GroupUseCase` does the same, with its own locks, for changes to the group itself (members, settings, invite code, deletion). It loads the group inside the lock, so no change is based on an outdated copy. `GroupRepository::save` only updates existing groups, so it can't bring back a deleted one. The same single-process limit applies: with several instances, a kick could be undone by a change made on another one unless the database guards against it.
 
 ### Custom entries
 

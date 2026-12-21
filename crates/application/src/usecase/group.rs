@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use poe_queue_domain::audit::entity::AuditEntry;
@@ -9,6 +10,7 @@ use poe_queue_domain::group::error::GroupError;
 use poe_queue_domain::group::value::{GroupId, Visibility};
 use poe_queue_domain::league::League;
 use poe_queue_domain::user::value::UserId;
+use tokio::sync::OwnedMutexGuard;
 use tracing::{info, warn};
 
 use crate::port::inbound::group::{
@@ -27,7 +29,10 @@ const UNKNOWN_USER: &str = "(unknown user)";
 
 impl From<RepoError> for GroupServiceError {
     fn from(e: RepoError) -> Self {
-        GroupServiceError::Internal(e.to_string())
+        match e {
+            RepoError::NotFound => GroupServiceError::NotFound,
+            e => GroupServiceError::Internal(e.to_string()),
+        }
     }
 }
 
@@ -37,6 +42,8 @@ pub struct GroupUseCase {
     audit: Arc<dyn AuditRepository>,
     events: Arc<dyn EventPublisher>,
     leagues: Arc<dyn QueryLeagues>,
+    /// Serialises read-modify-write cycles per group within this process.
+    locks: Mutex<HashMap<GroupId, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl GroupUseCase {
@@ -53,6 +60,7 @@ impl GroupUseCase {
             audit,
             events,
             leagues,
+            locks: Mutex::new(HashMap::new()),
         }
     }
 
@@ -78,8 +86,6 @@ impl GroupUseCase {
             .ok_or(GroupServiceError::NotFound)
     }
 
-    /// Load a group the actor belongs to. Non-members get `NotFound` unless
-    /// the group is public, in which case they get `NotAMember`.
     /// Codes are matched trimmed and case-insensitively.
     async fn find_by_code(&self, invite_code: &str) -> Result<Group, GroupServiceError> {
         let code = invite_code.trim().to_ascii_lowercase();
@@ -92,6 +98,46 @@ impl GroupUseCase {
             .ok_or(GroupServiceError::InvalidInviteCode)
     }
 
+    async fn lock(&self, id: &GroupId) -> OwnedMutexGuard<()> {
+        let lock = self
+            .locks
+            .lock()
+            .expect("group lock map poisoned")
+            .entry(id.clone())
+            .or_default()
+            .clone();
+        lock.lock_owned().await
+    }
+
+    /// Lock a group the actor belongs to and load it. Hold the guard until
+    /// the change is saved.
+    async fn begin(
+        &self,
+        actor: &UserId,
+        id: &GroupId,
+    ) -> Result<(OwnedMutexGuard<()>, Group), GroupServiceError> {
+        // Checked before locking too, so made-up ids don't fill the lock map.
+        self.load_as_member(id, actor).await?;
+        let guard = self.lock(id).await;
+        let group = self.load_as_member(id, actor).await?;
+        Ok((guard, group))
+    }
+
+    /// Delete a group whose lock the caller holds.
+    async fn delete_locked(&self, id: &GroupId) -> Result<(), GroupServiceError> {
+        self.groups.delete(id).await?;
+        self.locks
+            .lock()
+            .expect("group lock map poisoned")
+            .remove(id);
+        self.events.publish(DomainEvent::GroupDeleted {
+            group_id: id.clone(),
+        });
+        Ok(())
+    }
+
+    /// Load a group the actor belongs to. Non-members get `NotFound` unless
+    /// the group is public, in which case they get `NotAMember`.
     async fn load_as_member(
         &self,
         id: &GroupId,
@@ -252,7 +298,7 @@ impl ManageGroups for GroupUseCase {
             None => self.leagues.default_league().await,
         };
         let group = Group::create(name, actor.clone(), league)?;
-        self.groups.save(&group).await?;
+        self.groups.create(&group).await?;
         self.record(
             group.id(),
             actor,
@@ -265,7 +311,16 @@ impl ManageGroups for GroupUseCase {
     }
 
     async fn join(&self, actor: &UserId, invite_code: &str) -> Result<GroupId, GroupServiceError> {
-        let mut group = self.find_by_code(invite_code).await?;
+        let invited = self.find_by_code(invite_code).await?;
+        let _guard = self.lock(invited.id()).await;
+        // The code may have been replaced, or the group deleted, before the
+        // lock was ours.
+        let mut group = self
+            .groups
+            .find_by_id(invited.id())
+            .await?
+            .filter(|g| g.invite_code() == invited.invite_code())
+            .ok_or(GroupServiceError::InvalidInviteCode)?;
         group.join(actor.clone())?;
         self.groups.save(&group).await?;
         self.record(group.id(), actor, AuditAction::MemberJoined, None)
@@ -282,14 +337,11 @@ impl ManageGroups for GroupUseCase {
         actor: &UserId,
         group_id: &GroupId,
     ) -> Result<LeaveOutcome, GroupServiceError> {
-        let mut group = self.load_as_member(group_id, actor).await?;
+        let (_guard, mut group) = self.begin(actor, group_id).await?;
         group.leave(actor)?;
         if group.is_empty() {
-            self.groups.delete(group_id).await?;
+            self.delete_locked(group_id).await?;
             info!(group_id = %group_id.as_uuid(), "last member left; group deleted");
-            self.events.publish(DomainEvent::GroupDeleted {
-                group_id: group_id.clone(),
-            });
             return Ok(LeaveOutcome::GroupDeleted);
         }
         self.groups.save(&group).await?;
@@ -307,7 +359,7 @@ impl ManageGroups for GroupUseCase {
         group_id: &GroupId,
         target: &UserId,
     ) -> Result<(), GroupServiceError> {
-        let mut group = self.load_as_member(group_id, actor).await?;
+        let (_guard, mut group) = self.begin(actor, group_id).await?;
         group.kick(actor, target)?;
         self.groups.save(&group).await?;
         let target_name = self.display_name(target).await;
@@ -329,7 +381,7 @@ impl ManageGroups for GroupUseCase {
         actor: &UserId,
         group_id: &GroupId,
     ) -> Result<(), GroupServiceError> {
-        let mut group = self.load_as_member(group_id, actor).await?;
+        let (_guard, mut group) = self.begin(actor, group_id).await?;
         group.regenerate_invite_code(actor)?;
         self.groups.save(&group).await?;
         self.record(group_id, actor, AuditAction::InviteCodeRegenerated, None)
@@ -346,7 +398,7 @@ impl ManageGroups for GroupUseCase {
         group_id: &GroupId,
         visibility: Visibility,
     ) -> Result<(), GroupServiceError> {
-        let mut group = self.load_as_member(group_id, actor).await?;
+        let (_guard, mut group) = self.begin(actor, group_id).await?;
         let previous = *group.visibility();
         if group.set_visibility(actor, visibility)? {
             self.groups.save(&group).await?;
@@ -370,7 +422,7 @@ impl ManageGroups for GroupUseCase {
         group_id: &GroupId,
         league: &str,
     ) -> Result<(), GroupServiceError> {
-        let mut group = self.load_as_member(group_id, actor).await?;
+        let (_guard, mut group) = self.begin(actor, group_id).await?;
         let league = self.choosable_league(league, Some(group.league())).await?;
         if let Some(previous) = group.set_league(actor, league.clone())? {
             self.groups.save(&group).await?;
@@ -390,22 +442,16 @@ impl ManageGroups for GroupUseCase {
     }
 
     async fn delete(&self, actor: &UserId, group_id: &GroupId) -> Result<(), GroupServiceError> {
-        let group = self.load_as_member(group_id, actor).await?;
+        let (_guard, group) = self.begin(actor, group_id).await?;
         group.authorize_delete(actor)?;
-        self.groups.delete(group_id).await?;
+        self.delete_locked(group_id).await?;
         info!(group_id = %group_id.as_uuid(), "group deleted");
-        self.events.publish(DomainEvent::GroupDeleted {
-            group_id: group_id.clone(),
-        });
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-    use std::sync::Mutex;
-
     use poe_queue_domain::group::value::Access;
     use poe_queue_domain::user::entity::User;
 
@@ -420,15 +466,24 @@ mod tests {
 
     #[async_trait]
     impl GroupRepository for MemGroups {
-        async fn save(&self, group: &Group) -> Result<(), RepoError> {
+        async fn create(&self, group: &Group) -> Result<(), RepoError> {
             self.0
                 .lock()
                 .unwrap()
                 .insert(group.id().clone(), group.clone());
             Ok(())
         }
+        async fn save(&self, group: &Group) -> Result<(), RepoError> {
+            let mut groups = self.0.lock().unwrap();
+            let stored = groups.get_mut(group.id()).ok_or(RepoError::NotFound)?;
+            *stored = group.clone();
+            Ok(())
+        }
         async fn find_by_id(&self, id: &GroupId) -> Result<Option<Group>, RepoError> {
-            Ok(self.0.lock().unwrap().get(id).cloned())
+            let found = self.0.lock().unwrap().get(id).cloned();
+            // Let other tasks run between a load and its save, as a database does.
+            tokio::task::yield_now().await;
+            Ok(found)
         }
         async fn find_by_invite_code(&self, code: &str) -> Result<Option<Group>, RepoError> {
             Ok(self
@@ -836,5 +891,98 @@ mod tests {
 
         uc.delete(&owner, &id).await.unwrap();
         assert_eq!(events.take(), [DomainEvent::GroupDeleted { group_id: id }]);
+    }
+
+    #[tokio::test]
+    async fn concurrent_joins_all_count() {
+        let (uc, groups, _) = setup();
+        let id = uc.create(&UserId::new(), "G", None).await.unwrap();
+        let code = invite_code(&groups, &id).await;
+        let users: Vec<UserId> = (0..3).map(|_| UserId::new()).collect();
+
+        let (a, b, c) = tokio::join!(
+            uc.join(&users[0], &code),
+            uc.join(&users[1], &code),
+            uc.join(&users[2], &code),
+        );
+        for joined in [a, b, c] {
+            assert_eq!(joined.unwrap(), id);
+        }
+        let group = groups.find_by_id(&id).await.unwrap().unwrap();
+        assert_eq!(group.members().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn concurrent_owner_changes_all_apply() {
+        let (uc, groups, _) = setup();
+        let (owner, kicked, left) = (UserId::new(), UserId::new(), UserId::new());
+        let id = uc.create(&owner, "G", None).await.unwrap();
+        let code = invite_code(&groups, &id).await;
+        uc.join(&kicked, &code).await.unwrap();
+        uc.join(&left, &code).await.unwrap();
+
+        let (kick, leave, league, visibility, regenerate) = tokio::join!(
+            uc.kick(&owner, &id, &kicked),
+            uc.leave(&left, &id),
+            uc.set_league(&owner, &id, "Standard"),
+            uc.set_visibility(&owner, &id, Visibility::Public),
+            uc.regenerate_invite_code(&owner, &id),
+        );
+        kick.unwrap();
+        leave.unwrap();
+        league.unwrap();
+        visibility.unwrap();
+        regenerate.unwrap();
+
+        let group = groups.find_by_id(&id).await.unwrap().unwrap();
+        assert_eq!(group.members().len(), 1);
+        assert_eq!(group.league().as_str(), "Standard");
+        assert!(group.is_public());
+        assert_ne!(group.invite_code(), code);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_invite_code_stops_a_join_already_under_way() {
+        let (uc, groups, _) = setup();
+        let owner = UserId::new();
+        let id = uc.create(&owner, "G", None).await.unwrap();
+        let code = invite_code(&groups, &id).await;
+
+        let guard = uc.lock(&id).await;
+        let late = UserId::new();
+        let (joined, ()) = tokio::join!(uc.join(&late, &code), async {
+            let mut group = groups.find_by_id(&id).await.unwrap().unwrap();
+            group.regenerate_invite_code(&owner).unwrap();
+            groups.save(&group).await.unwrap();
+            drop(guard);
+        });
+        assert!(matches!(joined, Err(GroupServiceError::InvalidInviteCode)));
+        assert!(uc.list_for_user(&late).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_deleted_group_stays_deleted() {
+        let (uc, groups, _) = setup();
+        let owner = UserId::new();
+        let id = uc.create(&owner, "G", None).await.unwrap();
+        let code = invite_code(&groups, &id).await;
+        let late = UserId::new();
+
+        let (deleted, regenerated, joined) = tokio::join!(
+            uc.delete(&owner, &id),
+            uc.regenerate_invite_code(&owner, &id),
+            uc.join(&late, &code),
+        );
+        deleted.unwrap();
+        // Either may run before the delete; none may undo it.
+        assert!(matches!(
+            regenerated,
+            Ok(()) | Err(GroupServiceError::NotFound)
+        ));
+        assert!(matches!(
+            joined,
+            Ok(_) | Err(GroupServiceError::InvalidInviteCode)
+        ));
+        assert!(groups.find_by_id(&id).await.unwrap().is_none());
     }
 }

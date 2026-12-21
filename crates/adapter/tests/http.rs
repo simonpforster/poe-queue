@@ -349,6 +349,31 @@ async fn edit_forms_load_on_demand() {
 }
 
 #[tokio::test]
+async fn purchased_entries_cannot_be_edited() {
+    let app = spawn().await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let group = app.create_group(&alice, "Raid").await;
+    let board = app.add_entry(&alice, &group, "Doom Visor", false).await;
+    let edit = between(&board, r#"data-edit=""#, r#"""#).to_string();
+    app.purchase_first(&alice, &board).await;
+
+    let res = app.get(&edit, Some(&alice)).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let res = app
+        .post(
+            &edit,
+            Some(&alice),
+            Via::Fixi,
+            &[("custom_name", "Renamed")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let board = res.text().await.unwrap();
+    assert!(board.contains("undo the purchase first"));
+    assert!(board.contains("Doom Visor") && !board.contains("Renamed"));
+}
+
+#[tokio::test]
 async fn private_groups_are_hidden_and_public_ones_read_only() {
     let app = spawn().await;
     let alice = app.register("Alice", "alice@example.test").await;

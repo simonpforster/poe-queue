@@ -84,7 +84,9 @@ pub async fn handle_login(
     match state.auth.authenticate(req).await {
         Ok(user) => {
             attempt.succeeded();
-            set_session_user(&session, &user).await;
+            if let Err(e) = set_session_user(&session, &user).await {
+                return e.into_response();
+            }
             Redirect::to(next.as_deref().unwrap_or("/dashboard")).into_response()
         }
         Err(e) => {
@@ -129,7 +131,9 @@ pub async fn handle_register(
                 user_id: user.id().clone(),
                 display_name: user.display_name().to_string(),
             };
-            set_session_user(&session, &authenticated).await;
+            if let Err(e) = set_session_user(&session, &authenticated).await {
+                return e.into_response();
+            }
             Redirect::to(next.as_deref().unwrap_or("/dashboard")).into_response()
         }
         Err(e) => {

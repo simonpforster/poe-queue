@@ -66,7 +66,7 @@ impl From<ItemView> for ItemRow {
     fn from(v: ItemView) -> Self {
         Self {
             price: v.price_exalted.map(|ex| format_price(ex, v.price_divine)),
-            price_exact: v.price_exalted.map(|ex| format!("{ex:.2} exalted")),
+            price_exact: v.price_exalted.map(exact_price),
             fallback_icon: catalogue_icon_ref(&v),
             name: v.name,
             base_type: v.base_type,
@@ -119,9 +119,28 @@ impl PriceTag {
     }
 }
 
+/// Prices below this would round to nothing.
+const SMALLEST_SHOWN: f64 = 0.01;
+
+fn is_tiny(n: f64) -> bool {
+    n > 0.0 && n < SMALLEST_SHOWN
+}
+
+/// The price in exalted for a tooltip, e.g. `3.50 exalted`.
+pub(crate) fn exact_price(exalted: f64) -> String {
+    if is_tiny(exalted) {
+        format!("<{SMALLEST_SHOWN} exalted")
+    } else {
+        format!("{exalted:.2} exalted")
+    }
+}
+
 /// Show divines once an item is worth at least one, otherwise exalted.
 pub(crate) fn format_price(exalted: f64, divine: Option<f64>) -> PriceTag {
     fn short(n: f64) -> String {
+        if is_tiny(n) {
+            return format!("<{SMALLEST_SHOWN}");
+        }
         let s = if n >= 100.0 {
             format!("{n:.0}")
         } else if n >= 10.0 {
@@ -136,7 +155,8 @@ pub(crate) fn format_price(exalted: f64, divine: Option<f64>) -> PriceTag {
         }
     }
     match divine {
-        Some(d) if d >= 1.0 => PriceTag {
+        // Infinite when the divine rate is close to zero.
+        Some(d) if d >= 1.0 && d.is_finite() => PriceTag {
             amount: short(d),
             currency: Currency::Divine,
         },
@@ -217,7 +237,7 @@ pub async fn search_items(
 
 #[cfg(test)]
 mod tests {
-    use super::{format_price, Currency};
+    use super::{exact_price, format_price, Currency};
 
     fn tag(exalted: f64, divine: Option<f64>) -> (String, Currency) {
         let t = format_price(exalted, divine);
@@ -238,5 +258,18 @@ mod tests {
         assert_eq!(tag(10.0, None), ("10".to_string(), Currency::Exalted));
         assert_eq!(tag(0.25, None), ("0.25".to_string(), Currency::Exalted));
         assert_eq!(tag(3.0, None), ("3".to_string(), Currency::Exalted));
+    }
+
+    #[test]
+    fn extreme_prices_are_shown_sensibly() {
+        assert_eq!(tag(0.004, None), ("<0.01".to_string(), Currency::Exalted));
+        assert_eq!(tag(0.01, None), ("0.01".to_string(), Currency::Exalted));
+        assert_eq!(tag(0.0, None), ("0".to_string(), Currency::Exalted));
+        assert_eq!(
+            tag(5.0, Some(f64::INFINITY)),
+            ("5".to_string(), Currency::Exalted)
+        );
+        assert_eq!(exact_price(0.004), "<0.01 exalted");
+        assert_eq!(exact_price(3.5), "3.50 exalted");
     }
 }

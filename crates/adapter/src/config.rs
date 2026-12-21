@@ -1,3 +1,5 @@
+const DEFAULT_REFRESH_MINUTES: u64 = 30;
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub database_url: String,
@@ -29,8 +31,9 @@ impl AppConfig {
     }
 
     /// Read settings through `var`, so tests needn't touch the environment.
-    /// Invalid values fall back to their defaults with a warning, except
-    /// `PORT`: a server listening on the wrong port is worse than none.
+    /// Invalid values fall back to their defaults with a warning, except those
+    /// that must not be guessed: the port, and the security settings
+    /// `COOKIE_SECURE` and `TRUSTED_PROXY_HOPS`.
     pub fn from_lookup(var: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let set = |key: &str| {
             var(key)
@@ -47,6 +50,18 @@ impl AppConfig {
                 .map_err(|_| format!("PORT must be a port number, got {p:?}"))?,
             None => 8080,
         };
+        let cookie_secure = match set("COOKIE_SECURE") {
+            Some(v) => parse_bool(&v).ok_or_else(|| {
+                format!("COOKIE_SECURE must be true/false, yes/no, on/off or 1/0, got {v:?}")
+            })?,
+            None => true,
+        };
+        let trusted_proxy_hops = match set("TRUSTED_PROXY_HOPS") {
+            Some(h) => h
+                .parse()
+                .map_err(|_| format!("TRUSTED_PROXY_HOPS must be a whole number, got {h:?}"))?,
+            None => usize::from(cloud_run),
+        };
         Ok(Self {
             database_url: set("DATABASE_URL")
                 .unwrap_or_else(|| "sqlite://data/poe-queue.db?mode=rwc".to_string()),
@@ -57,15 +72,10 @@ impl AppConfig {
                 .unwrap_or_else(|| "https://api.poe2scout.com".to_string()),
             poe_league: set("POE_LEAGUE"),
             price_refresh_minutes: set("PRICE_REFRESH_MINUTES")
-                .and_then(|m| m.parse().ok())
-                .filter(|m| *m > 0)
-                .unwrap_or(30),
-            cookie_secure: set("COOKIE_SECURE")
-                .map(|v| !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"))
-                .unwrap_or(true),
-            trusted_proxy_hops: set("TRUSTED_PROXY_HOPS")
-                .and_then(|h| h.parse().ok())
-                .unwrap_or(usize::from(cloud_run)),
+                .and_then(|m| parse_refresh_minutes(&m))
+                .unwrap_or(DEFAULT_REFRESH_MINUTES),
+            cookie_secure,
+            trusted_proxy_hops,
             public_url: set("PUBLIC_URL").and_then(|u| parse_public_url(&u)),
             trade_url: set("TRADE_URL")
                 .unwrap_or_else(|| "https://www.pathofexile.com".to_string()),
@@ -76,6 +86,26 @@ impl AppConfig {
     pub fn bind_addr(&self) -> String {
         format!("{}:{}", self.host, self.port)
     }
+}
+
+fn parse_bool(raw: &str) -> Option<bool> {
+    match raw.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Limited to `u32` so converting to seconds can't overflow.
+fn parse_refresh_minutes(raw: &str) -> Option<u64> {
+    let minutes = raw.parse::<u32>().ok().filter(|m| *m > 0);
+    if minutes.is_none() {
+        tracing::warn!(
+            value = raw,
+            "PRICE_REFRESH_MINUTES must be a whole number above 0; using {DEFAULT_REFRESH_MINUTES}"
+        );
+    }
+    minutes.map(u64::from)
 }
 
 /// An `http(s)://host[:port][/path]` origin without a trailing slash; anything
@@ -148,6 +178,46 @@ mod tests {
         ])
         .unwrap();
         assert_eq!((c.host.as_str(), c.trusted_proxy_hops), ("127.0.0.1", 2));
+    }
+
+    #[test]
+    fn cookie_secure_accepts_only_booleans() {
+        for (value, expected) in [
+            ("true", true),
+            ("1", true),
+            ("Yes", true),
+            ("on", true),
+            ("FALSE", false),
+            ("0", false),
+            ("no", false),
+            ("off", false),
+        ] {
+            let c = config(&[("COOKIE_SECURE", value)]).unwrap();
+            assert_eq!(c.cookie_secure, expected, "{value}");
+        }
+        let err = config(&[("COOKIE_SECURE", "flase")]).unwrap_err();
+        assert!(err.contains("COOKIE_SECURE"), "{err}");
+    }
+
+    #[test]
+    fn trusted_proxy_hops_must_be_a_number() {
+        for bad in ["one", "-1"] {
+            let err = config(&[("TRUSTED_PROXY_HOPS", bad)]).unwrap_err();
+            assert!(err.contains("TRUSTED_PROXY_HOPS"), "{err}");
+        }
+    }
+
+    #[test]
+    fn invalid_refresh_minutes_use_the_default() {
+        let minutes = |v| {
+            config(&[("PRICE_REFRESH_MINUTES", v)])
+                .unwrap()
+                .price_refresh_minutes
+        };
+        assert_eq!(minutes("5"), 5);
+        for bad in ["0", "-5", "soon", "18446744073709551615"] {
+            assert_eq!(minutes(bad), 30, "{bad}");
+        }
     }
 
     #[test]

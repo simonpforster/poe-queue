@@ -9,6 +9,8 @@ use poe_queue_adapter::config::AppConfig;
 use poe_queue_adapter::inbound::jobs;
 use poe_queue_adapter::{build_app, connect_database};
 
+const SESSION_CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
 /// Cloud Run allows 10 seconds between SIGTERM and SIGKILL; leave time to
 /// close the database after open requests finish.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(7);
@@ -52,6 +54,11 @@ async fn main() {
         refresh_every,
     );
     jobs::spawn_rate_limit_sweep(app.limits.clone());
+    let session_cleanup = jobs::spawn_session_cleanup(
+        app.sessions.clone(),
+        SESSION_CLEANUP_INTERVAL,
+        app.shutdown.subscribe(),
+    );
 
     let bind_addr = config.bind_addr();
     let listener = TcpListener::bind(&bind_addr).await.expect("failed to bind");
@@ -86,6 +93,9 @@ async fn main() {
     tokio::select! {
         result = server => result.expect("server error"),
         () = drain_deadline => tracing::warn!("requests still open after {DRAIN_TIMEOUT:?}; closing anyway"),
+    }
+    if let Err(e) = session_cleanup.await {
+        tracing::error!(error = %e, "session cleanup crashed");
     }
     pool.close().await;
     tracing::info!("stopped");
