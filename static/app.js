@@ -73,10 +73,12 @@
     if (!styled) {
       var st = document.createElement("style");
       // While dragging, outline the lists and give empty ones room to drop into.
-      st.textContent = ".gu-mirror{position:fixed!important;margin:0!important;z-index:9999!important;opacity:.8;list-style:none}.gu-hide{display:none!important}.gu-unselectable{user-select:none!important}.gu-transit{opacity:.2}.gu-unselectable [data-sortable]{min-height:3rem;outline:1px dashed var(--fg-dim);outline-offset:2px}";
+      st.textContent = ".gu-mirror{position:fixed!important;margin:0!important;z-index:9999!important;opacity:.8;list-style:none}.gu-hide{display:none!important}.gu-unselectable{user-select:none!important}.gu-transit{opacity:.2}.gu-unselectable,.gu-unselectable *{cursor:grabbing!important}.gu-unselectable [data-sortable]{min-height:3rem;outline:1px dashed var(--fg-dim);outline-offset:2px}";
       document.head.appendChild(st);
       styled = true;
     }
+    // Set here, not in the HTML: without JS there is nothing to drag.
+    document.querySelectorAll(".drag-handle").forEach(function(h){ h.title = "Drag to move"; });
     drake = window.dragula(lists, {
       moves: function(el, source, handle){ return !!(handle && handle.closest(".drag-handle")); },
       accepts: function(el, target, source){

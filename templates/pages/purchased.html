@@ -20,7 +20,7 @@
   {% else %}
   <ul class="list">
     {% for e in purchased %}
-    <li class="entry purchased">{% call entry::main(e) %}{% endcall %}</li>
+    <li class="entry purchased">{% call entry::main(e, false) %}{% endcall %}</li>
     {% endfor %}
   </ul>
   {% endif %}

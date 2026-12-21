@@ -71,8 +71,10 @@
     .entry-actions>form{display:inline-flex;gap:0.25rem;flex-wrap:wrap}
     .pos{color:var(--fg-dim);font-variant-numeric:tabular-nums;min-width:1.25rem;text-align:right}
     .purchased .entry-name{text-decoration:line-through;color:var(--purchased)}
-    .drag-handle{display:none;cursor:grab;color:var(--fg-dim);padding:0 0.25rem;user-select:none;touch-action:none}
-    .js .drag-handle{display:inline}
+    .drag-handle{flex:none;width:32px;height:32px}
+    .js .drag-handle{cursor:grab;user-select:none;touch-action:none}
+    {#- Presses land on the handle, so the browser never drags the image itself. #}
+    .js .drag-handle>*{pointer-events:none}
     details.edit{width:100%}
     details.edit form{margin-top:0.5rem}
     summary{cursor:pointer}

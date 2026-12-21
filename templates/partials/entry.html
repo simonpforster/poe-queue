@@ -1,7 +1,7 @@
-{#- Shared entry markup: icon, name, details and price. -#}
+{#- Shared entry markup: icon (the drag handle if can_move), name, details and price. -#}
 {%- import "partials/item_icon.html" as icons -%}
-{%- macro main(e) -%}
-{% call icons::icon(e.icon_url, e.fallback_icon) %}{% endcall %}
+{%- macro main(e, can_move) -%}
+{% if can_move %}<span class="drag-handle" aria-hidden="true">{% endif %}{% call icons::icon(e.icon_url, e.fallback_icon) %}{% endcall %}{% if can_move %}</span>{% endif %}
 <div class="entry-main">
   <strong class="entry-name">{{ e.display_name }}</strong>
   {%- if let Some(n) = e.item_name %} <span class="dim small">{{ n }}</span>{% else if let Some(b) = e.base_type %} <span class="dim small">{{ b }}</span>{% endif %}

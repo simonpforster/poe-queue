@@ -67,7 +67,7 @@ Path of Exile 2 players — especially those playing in groups or guilds — nee
   - Position (integer, contiguous)
   - Status: Queued or Purchased
   - Added-by user reference
-- **Drag-and-drop** via Dragula: reorder the queue, or drag an entry between the queue, staging and purchased (dropped at a chosen queue position; staging and purchased are unordered, see ADR 0007)
+- **Drag-and-drop** via Dragula: reorder the queue, or drag an entry by its image between the queue, staging and purchased (dropped at a chosen queue position; staging and purchased are unordered, see ADR 0007)
 - Mark items as purchased (visual strikethrough, moved to bottom)
 - Remove items from queue
 
@@ -225,6 +225,6 @@ Follow-ups after Phase 6, roughly in priority order.
 - [x] **Item images from trade listings** (issues #25, #26). 21/20 gem entries, the craft-versus-buy panel and trade-linked custom entries show the item's image from their cached trade search; trade-linked entries also name the unique they list (see ADR 0011, ADR 0012).
 - [x] **Every entry has an image, and keeps it.** Entries store the last image a lookup found, custom names borrow a matching catalogue item's, and anything else shows a category icon or a placeholder (see ADR 0013).
 - [ ] **Crystallised Corruption as a second 21/20 method.** Corrupt a 20/20 (or 20/23) five-socket gem once, then corrupt it again with Crystallised Corruption. Needs its odds of +1 level and what failure costs before it can be modelled (ADR 0011).
-- [ ] **Browser QA pass.** Drag-and-drop reordering, in-place board swaps and live updates between two signed-in members have only been tested over HTTP and WebSocket from code, not in a browser. Check desktop and mobile (touch drag uses the handle).
+- [ ] **Browser QA pass.** Drag-and-drop reordering, in-place board swaps and live updates between two signed-in members have only been tested over HTTP and WebSocket from code, not in a browser. Check desktop and mobile (touch drag uses the item image).
 - [ ] **Deployment.** Target: Google Cloud Run. Done: Cloud Run detection (bind address, proxy hops), graceful shutdown on SIGTERM, `/healthz`, plain-text logs, deploy steps in the README. Left: persistent storage for the SQLite database, then deploy. Original notes: pick a host and deploy. The app must run as a single instance: the per-group queue lock and the live-update broadcaster are in-process, and SQLite is a local file. That means one instance with a persistent disk (e.g. Cloud Run with a mounted volume and max instances = 1, or a small VM). Needs HTTPS in front, so `COOKIE_SECURE` stays on; set `TRUSTED_PROXY_HOPS` to match the proxy.
 - [ ] **poe.ninja as a second price source** (optional). ADR 0003 lists it as a complement; only worth adding if PoE2 Scout's coverage turns out to have gaps.

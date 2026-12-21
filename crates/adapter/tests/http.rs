@@ -362,6 +362,10 @@ async fn private_groups_are_hidden_and_public_ones_read_only() {
         assert!(res.text().await.unwrap().contains("Page not found"));
     }
 
+    let board = app.add_entry(&alice, &group, "Alpha", false).await;
+    let handle = r#"<span class="drag-handle" aria-hidden="true"><svg class="item-icon""#;
+    assert!(board.contains(handle), "members drag an entry by its icon");
+
     app.post(
         &format!("{path}/visibility"),
         Some(&alice),
@@ -372,6 +376,8 @@ async fn private_groups_are_hidden_and_public_ones_read_only() {
     let page = app.page(&path, None).await;
     assert!(page.contains("read-only"));
     assert!(!page.contains("Invite code"), "invite code stays private");
+    assert!(page.contains(r#"class="item-icon""#));
+    assert!(!page.contains(r#"class="drag-handle""#) && !page.contains("data-move-url"));
 
     let res = app
         .post(
