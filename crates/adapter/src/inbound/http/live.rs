@@ -96,6 +96,7 @@ async fn run(
     }
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await; // completes immediately
+    let mut shutdown = state.shutdown.clone();
 
     loop {
         tokio::select! {
@@ -132,6 +133,16 @@ async fn run(
                 Some(Ok(Message::Close(_)) | Err(_)) | None => break,
                 Some(Ok(_)) => {}
             },
+            // "Going away": the client reconnects with its usual backoff,
+            // reaching whichever instance is serving by then.
+            () = stopping(&mut shutdown) => {
+                let frame = CloseFrame {
+                    code: axum::extract::ws::close_code::AWAY,
+                    reason: "server restarting".into(),
+                };
+                let _ = socket.send(Message::Close(Some(frame))).await;
+                break;
+            }
             _ = ping.tick() => {
                 if socket.send(Message::Ping(Default::default())).await.is_err() {
                     break;
@@ -139,6 +150,11 @@ async fn run(
             }
         }
     }
+}
+
+/// Resolves once the server starts shutting down.
+async fn stopping(shutdown: &mut tokio::sync::watch::Receiver<bool>) {
+    let _ = shutdown.wait_for(|stopping| *stopping).await;
 }
 
 async fn close_reload(socket: &mut WebSocket, reason: &'static str) {

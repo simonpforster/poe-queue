@@ -62,6 +62,8 @@ pub struct App {
     pub router: Router,
     pub items: Arc<ItemUseCase>,
     pub limits: Arc<AuthLimits>,
+    /// Send `true` when shutting down, to close live sockets.
+    pub shutdown: tokio::sync::watch::Sender<bool>,
 }
 
 /// Composition root: wire every port to its adapter and build the router.
@@ -135,6 +137,8 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
 
     let limits = Arc::new(AuthLimits::new());
 
+    let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
+
     // Build state
     let app_state = AppState {
         auth: auth_use_case,
@@ -144,6 +148,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
         queue: queue_use_case,
         events,
         limits: limits.clone(),
+        shutdown: shutdown_rx,
         trusted_proxy_hops: config.trusted_proxy_hops,
         invite_base: config.public_url.clone().unwrap_or_default(),
     };
@@ -152,5 +157,6 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
         router: build_router(app_state).layer(session_layer),
         items: item_use_case,
         limits,
+        shutdown,
     })
 }

@@ -104,3 +104,16 @@ async fn losing_access_closes_the_socket_for_a_reload() {
         Pushed::Closed(4001)
     ));
 }
+
+#[tokio::test]
+async fn shutting_down_closes_sockets_so_clients_reconnect() {
+    let app = spawn().await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let group = app.create_group(&alice, "Raid").await;
+    let mut ws = app.connect_ws(&group, Some(&alice), None).await.unwrap();
+    next_html(&mut ws).await;
+
+    app.shutdown.send(true).unwrap();
+    // 1001 "going away": the client retries with backoff rather than reloading.
+    assert!(matches!(next_push(&mut ws).await, Pushed::Closed(1001)));
+}

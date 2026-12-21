@@ -1,4 +1,6 @@
+use std::io::IsTerminal;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
@@ -7,15 +9,28 @@ use poe_queue_adapter::config::AppConfig;
 use poe_queue_adapter::inbound::jobs;
 use poe_queue_adapter::{build_app, connect_database};
 
+/// Cloud Run allows 10 seconds between SIGTERM and SIGKILL; leave time to
+/// close the database after open requests finish.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(7);
+
 #[tokio::main]
 async fn main() {
     dotenvy::dotenv().ok();
 
+    // Colours only on a terminal: log collectors such as Cloud Logging would
+    // show the escape codes.
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
+        .with_ansi(std::io::stdout().is_terminal())
         .init();
 
-    let config = AppConfig::from_env();
+    let config = match AppConfig::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!("invalid configuration: {e}");
+            std::process::exit(2);
+        }
+    };
 
     // Ensure data directory exists for SQLite
     std::fs::create_dir_all("data").ok();
@@ -23,7 +38,7 @@ async fn main() {
     let pool = connect_database(&config.database_url)
         .await
         .expect("failed to open database");
-    let app = build_app(&config, pool)
+    let app = build_app(&config, pool.clone())
         .await
         .expect("failed to set up the app");
 
@@ -33,16 +48,60 @@ async fn main() {
     jobs::spawn_rate_limit_sweep(app.limits.clone());
 
     let bind_addr = config.bind_addr();
+    let listener = TcpListener::bind(&bind_addr).await.expect("failed to bind");
     tracing::info!("listening on {}", bind_addr);
 
-    let listener = TcpListener::bind(&bind_addr).await.expect("failed to bind");
+    // On SIGTERM (a redeploy or scale-in) or Ctrl+C: stop accepting, close
+    // live sockets, let open requests finish, then close the database so
+    // SQLite checkpoints its write-ahead log.
+    let (stopping_tx, mut stopping) = tokio::sync::watch::channel(false);
+    let shutdown = app.shutdown.clone();
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        tracing::info!("shutting down");
+        let _ = shutdown.send(true);
+        let _ = stopping_tx.send(true);
+    });
 
     // Peer addresses feed the auth rate limits.
-    axum::serve(
+    let mut graceful = stopping.clone();
+    let server = axum::serve(
         listener,
         app.router
             .into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .await
-    .expect("server error");
+    .with_graceful_shutdown(async move {
+        let _ = graceful.wait_for(|s| *s).await;
+    });
+    let drain_deadline = async {
+        let _ = stopping.wait_for(|s| *s).await;
+        tokio::time::sleep(DRAIN_TIMEOUT).await;
+    };
+    tokio::select! {
+        result = server => result.expect("server error"),
+        () = drain_deadline => tracing::warn!("requests still open after {DRAIN_TIMEOUT:?}; closing anyway"),
+    }
+    pool.close().await;
+    tracing::info!("stopped");
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
 }

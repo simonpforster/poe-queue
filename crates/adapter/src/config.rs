@@ -1,3 +1,4 @@
+#[derive(Debug, Clone)]
 pub struct AppConfig {
     pub database_url: String,
     pub host: String,
@@ -18,37 +19,50 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
-    pub fn from_env() -> Self {
-        Self {
-            database_url: std::env::var("DATABASE_URL")
-                .unwrap_or_else(|_| "sqlite://data/poe-queue.db?mode=rwc".to_string()),
-            host: std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string()),
-            port: std::env::var("PORT")
-                .ok()
-                .and_then(|p| p.parse().ok())
-                .unwrap_or(8080),
-            poe2scout_url: std::env::var("POE2SCOUT_URL")
-                .unwrap_or_else(|_| "https://api.poe2scout.com".to_string()),
-            poe_league: std::env::var("POE_LEAGUE")
-                .ok()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty()),
-            price_refresh_minutes: std::env::var("PRICE_REFRESH_MINUTES")
-                .ok()
+    pub fn from_env() -> Result<Self, String> {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    /// Read settings through `var`, so tests needn't touch the environment.
+    /// Invalid values fall back to their defaults with a warning, except
+    /// `PORT`: a server listening on the wrong port is worse than none.
+    pub fn from_lookup(var: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let set = |key: &str| {
+            var(key)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        // Cloud Run sets K_SERVICE. Its front end proxies every request and
+        // appends the client address to X-Forwarded-For, and the container
+        // must listen on all interfaces.
+        let cloud_run = set("K_SERVICE").is_some();
+        let port = match set("PORT") {
+            Some(p) => p
+                .parse()
+                .map_err(|_| format!("PORT must be a port number, got {p:?}"))?,
+            None => 8080,
+        };
+        Ok(Self {
+            database_url: set("DATABASE_URL")
+                .unwrap_or_else(|| "sqlite://data/poe-queue.db?mode=rwc".to_string()),
+            host: set("HOST")
+                .unwrap_or_else(|| if cloud_run { "0.0.0.0" } else { "127.0.0.1" }.to_string()),
+            port,
+            poe2scout_url: set("POE2SCOUT_URL")
+                .unwrap_or_else(|| "https://api.poe2scout.com".to_string()),
+            poe_league: set("POE_LEAGUE"),
+            price_refresh_minutes: set("PRICE_REFRESH_MINUTES")
                 .and_then(|m| m.parse().ok())
                 .filter(|m| *m > 0)
                 .unwrap_or(30),
-            cookie_secure: std::env::var("COOKIE_SECURE")
-                .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no"))
+            cookie_secure: set("COOKIE_SECURE")
+                .map(|v| !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"))
                 .unwrap_or(true),
-            trusted_proxy_hops: std::env::var("TRUSTED_PROXY_HOPS")
-                .ok()
-                .and_then(|h| h.trim().parse().ok())
-                .unwrap_or(0),
-            public_url: std::env::var("PUBLIC_URL")
-                .ok()
-                .and_then(|u| parse_public_url(&u)),
-        }
+            trusted_proxy_hops: set("TRUSTED_PROXY_HOPS")
+                .and_then(|h| h.parse().ok())
+                .unwrap_or(usize::from(cloud_run)),
+            public_url: set("PUBLIC_URL").and_then(|u| parse_public_url(&u)),
+        })
     }
 
     pub fn bind_addr(&self) -> String {
@@ -81,7 +95,52 @@ pub fn parse_public_url(raw: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_public_url;
+    use std::collections::HashMap;
+
+    use super::{parse_public_url, AppConfig};
+
+    fn config(vars: &[(&str, &str)]) -> Result<AppConfig, String> {
+        let vars: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        AppConfig::from_lookup(|k| vars.get(k).cloned())
+    }
+
+    #[test]
+    fn defaults_suit_a_local_run() {
+        let c = config(&[]).unwrap();
+        assert_eq!(c.bind_addr(), "127.0.0.1:8080");
+        assert_eq!(c.trusted_proxy_hops, 0);
+        assert!(c.cookie_secure);
+    }
+
+    #[test]
+    fn port_comes_from_the_environment_and_must_be_valid() {
+        assert_eq!(config(&[("PORT", "9000")]).unwrap().port, 9000);
+        assert_eq!(
+            config(&[("PORT", " ")]).unwrap().port,
+            8080,
+            "blank is unset"
+        );
+        assert!(config(&[("PORT", "http")]).unwrap_err().contains("PORT"));
+        assert!(config(&[("PORT", "70000")]).is_err());
+    }
+
+    #[test]
+    fn cloud_run_listens_everywhere_behind_one_proxy() {
+        let c = config(&[("K_SERVICE", "poe-queue"), ("PORT", "8080")]).unwrap();
+        assert_eq!(c.bind_addr(), "0.0.0.0:8080");
+        assert_eq!(c.trusted_proxy_hops, 1);
+        // Explicit settings still win.
+        let c = config(&[
+            ("K_SERVICE", "poe-queue"),
+            ("HOST", "127.0.0.1"),
+            ("TRUSTED_PROXY_HOPS", "2"),
+        ])
+        .unwrap();
+        assert_eq!((c.host.as_str(), c.trusted_proxy_hops), ("127.0.0.1", 2));
+    }
 
     #[test]
     fn public_url_is_an_http_origin_without_trailing_slash() {

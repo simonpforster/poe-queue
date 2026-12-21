@@ -27,6 +27,8 @@ pub struct TestApp {
     http: reqwest::Client,
     /// The app's database, for tests that need to break or inspect it.
     pub db: sqlx::SqlitePool,
+    /// Send `true` to start shutting down, as SIGTERM does.
+    pub shutdown: tokio::sync::watch::Sender<bool>,
     _dir: tempfile::TempDir,
 }
 
@@ -67,6 +69,7 @@ pub async fn spawn_with(configure: impl FnOnce(&mut AppConfig)) -> TestApp {
     let app = build_app(&config, pool.clone()).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let shutdown = app.shutdown.clone();
     tokio::spawn(async move {
         axum::serve(
             listener,
@@ -84,6 +87,7 @@ pub async fn spawn_with(configure: impl FnOnce(&mut AppConfig)) -> TestApp {
             .build()
             .unwrap(),
         db: pool,
+        shutdown,
         _dir: dir,
     }
 }
