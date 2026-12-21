@@ -1,15 +1,18 @@
 use chrono::{DateTime, Utc};
 
-use super::value::{Position, QueueItemId, QueueStatus};
+use super::value::{EntryDetails, Position, QueueItemId, QueueStatus};
 use crate::group::value::GroupId;
 use crate::item::value::PoeItemId;
 use crate::user::value::UserId;
 
+/// One entry in a group's queue or staging area. State changes go through
+/// [`super::aggregate::GroupQueue`], which owns the ordering invariants.
 #[derive(Debug, Clone)]
 pub struct QueueItem {
     id: QueueItemId,
     group_id: GroupId,
-    poe_item_id: PoeItemId,
+    /// `None` for custom entries (e.g. rares) identified only by their name.
+    poe_item_id: Option<PoeItemId>,
     custom_name: Option<String>,
     trade_link: Option<String>,
     position: Option<Position>,
@@ -21,25 +24,25 @@ pub struct QueueItem {
 }
 
 impl QueueItem {
-    pub fn stage(
+    pub(super) fn new(
         group_id: GroupId,
-        poe_item_id: PoeItemId,
+        poe_item_id: Option<PoeItemId>,
         added_by: UserId,
-        custom_name: Option<String>,
-        trade_link: Option<String>,
-        notes: Option<String>,
+        details: EntryDetails,
+        status: QueueStatus,
+        position: Option<Position>,
     ) -> Self {
         let now = Utc::now();
         Self {
             id: QueueItemId::new(),
             group_id,
             poe_item_id,
-            custom_name,
-            trade_link,
-            position: None,
-            status: QueueStatus::Staged,
+            custom_name: details.custom_name,
+            trade_link: details.trade_link,
+            position,
+            status,
             added_by,
-            notes,
+            notes: details.notes,
             created_at: now,
             updated_at: now,
         }
@@ -49,7 +52,7 @@ impl QueueItem {
     pub fn reconstitute(
         id: QueueItemId,
         group_id: GroupId,
-        poe_item_id: PoeItemId,
+        poe_item_id: Option<PoeItemId>,
         custom_name: Option<String>,
         trade_link: Option<String>,
         position: Option<Position>,
@@ -74,35 +77,25 @@ impl QueueItem {
         }
     }
 
-    pub fn promote_to_queue(&mut self, position: Position) {
-        self.status = QueueStatus::Queued;
-        self.position = Some(position);
-        self.updated_at = Utc::now();
+    pub(super) fn set_status(&mut self, status: QueueStatus, position: Option<Position>) {
+        self.status = status;
+        self.position = position;
+        self.touch();
     }
 
-    pub fn demote_to_staging(&mut self) {
-        self.status = QueueStatus::Staged;
-        self.position = None;
-        self.updated_at = Utc::now();
+    /// Renumbering doesn't count as a user edit, so `updated_at` is unchanged.
+    pub(super) fn set_position(&mut self, position: Option<Position>) {
+        self.position = position;
     }
 
-    pub fn mark_purchased(&mut self) {
-        self.status = QueueStatus::Purchased;
-        self.updated_at = Utc::now();
+    pub(super) fn set_details(&mut self, details: EntryDetails) {
+        self.custom_name = details.custom_name;
+        self.trade_link = details.trade_link;
+        self.notes = details.notes;
+        self.touch();
     }
 
-    pub fn reposition(&mut self, new_position: Position) {
-        self.position = Some(new_position);
-        self.updated_at = Utc::now();
-    }
-
-    pub fn set_trade_link(&mut self, link: Option<String>) {
-        self.trade_link = link;
-        self.updated_at = Utc::now();
-    }
-
-    pub fn set_custom_name(&mut self, name: Option<String>) {
-        self.custom_name = name;
+    fn touch(&mut self) {
         self.updated_at = Utc::now();
     }
 
@@ -114,8 +107,8 @@ impl QueueItem {
         &self.group_id
     }
 
-    pub fn poe_item_id(&self) -> &PoeItemId {
-        &self.poe_item_id
+    pub fn poe_item_id(&self) -> Option<&PoeItemId> {
+        self.poe_item_id.as_ref()
     }
 
     pub fn custom_name(&self) -> Option<&str> {

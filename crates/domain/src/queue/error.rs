@@ -1,9 +1,22 @@
 use thiserror::Error;
 
-#[derive(Debug, Error)]
+use super::value::QueueStatus;
+
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum QueueError {
-    #[error("queue item not found")]
+    #[error("queue entry not found")]
     NotFound,
-    #[error("item is already in queue")]
-    AlreadyQueued,
+    #[error("can't {action}: the item is {from}")]
+    InvalidTransition {
+        from: QueueStatus,
+        action: &'static str,
+    },
+    #[error("choose an item or enter a name")]
+    MissingItem,
+    #[error("name must be at most {max} characters")]
+    CustomNameTooLong { max: usize },
+    #[error("notes must be at most {max} characters")]
+    NotesTooLong { max: usize },
+    #[error("trade link must be an http(s) URL of at most {max} characters")]
+    InvalidTradeLink { max: usize },
 }
