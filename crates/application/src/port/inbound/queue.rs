@@ -41,8 +41,57 @@ pub struct EntryView {
     /// Craft versus buy, for queued and staged entries named like
     /// `Spark 21/20` (ADR 0011). Uses cached trade prices only.
     pub gem_craft: Option<GemCraftView>,
+    /// What the entry is worth, when anything prices it.
+    pub value: Option<EntryValue>,
     pub added_by_name: String,
     pub updated_at: DateTime<Utc>,
+}
+
+/// An entry's value in exalted, and where it comes from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EntryValue {
+    pub exalted: f64,
+    /// The same value in Divine Orbs, when the divine rate is known.
+    pub divine: Option<f64>,
+    pub source: ValueSource,
+}
+
+/// Where an entry's value comes from, in order of preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueSource {
+    /// The catalogue item's price.
+    Catalogue,
+    /// Trade listings of a 21/20 gem.
+    Market,
+    /// The expected cost of crafting a 21/20 gem, when nobody sells one.
+    Craft,
+}
+
+impl EntryValue {
+    /// The catalogue price; else, for a 21/20 gem, the market price, then
+    /// the expected craft cost (ADR 0011).
+    pub fn of(item: Option<&ItemView>, gem: Option<&GemCraftView>) -> Option<Self> {
+        if let Some(i) = item {
+            if let Some(exalted) = i.price_exalted {
+                return Some(Self {
+                    exalted,
+                    divine: i.price_divine,
+                    source: ValueSource::Catalogue,
+                });
+            }
+        }
+        let gem = gem?;
+        let (exalted, source) = match (&gem.buy, &gem.estimate) {
+            (Some(b), _) => (b.exalted, ValueSource::Market),
+            (None, Some(e)) => (e.expected_cost, ValueSource::Craft),
+            (None, None) => return None,
+        };
+        Some(Self {
+            exalted,
+            divine: gem.divine_rate.map(|r| exalted / r),
+            source,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -53,10 +102,10 @@ pub struct BoardView {
     pub queued: Vec<EntryView>,
     pub staged: Vec<EntryView>,
     pub purchased: Vec<EntryView>,
-    /// Sum of priced queued entries, in exalted.
+    /// Sum of queued entries' values, in exalted.
     pub queued_total_exalted: f64,
     pub queued_total_divine: Option<f64>,
-    /// Queued entries without a price (custom entries or unpriced items).
+    /// Queued entries without a value (custom entries or unpriced items).
     pub queued_unpriced: usize,
     pub can_modify: bool,
 }

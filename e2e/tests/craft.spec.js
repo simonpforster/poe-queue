@@ -86,7 +86,23 @@ test("a 21/20 gem in the queue shows craft versus buy once priced", async ({ pag
   await expect(note).toContainText("buy 5");
   await expect(note).toContainText("craft ~7.85");
   await expect(note.locator("strong")).toHaveText("buy");
-  await note.getByRole("link", { name: "details" }).click();
+
+  // The entry is valued at the market price, and counts in the total.
+  const arc = page.locator("#queue-list li").filter({ hasText: "Arc 21/20" });
+  await expect(arc.locator(".price").first()).toHaveText(/^\s*5\s*$/);
+  await expect(arc.locator(".price img").first()).toHaveAttribute("alt", "divine");
+  await expect(page.locator("#queue")).toContainText("Total 5");
+
+  // Nobody sells Herald of Ice, so it falls back to the expected craft cost.
+  await page.evaluate(() => { document.querySelector("#add details.edit").open = true; });
+  await page.fill("#custom_name", "Herald of Ice 21/20");
+  await page.locator("#add").getByRole("button", { name: "Add to queue" }).click();
+  const herald = page.locator("#queue-list li").filter({ hasText: "Herald of Ice 21/20" });
+  await expect(herald.locator(".gem-craft")).toContainText("Nobody is selling one");
+  await expect(herald.locator(".price").first()).toHaveText(/^\s*~\d/);
+  await expect(herald.locator(".price").first()).toHaveAttribute("title", /expected craft cost/);
+
+  await note.first().getByRole("link", { name: "details" }).click();
   await expect(page).toHaveURL(/\/items\?gem=Arc&league=E2E%20League#craft$/);
   await expect(page.locator("#gem-craft .verdict")).toContainText("Buy it");
 });
