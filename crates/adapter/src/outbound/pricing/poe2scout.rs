@@ -14,6 +14,7 @@ use tokio::sync::Mutex;
 use poe_queue_application::port::outbound::pricing::{
     ExternalLeague, ExternalPricedItem, PricingError, PricingService,
 };
+use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
 
 const MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(500);
@@ -145,6 +146,7 @@ impl ItemDto {
         let icon_url = self
             .icon_url
             .map(|u| u.replacen("poecdn.com//", "poecdn.com/", 1))
+            .filter(|u| ItemIcon::parse(u).is_some())
             .unwrap_or_default();
         let price_exalted = self.current_price.filter(|p| p.is_finite() && *p > 0.0);
         Some(match self.api_id {
@@ -199,7 +201,7 @@ mod tests {
        "ApiId":"divine","BaseItemTypeId":"Metadata/Items/Currency/CurrencyModValues",
        "CurrentPrice":"310.5","IconUrl":"https://web.poecdn.com//gen/image/y/Divine.png"},
       {"ItemId":105,"CategoryApiId":"armour","Text":"Demigod's Virtue Golden Visage",
-       "Name":"Demigod's Virtue","Type":"Golden Visage","ApiId":null,"CurrentPrice":0,"IconUrl":null},
+       "Name":"Demigod's Virtue","Type":"Golden Visage","ApiId":null,"CurrentPrice":0,"IconUrl":"https://evil.test/x.png"},
       {"ItemId":"4265","CategoryApiId":"currency","Text":"Currency","ApiId":"sep","CurrentPrice":0,"IconUrl":null}
     ]"#;
 
@@ -233,7 +235,7 @@ mod tests {
 
         let unpriced = &items[2];
         assert_eq!(unpriced.price_exalted, None, "a 0 price means no price");
-        assert_eq!(unpriced.icon_url, "");
+        assert_eq!(unpriced.icon_url, "", "only the game's image server");
     }
 
     #[test]
