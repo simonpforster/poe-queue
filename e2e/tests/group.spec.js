@@ -1,0 +1,269 @@
+// One group's life in the browser: queueing from search, every entry action,
+// drag-and-drop, deferred content (ADR 0004), invite links, live updates
+// between two members (ADR 0008), and the same flows without JavaScript.
+// Steps build on each other, so they run in order.
+const { test, expect } = require("@playwright/test");
+
+test.describe.configure({ mode: "serial" });
+
+const stamp = Date.now();
+const aliceEmail = `alice${stamp}@example.test`;
+const PASSWORD = "password123";
+
+/** @type {import('@playwright/test').Page} */ let a; // Alice, desktop
+/** @type {import('@playwright/test').Page} */ let b; // Bob, phone
+let groupUrl;
+let problems = [];
+
+function watch(page, who) {
+  page.on("pageerror", (e) => problems.push(`${who}: ${e.message}`));
+  page.on("console", (m) => m.type() === "error" && problems.push(`${who} console: ${m.text()}`));
+}
+
+async function register(page, name, email) {
+  await page.goto("/register");
+  await page.fill("#display_name", name);
+  await page.fill("#email", email);
+  await page.fill("#password", PASSWORD);
+  await Promise.all([page.waitForURL(/\/dashboard$/), page.click("button[type=submit]")]);
+}
+
+/** fixi and app.js load after first paint; wait until they're running. */
+async function jsReady(page) {
+  await expect(page.locator("html.js")).toHaveCount(1);
+  await page.waitForFunction(() => document.readyState === "complete");
+}
+
+/** fixi animates swaps with a view transition, whose overlay takes pointer
+ * input until it ends (~250ms). Wait before pointer gestures like dragging. */
+const settle = (page) => page.waitForTimeout(500);
+
+const queueNames = (page) => page.locator("#queue-list li.entry .entry-name").allTextContents();
+const queueEntry = (page, i) => page.locator("#queue-list li.entry").nth(i);
+
+async function addCustom(page, name, button) {
+  await page.evaluate(() => { document.querySelector("#add details.edit").open = true; });
+  await page.fill("#custom_name", name);
+  await page.locator("#add").getByRole("button", { name: button }).click();
+}
+
+test.beforeAll(async ({ browser, request }) => {
+  // The app fetches the catalogue from the stub just after it starts.
+  await expect
+    .poll(async () => (await request.get("/items?q=divine")).text(), { timeout: 30_000 })
+    .toContain("Divine Orb");
+
+  const alice = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+  await alice.grantPermissions(["clipboard-read", "clipboard-write"]);
+  a = await alice.newPage();
+  watch(a, "alice");
+  const bob = await browser.newContext({ viewport: { width: 420, height: 860 }, isMobile: true, hasTouch: true });
+  b = await bob.newPage();
+  watch(b, "bob");
+
+  await register(a, "Alice", aliceEmail);
+  await a.fill('input[name="name"]', "Raid Shopping");
+  await Promise.all([a.waitForURL(/\/groups\//), a.click('form[action="/groups"] button[type=submit]')]);
+  groupUrl = a.url().split("#")[0];
+  await jsReady(a);
+});
+
+test.afterAll(() => {
+  expect(problems, "browser errors").toEqual([]);
+});
+
+test("activity log is deferred and loads after first paint", async ({ request }) => {
+  // The served HTML has only a placeholder; the browser then fetches it.
+  const html = await (await a.context().request.get(groupUrl)).text();
+  expect(html).toContain('fx-trigger="fx:inited"');
+  expect(html).not.toContain("created the group");
+  await expect(a.locator("#activity li").first()).toContainText("created the group");
+  await expect(a.locator("#activity[fx-action]")).toHaveCount(0);
+});
+
+test("search shows priced results with currency icons", async () => {
+  await a.fill('input[name="q"]', "divine");
+  const row = a.locator("#add-results li.item", { hasText: "Divine Orb" });
+  await expect(row).toBeVisible();
+  const cur = row.locator("img.cur");
+  await expect(cur).toHaveAttribute("alt", /^(divine|exalted)$/);
+  // Item icons come from the stub and must actually load.
+  await expect
+    .poll(() => row.locator("img.item-icon").evaluate((i) => i.complete && i.naturalWidth > 0))
+    .toBe(true);
+});
+
+test("queueing from search updates the board in place", async () => {
+  for (const name of ["Divine Orb", "Exalted Orb", "Chaos Orb", "Orb of Alchemy", "Regal Orb"]) {
+    await a.fill('input[name="q"]', name);
+    const row = a.locator("#add-results li.item", { hasText: name }).first();
+    const before = (await queueNames(a)).length;
+    await row.getByRole("button", { name: "Queue" }).click();
+    await expect(a.locator("#queue-list li.entry")).toHaveCount(before + 1);
+  }
+  expect(a.url().split("#")[0]).toBe(groupUrl);
+  // Prices and the total show currency icons, with the currency as alt text.
+  await expect(a.locator("#queue-list .price img.cur")).toHaveCount(5);
+  for (const alt of await a.locator("#queue-list .price img.cur").evaluateAll((is) => is.map((i) => i.alt))) {
+    expect(["divine", "exalted"]).toContain(alt);
+  }
+  await expect(a.locator("#queue .price img.cur").first()).toBeVisible();
+});
+
+test("move down and move up reorder in place", async () => {
+  const before = await queueNames(a);
+  await queueEntry(a, 0).getByRole("button", { name: "Move down" }).click();
+  await expect(a.locator("#queue-list .entry-name").first()).toHaveText(before[1]);
+  await queueEntry(a, 1).getByRole("button", { name: "Move up" }).click();
+  await expect(a.locator("#queue-list .entry-name")).toHaveText(before);
+});
+
+test("drag-and-drop by the handle reorders and saves", async () => {
+  await a.waitForFunction(() => !!window.dragula);
+  await settle(a);
+  await a.evaluate(() => window.scrollTo(0, document.querySelector("#queue").offsetTop - 20));
+  const before = await queueNames(a);
+  const hb = await a.locator("#queue-list .drag-handle").first().boundingBox();
+  const tb = await queueEntry(a, 2).boundingBox();
+  await a.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
+  await a.mouse.down();
+  for (let i = 1; i <= 12; i++) {
+    await a.mouse.move(hb.x + hb.width / 2, hb.y + (tb.y + tb.height * 0.8 - hb.y) * (i / 12));
+  }
+  await a.mouse.up();
+  await expect(a.locator("#queue-list .entry-name").first()).not.toHaveText(before[0]);
+  const after = await queueNames(a);
+  expect(after.indexOf(before[0])).toBeGreaterThan(0);
+  // Saved on the server, not just moved in the DOM.
+  const html = await (await a.context().request.get(groupUrl)).text();
+  const served = [...html.matchAll(/<li class="entry" data-move-url[\s\S]*?class="entry-name">([^<]+)</g)].map((m) => m[1]);
+  expect(served).toEqual(after);
+});
+
+test("edit form loads when opened and saves in place", async () => {
+  const entry = queueEntry(a, 0);
+  await entry.locator("details.edit summary").click();
+  const notes = entry.locator('textarea[name="notes"]');
+  await expect(notes).toBeVisible();
+  await expect(entry.locator('input[name="custom_name"]')).toBeFocused();
+  await notes.fill("Buy before reset");
+  await entry.getByRole("button", { name: "Save" }).click();
+  await expect(queueEntry(a, 0)).toContainText("Buy before reset");
+  expect(a.url().split("#")[0]).toBe(groupUrl);
+});
+
+test("purchase, to staging, add to queue and undo", async () => {
+  const [first, second] = await queueNames(a);
+  await queueEntry(a, 0).getByRole("button", { name: "Purchased" }).click();
+  await expect(a.locator("#purchased")).toContainText(first);
+  await queueEntry(a, 0).getByRole("button", { name: "To staging" }).click();
+  await expect(a.locator("#staging")).toContainText(second);
+  await a.locator("#staging li.entry").first().getByRole("button", { name: "Add to queue" }).click();
+  await expect(a.locator("#queue-list")).toContainText(second);
+  await a.locator("#purchased li.entry").first().getByRole("button", { name: "Undo" }).click();
+  await expect(a.locator("#staging")).toContainText(first);
+});
+
+test("remove asks first: dismiss keeps the entry, accept removes it", async () => {
+  const count = (await queueNames(a)).length;
+  a.once("dialog", (d) => d.dismiss());
+  await queueEntry(a, 0).getByRole("button", { name: "Remove" }).click();
+  await settle(a);
+  await expect(a.locator("#queue-list li.entry")).toHaveCount(count);
+  a.once("dialog", (d) => d.accept());
+  await queueEntry(a, 0).getByRole("button", { name: "Remove" }).click();
+  await expect(a.locator("#queue-list li.entry")).toHaveCount(count - 1);
+});
+
+test("only the 5 newest purchases are shown; Show all opens the history", async () => {
+  for (let i = 1; i <= 7; i++) {
+    await addCustom(a, `Rare ring ${i}`, "Add to queue");
+    const row = a.locator("#queue-list li.entry", { hasText: `Rare ring ${i}` });
+    await row.getByRole("button", { name: "Purchased" }).click();
+    await expect(a.locator("#purchased summary")).toContainText(`Purchased (${i})`);
+  }
+  await expect(a.locator("#purchased li.entry")).toHaveCount(5);
+  await a.evaluate(() => { document.querySelector("#purchased details").open = true; });
+  await Promise.all([a.waitForURL(/\/purchased$/), a.getByText("Show all 7 purchased items").click()]);
+  await expect(a.locator("li.entry")).toHaveCount(7);
+  await Promise.all([a.waitForURL(/\/groups\/[^/]+(#purchased)?$/), a.getByText("Back to Raid Shopping").click()]);
+  await jsReady(a);
+});
+
+let inviteUrl;
+test("invite card shows the full link and copies it", async ({ baseURL }) => {
+  const input = a.locator("[data-invite-link]");
+  await expect(input).toHaveValue(new RegExp(`^${baseURL}/invite/[0-9a-f]+$`));
+  inviteUrl = await input.inputValue();
+  await a.locator("[data-copy-invite]").click();
+  await expect(a.locator("[data-copy-invite]")).toHaveText("Copied");
+  expect(await a.evaluate(() => navigator.clipboard.readText())).toBe(inviteUrl);
+});
+
+test("invite link: register, come back to the invite, join", async () => {
+  await b.goto(inviteUrl);
+  await expect(b.locator("h1")).toHaveText("Raid Shopping");
+  await b.getByRole("link", { name: "Register" }).click();
+  await b.fill("#display_name", "Bob");
+  await b.fill("#email", `bob${stamp}@example.test`);
+  await b.fill("#password", PASSWORD);
+  await Promise.all([b.waitForURL(/\/invite\//), b.click("button[type=submit]")]);
+  await Promise.all([b.waitForURL(/\/groups\//), b.getByRole("button", { name: "Join group" }).click()]);
+  expect(b.url().split("#")[0]).toBe(groupUrl);
+  await jsReady(b);
+});
+
+test("live: Alice sees Bob join, his item and the activity without reloading", async () => {
+  await expect(a.locator("#members")).toContainText("Bob");
+  await addCustom(b, "Bob's chest", "Add to queue");
+  await expect(b.locator("#queue-list")).toContainText("Bob's chest");
+  await expect(a.locator("#queue-list")).toContainText("Bob's chest");
+  await expect(a.locator("#activity")).toContainText("Bob");
+});
+
+test("live: an open edit form survives an update", async () => {
+  const entry = queueEntry(a, 0);
+  await entry.locator("details.edit summary").click();
+  await expect(entry.locator('textarea[name="notes"]')).toBeVisible();
+  await a.evaluate(() => document.activeElement.blur());
+  await addCustom(b, "Bob's boots", "Stage");
+  await expect(a.locator("#staging")).toContainText("Bob's boots");
+  await expect(queueEntry(a, 0).locator('textarea[name="notes"]')).toBeVisible();
+});
+
+test("phone layout has no horizontal overflow", async () => {
+  const overflow = await b.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+});
+
+test.describe("without JavaScript", () => {
+  /** @type {import('@playwright/test').Page} */ let n;
+
+  test.beforeAll(async ({ browser }) => {
+    n = await (await browser.newContext({ javaScriptEnabled: false })).newPage();
+    await n.goto("/login");
+    await n.fill("#email", aliceEmail);
+    await n.fill("#password", PASSWORD);
+    await Promise.all([n.waitForURL(/\/dashboard$/), n.click("button[type=submit]")]);
+  });
+
+  test("entry buttons post and redirect back", async () => {
+    await n.goto(groupUrl);
+    const before = await queueNames(n);
+    await Promise.all([n.waitForURL(/#queue$/), queueEntry(n, 0).getByRole("button", { name: "Move down" }).click()]);
+    expect((await queueNames(n)).slice(0, 2)).toEqual([before[1], before[0]]);
+  });
+
+  test("activity and edit open as their own pages", async () => {
+    await n.goto(groupUrl);
+    await Promise.all([n.waitForURL(/\/activity$/), n.getByRole("link", { name: "Show activity" }).click()]);
+    await expect(n.locator("#activity")).toContainText("Bob");
+    await n.goto(groupUrl);
+    const entry = queueEntry(n, 0);
+    await entry.locator("details.edit summary").click();
+    await Promise.all([n.waitForURL(/\/edit$/), entry.getByRole("link", { name: "Open the edit form" }).click()]);
+    await n.fill('textarea[name="notes"]', "Edited without JS");
+    await Promise.all([n.waitForURL(/#queue$/), n.getByRole("button", { name: "Save" }).click()]);
+    await expect(n.locator("#queue-list")).toContainText("Edited without JS");
+  });
+});
