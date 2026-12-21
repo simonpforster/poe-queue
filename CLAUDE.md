@@ -28,6 +28,7 @@ Dependencies always point inward: adapter → application → domain.
 - `crates/domain/src/queue/aggregate.rs` — `GroupQueue` aggregate: queue ordering and entry state changes (ADR 0007)
 - `crates/domain/src/crafting/gem.rs` — 21/20 gem craft-versus-buy model (ADR 0011); trade site client in `crates/adapter/src/outbound/trade.rs`
 - `crates/application/src/usecase/trade_link.rs` — prices entries from their trade link (ADR 0012); link parsing in `crates/domain/src/trade.rs`, id decoding in `crates/adapter/src/outbound/trade.rs`
+- `crates/application/src/usecase/entry_icon.rs` — the image each entry keeps (ADR 0013); categories in `crates/domain/src/item/category.rs`, their icons in `static/item-icons.svg`
 - `crates/adapter/src/inbound/http/live.rs` — WebSocket handler pushing per-viewer group page updates (ADR 0008)
 - `templates/base.html` — Base template with inline CSS, dark/light mode, lazy-load bootstrap
 - `migrations/` — SQLite migrations (run automatically on startup)

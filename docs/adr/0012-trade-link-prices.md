@@ -65,7 +65,8 @@ The fetched listings carry each item's `icon`, `name` and `rarity`. The cheapest
 
 - The image is used only when the entry has no catalogue item: the catalogue's icon wins. A trade link's image comes before a 21/20 gem's, in the same order as the value.
 - The unique's name is shown dimmed beside a custom name that doesn't already contain it, as the catalogue name is beside a custom name. Rare names are random, so they are never shown.
-- Icons are validated as in ADR 0011. Rows cached before migration 010 show the placeholder until their next refresh.
+- Icons are validated as in ADR 0011. Rows cached before migration 010 have no image until their next refresh.
+- Since [ADR 0013](0013-durable-entry-images.md), a search without an image keeps the one already cached, and the entry stores the last image found.
 
 ### Value order
 
