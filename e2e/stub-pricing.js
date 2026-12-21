@@ -1,11 +1,11 @@
 // A stand-in for the PoE2 Scout API, so browser tests don't depend on the live
-// service or the PoE CDN: a few leagues, a fixed catalogue and local item icons.
+// service: a few leagues and a fixed catalogue.
 // It also stands in for the trade site's search API (ADR 0011), with fixed
 // listings of a few 21/20 gems, and runs searches saved behind trade links
 // (ADR 0012): the app decodes the query from the link's search id and sends
 // it here, and like the real site this stub has no saved-search lookup.
-// Fetched listings carry an icon on the game's image server, as real ones
-// do; the browser tests answer those image requests themselves.
+// Items and listings carry icons on the game's image server, as real ones do;
+// the browser tests answer those image requests themselves (item-images.js).
 const http = require("http");
 
 const PORT = Number(process.env.PORT || 18151);
@@ -18,7 +18,7 @@ const LEAGUES = [
 ];
 // Prices differ per league, so tests can tell which one is shown.
 const PRICE_SCALE = { "E2E League": 1, "HC E2E League": 2, Standard: 0.25, Hardcore: 0.5 };
-const icon = (name) => `http://127.0.0.1:${PORT}/icons/${encodeURIComponent(name)}.png`;
+const icon = (name) => `https://web.poecdn.com/gen/image/catalogue/${encodeURIComponent(name)}.png`;
 
 const currency = [
   ["divine", "Divine Orb", 300],
@@ -80,12 +80,6 @@ const items = [
   { CategoryApiId: "currency", Text: "Currency", ApiId: "sep", CurrentPrice: 0, IconUrl: null },
 ];
 
-// A 1x1 PNG: enough for the browser to report the image as loaded.
-const PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
-  "base64",
-);
-
 http
   .createServer((req, res) => {
     const url = decodeURIComponent(req.url.split("?")[0]);
@@ -139,10 +133,6 @@ http
     if (league in PRICE_SCALE) {
       const scale = PRICE_SCALE[league];
       return json(items.map((i) => ({ ...i, CurrentPrice: Number(i.CurrentPrice) * scale })));
-    }
-    if (url.startsWith("/icons/")) {
-      res.writeHead(200, { "content-type": "image/png", "cache-control": "max-age=3600" });
-      return res.end(PNG);
     }
     res.writeHead(404);
     res.end();
