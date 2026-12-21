@@ -6,7 +6,7 @@ mod support;
 
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::StatusCode;
-use support::{spawn, TestApp};
+use support::{between, next_html, spawn, TestApp};
 
 /// Without a league list, Standard is the only league on offer.
 const LEAGUE: &str = "Standard";
@@ -178,4 +178,48 @@ async fn queue_entries_for_21_20_gems_show_craft_versus_buy() {
 
     let page = app.page(&format!("/groups/{group}"), Some(&alice)).await;
     assert_eq!(page.matches("gem-craft\"").count(), 2, "Spark and Arc only");
+}
+
+#[tokio::test]
+async fn purchased_gem_entries_keep_their_image_and_price() {
+    let app = spawn().await;
+    seed_catalogue(&app).await;
+    seed_trade(&app, "Spark", 1500.0, 4).await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let group = app.create_group(&alice, "Raid").await;
+    let mut ws = app.connect_ws(&group, Some(&alice), None).await.unwrap();
+    next_html(&mut ws).await;
+
+    let board = app.add_entry(&alice, &group, "Spark 21/20", false).await;
+    next_html(&mut ws).await;
+    let queued = between(&board, r#"id="queue-list""#, "</ol>");
+    let price = between(queued, r#"<span class="price""#, "</span>").to_string();
+    assert!(price.contains("<img"), "priced while queued: {price}");
+
+    let board = app.purchase_first(&alice, &board).await;
+    let pushed = next_html(&mut ws).await;
+    let full = app.page(&format!("/groups/{group}"), Some(&alice)).await;
+    let page = app
+        .page(&format!("/groups/{group}/purchased"), Some(&alice))
+        .await;
+    for (place, html) in [
+        ("board", board.as_str()),
+        ("live update", pushed.as_str()),
+        ("group page", full.as_str()),
+        ("purchased page", page.as_str()),
+    ] {
+        let purchased = &html[html.find(r#"<li class="entry purchased""#).expect(place)..];
+        assert!(
+            purchased.contains(r#"src="https://web.poecdn.com/gen/image/Spark.png""#),
+            "{place} shows the gem's image: {purchased}"
+        );
+        assert!(
+            purchased.contains(&price),
+            "{place} keeps the price: {purchased}"
+        );
+        assert!(
+            !purchased.contains("gem-craft"),
+            "{place} drops the craft-or-buy advice once bought"
+        );
+    }
 }
