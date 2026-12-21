@@ -43,9 +43,10 @@ const settle = (page) => page.waitForTimeout(500);
 const queueNames = (page) => page.locator("#queue-list li.entry .entry-name").allTextContents();
 const queueEntry = (page, i) => page.locator("#queue-list li.entry").nth(i);
 
-/** Drag `handle` by mouse, or by touch where the page has it, and drop it on
+/** Drag `handle` by mouse, or by touch (press and hold first, or swipe with
+ * `hold: false`), and drop it on
  * the lower part of `target` (so it lands after that entry). */
-async function dragTo(page, handle, target, { touch = false } = {}) {
+async function dragTo(page, handle, target, { touch = false, hold = true } = {}) {
   const hb = await handle.boundingBox();
   const tb = await target.boundingBox();
   const from = { x: hb.x + hb.width / 2, y: hb.y + hb.height / 2 };
@@ -62,6 +63,7 @@ async function dragTo(page, handle, target, { touch = false } = {}) {
   const cdp = await page.context().newCDPSession(page);
   const touchAt = (type, p) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: p ? [{ x: p.x, y: p.y }] : [] });
   await touchAt("touchStart", from);
+  if (hold) await expect(page.locator(".drag-armed")).toHaveCount(1);
   for (let i = 1; i <= 12; i++) await touchAt("touchMove", at(i));
   await touchAt("touchEnd");
   await cdp.detach();
@@ -322,7 +324,41 @@ test("drag between lists: staging into the queue, then the queue to purchased", 
   await settle(a);
 });
 
-test("drag by touch: purchased back to staging undoes the purchase", async () => {
+test("touch: a swipe on an image scrolls, and a hold without moving changes nothing", async () => {
+  await jsReady(b);
+  await b.waitForFunction(() => !!window.dragula);
+  await settle(b);
+  const before = await queueNames(b);
+  await b.evaluate(() => window.scrollTo(0, document.querySelector("#queue").offsetTop - 10));
+  const top = await b.evaluate(() => window.scrollY);
+  const image = queueEntry(b, 1).locator(".item-icon");
+  await dragTo(b, image, b.locator("#queue h2"), { touch: true, hold: false });
+  await expect.poll(() => b.evaluate(() => window.scrollY)).toBeGreaterThan(top + 30);
+  await b.waitForTimeout(600); // longer than the hold: it must not arm later
+  await expect(b.locator(".drag-armed, .gu-mirror")).toHaveCount(0);
+
+  await b.evaluate((y) => window.scrollTo(0, y), top);
+  await settle(b);
+  const box = await image.boundingBox();
+  const cdp = await b.context().newCDPSession(b);
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+  await expect(b.locator(".drag-armed")).toHaveCount(1);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await cdp.detach();
+  await expect(b.locator(".drag-armed, .gu-mirror")).toHaveCount(0);
+  expect(await queueNames(b)).toEqual(before);
+
+  // The long-press menu is blocked on the image only.
+  const menuAllowed = (locator) =>
+    locator.evaluate((el) =>
+      el.dispatchEvent(new PointerEvent("contextmenu", { bubbles: true, cancelable: true, pointerType: "touch" })),
+    );
+  expect(await menuAllowed(queueEntry(b, 1).locator(".drag-handle"))).toBe(false);
+  expect(await menuAllowed(queueEntry(b, 1).locator(".entry-name"))).toBe(true);
+});
+
+test("hold and drag by touch: purchased back to staging undoes the purchase", async () => {
   await jsReady(b);
   await b.waitForFunction(() => !!window.dragula);
   await settle(b);
@@ -331,7 +367,9 @@ test("drag by touch: purchased back to staging undoes the purchase", async () =>
   // Both lists on screen: Dragula doesn't scroll while dragging.
   await b.evaluate(() => window.scrollTo(0, document.querySelector("#staging").offsetTop - 10));
   await expect(chest.locator(".item-icon")).toBeInViewport();
+  const top = await b.evaluate(() => window.scrollY);
   await dragTo(b, chest.locator(".item-icon"), b.locator("#staging-list li.entry").first(), { touch: true });
+  expect(await b.evaluate(() => window.scrollY)).toBe(top);
   await expect(b.locator("#staging-list")).toContainText("Bob's chest");
   await expect(b.locator("#purchased-list")).not.toContainText("Bob's chest");
   await expect(a.locator("#staging-list")).toContainText("Bob's chest");

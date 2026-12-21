@@ -37,7 +37,7 @@
   // Swapping now would lose what the user is doing: typing, an unsaved edit,
   // or a drag in progress. Wait and apply the latest update afterwards.
   function busy(targets){
-    if (document.querySelector(".gu-mirror")) return true;
+    if (document.querySelector(".gu-mirror,.drag-armed")) return true;
     var active = document.activeElement;
     return targets.some(function(t){
       if (active && t.contains(active) && active.matches("input,textarea,select")) return true;
