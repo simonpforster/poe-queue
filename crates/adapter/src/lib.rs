@@ -1,0 +1,135 @@
+//! Infrastructure for poe-queue: HTTP and WebSocket handlers, SQLite
+//! repositories and external API clients, plus the composition root that
+//! wires them to the use cases. `main.rs` runs it; the integration tests
+//! build the same app.
+
+pub mod config;
+pub mod inbound;
+pub mod outbound;
+pub mod password;
+pub mod state;
+
+use std::str::FromStr;
+use std::sync::Arc;
+
+use axum::Router;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::SqlitePool;
+use tower_sessions::cookie::time::Duration;
+use tower_sessions::{Expiry, SessionManagerLayer};
+use tower_sessions_sqlx_store::SqliteStore;
+
+use poe_queue_application::usecase::auth::AuthUseCase;
+use poe_queue_application::usecase::group::GroupUseCase;
+use poe_queue_application::usecase::item::ItemUseCase;
+use poe_queue_application::usecase::queue::QueueUseCase;
+
+use crate::config::AppConfig;
+use crate::inbound::http::rate_limit::AuthLimits;
+use crate::inbound::http::router::build_router;
+use crate::outbound::persistence::audit_repo::SqliteAuditRepository;
+use crate::outbound::persistence::group_repo::SqliteGroupRepository;
+use crate::outbound::persistence::item_repo::SqliteItemRepository;
+use crate::outbound::persistence::queue_repo::SqliteQueueRepository;
+use crate::outbound::persistence::user_repo::SqliteUserRepository;
+use crate::outbound::pricing::poe2scout::Poe2ScoutClient;
+use crate::outbound::realtime::GroupBroadcaster;
+use crate::password::Argon2PasswordHasher;
+use crate::state::AppState;
+
+/// Open the SQLite database (creating it if missing) and run migrations.
+pub async fn connect_database(database_url: &str) -> Result<SqlitePool, sqlx::Error> {
+    let connect_options = SqliteConnectOptions::from_str(database_url)?
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .foreign_keys(true);
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(5)
+        .connect_with(connect_options)
+        .await?;
+
+    sqlx::migrate!("../../migrations").run(&pool).await?;
+    Ok(pool)
+}
+
+/// The wired application: the router to serve, and what background jobs need.
+pub struct App {
+    pub router: Router,
+    pub items: Arc<ItemUseCase>,
+    pub limits: Arc<AuthLimits>,
+}
+
+/// Composition root: wire every port to its adapter and build the router.
+pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx::Error> {
+    // Session store
+    let session_store = SqliteStore::new(pool.clone());
+    session_store.migrate().await?;
+
+    let session_layer = SessionManagerLayer::new(session_store)
+        .with_expiry(Expiry::OnInactivity(Duration::days(7)))
+        .with_same_site(tower_sessions::cookie::SameSite::Lax)
+        .with_secure(config.cookie_secure);
+    if !config.cookie_secure {
+        tracing::warn!("COOKIE_SECURE=false: session cookies will be sent over plain HTTP");
+    }
+
+    // Wire outbound adapters
+    let user_repo = Arc::new(SqliteUserRepository::new(pool.clone()));
+    let group_repo = Arc::new(SqliteGroupRepository::new(pool.clone()));
+    let audit_repo = Arc::new(SqliteAuditRepository::new(pool.clone()));
+    let item_repo = Arc::new(SqliteItemRepository::new(pool.clone()));
+    let queue_repo = Arc::new(SqliteQueueRepository::new(pool.clone()));
+    let pricing = Arc::new(
+        Poe2ScoutClient::new(config.poe2scout_url.clone(), config.poe_league.clone())
+            .expect("failed to build PoE2 Scout client"),
+    );
+    let password_hasher = Arc::new(Argon2PasswordHasher);
+    let events = Arc::new(GroupBroadcaster::new());
+
+    // Wire use cases
+    let auth_use_case = Arc::new(AuthUseCase::new(user_repo.clone(), password_hasher));
+    let group_use_case = Arc::new(GroupUseCase::new(
+        group_repo.clone(),
+        user_repo.clone(),
+        audit_repo.clone(),
+        events.clone(),
+    ));
+    // Prices count as stale once a scheduled refresh has been missed.
+    let stale_after = chrono::Duration::minutes(config.price_refresh_minutes as i64 * 2);
+    let item_use_case = Arc::new(ItemUseCase::new(
+        item_repo.clone(),
+        pricing,
+        events.clone(),
+        stale_after,
+    ));
+    let queue_use_case = Arc::new(QueueUseCase::new(
+        group_repo,
+        queue_repo,
+        item_repo,
+        user_repo,
+        audit_repo,
+        events.clone(),
+        stale_after,
+    ));
+
+    let limits = Arc::new(AuthLimits::new());
+
+    // Build state
+    let app_state = AppState {
+        auth: auth_use_case,
+        groups: group_use_case,
+        items: item_use_case.clone(),
+        queue: queue_use_case,
+        events,
+        limits: limits.clone(),
+        trusted_proxy_hops: config.trusted_proxy_hops,
+    };
+
+    Ok(App {
+        router: build_router(app_state).layer(session_layer),
+        items: item_use_case,
+        limits,
+    })
+}
