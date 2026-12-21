@@ -7,7 +7,10 @@ use super::RepoError;
 
 #[async_trait]
 pub trait GroupRepository: Send + Sync {
-    /// Insert or update the group and replace its membership list.
+    /// Store a new group and its members.
+    async fn create(&self, group: &Group) -> Result<(), RepoError>;
+    /// Update a stored group and replace its membership list. Fails with
+    /// `NotFound` rather than bring back a deleted group.
     async fn save(&self, group: &Group) -> Result<(), RepoError>;
     async fn find_by_id(&self, id: &GroupId) -> Result<Option<Group>, RepoError>;
     async fn find_by_invite_code(&self, code: &str) -> Result<Option<Group>, RepoError>;
