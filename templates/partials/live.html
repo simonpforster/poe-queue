@@ -1,0 +1,8 @@
+{#- Regions of the group page pushed over the WebSocket (ADR 0008). Each
+    top-level element replaces the element with the same id. -#}
+<div id="board">
+{% include "partials/board.html" %}
+</div>
+{% include "partials/invite.html" %}
+{% include "partials/members.html" %}
+{% include "partials/activity.html" %}

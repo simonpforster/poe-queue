@@ -62,7 +62,15 @@
     });
   }
   document.addEventListener("fx:swapped", initSortable);
+  document.addEventListener("live:swapped", initSortable);
   initSortable();
+
+  // Live updates over WebSocket, only on pages that ask for them.
+  if (document.querySelector("[data-live]")) {
+    var ws = document.createElement("script");
+    ws.src = "/static/ws.js";
+    document.head.appendChild(ws);
+  }
 
   // fixi initialises on DOMContentLoaded, which has already fired when it is
   // lazy-loaded after first paint: replay it so fixi processes the page.

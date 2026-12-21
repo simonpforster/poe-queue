@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use poe_queue_domain::audit::entity::AuditEntry;
 use poe_queue_domain::audit::value::AuditAction;
+use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::group::entity::Group;
 use poe_queue_domain::group::error::GroupError;
 use poe_queue_domain::group::value::{GroupId, Visibility};
@@ -14,6 +15,7 @@ use crate::port::inbound::group::{
     QueryGroups,
 };
 use crate::port::outbound::audit_repo::AuditRepository;
+use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::group_repo::GroupRepository;
 use crate::port::outbound::user_repo::UserRepository;
 use crate::port::outbound::RepoError;
@@ -31,6 +33,7 @@ pub struct GroupUseCase {
     groups: Arc<dyn GroupRepository>,
     users: Arc<dyn UserRepository>,
     audit: Arc<dyn AuditRepository>,
+    events: Arc<dyn EventPublisher>,
 }
 
 impl GroupUseCase {
@@ -38,11 +41,13 @@ impl GroupUseCase {
         groups: Arc<dyn GroupRepository>,
         users: Arc<dyn UserRepository>,
         audit: Arc<dyn AuditRepository>,
+        events: Arc<dyn EventPublisher>,
     ) -> Self {
         Self {
             groups,
             users,
             audit,
+            events,
         }
     }
 
@@ -216,6 +221,9 @@ impl ManageGroups for GroupUseCase {
         self.groups.save(&group).await?;
         self.record(group.id(), actor, AuditAction::MemberJoined, None)
             .await;
+        self.events.publish(DomainEvent::MembersChanged {
+            group_id: group.id().clone(),
+        });
         info!(group_id = %group.id().as_uuid(), user_id = %actor.as_uuid(), "member joined");
         Ok(group.id().clone())
     }
@@ -230,11 +238,17 @@ impl ManageGroups for GroupUseCase {
         if group.is_empty() {
             self.groups.delete(group_id).await?;
             info!(group_id = %group_id.as_uuid(), "last member left; group deleted");
+            self.events.publish(DomainEvent::GroupDeleted {
+                group_id: group_id.clone(),
+            });
             return Ok(LeaveOutcome::GroupDeleted);
         }
         self.groups.save(&group).await?;
         self.record(group_id, actor, AuditAction::MemberLeft, None)
             .await;
+        self.events.publish(DomainEvent::MembersChanged {
+            group_id: group_id.clone(),
+        });
         Ok(LeaveOutcome::Left)
     }
 
@@ -255,6 +269,9 @@ impl ManageGroups for GroupUseCase {
             Some(target_name),
         )
         .await;
+        self.events.publish(DomainEvent::MembersChanged {
+            group_id: group_id.clone(),
+        });
         Ok(())
     }
 
@@ -268,6 +285,9 @@ impl ManageGroups for GroupUseCase {
         self.groups.save(&group).await?;
         self.record(group_id, actor, AuditAction::InviteCodeRegenerated, None)
             .await;
+        self.events.publish(DomainEvent::GroupSettingsChanged {
+            group_id: group_id.clone(),
+        });
         Ok(())
     }
 
@@ -288,6 +308,9 @@ impl ManageGroups for GroupUseCase {
                 Some(format!("{previous} \u{2192} {visibility}")),
             )
             .await;
+            self.events.publish(DomainEvent::GroupSettingsChanged {
+                group_id: group_id.clone(),
+            });
         }
         Ok(())
     }
@@ -297,6 +320,9 @@ impl ManageGroups for GroupUseCase {
         group.authorize_delete(actor)?;
         self.groups.delete(group_id).await?;
         info!(group_id = %group_id.as_uuid(), "group deleted");
+        self.events.publish(DomainEvent::GroupDeleted {
+            group_id: group_id.clone(),
+        });
         Ok(())
     }
 }
@@ -310,6 +336,7 @@ mod tests {
     use poe_queue_domain::user::entity::User;
 
     use super::*;
+    use crate::port::outbound::events::RecordedEvents;
 
     #[derive(Default)]
     struct MemGroups(Mutex<HashMap<GroupId, Group>>);
@@ -408,14 +435,16 @@ mod tests {
         }
     }
 
-    fn setup() -> (GroupUseCase, Arc<MemGroups>) {
+    fn setup() -> (GroupUseCase, Arc<MemGroups>, Arc<RecordedEvents>) {
         let groups = Arc::new(MemGroups::default());
+        let events = Arc::new(RecordedEvents::default());
         let uc = GroupUseCase::new(
             groups.clone(),
             Arc::new(MemUsers),
             Arc::new(MemAudit::default()),
+            events.clone(),
         );
-        (uc, groups)
+        (uc, groups, events)
     }
 
     async fn invite_code(groups: &MemGroups, id: &GroupId) -> String {
@@ -430,7 +459,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_join_and_view() {
-        let (uc, groups) = setup();
+        let (uc, groups, _) = setup();
         let owner = UserId::new();
         let member = UserId::new();
         let id = uc.create(&owner, "Raiders").await.unwrap();
@@ -457,7 +486,7 @@ mod tests {
 
     #[tokio::test]
     async fn bad_invite_code() {
-        let (uc, _) = setup();
+        let (uc, _, _) = setup();
         assert!(matches!(
             uc.join(&UserId::new(), "nope").await,
             Err(GroupServiceError::InvalidInviteCode)
@@ -466,7 +495,7 @@ mod tests {
 
     #[tokio::test]
     async fn private_hidden_public_readonly() {
-        let (uc, _) = setup();
+        let (uc, _, _) = setup();
         let owner = UserId::new();
         let stranger = UserId::new();
         let id = uc.create(&owner, "G").await.unwrap();
@@ -502,7 +531,7 @@ mod tests {
 
     #[tokio::test]
     async fn member_cannot_manage_owner_can() {
-        let (uc, groups) = setup();
+        let (uc, groups, _) = setup();
         let owner = UserId::new();
         let member = UserId::new();
         let id = uc.create(&owner, "G").await.unwrap();
@@ -535,7 +564,7 @@ mod tests {
 
     #[tokio::test]
     async fn last_member_leaving_deletes_group() {
-        let (uc, groups) = setup();
+        let (uc, groups, _) = setup();
         let owner = UserId::new();
         let member = UserId::new();
         let id = uc.create(&owner, "G").await.unwrap();
@@ -555,5 +584,51 @@ mod tests {
             LeaveOutcome::GroupDeleted
         );
         assert!(groups.find_by_id(&id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn changes_are_published_after_saving() {
+        let (uc, groups, events) = setup();
+        let owner = UserId::new();
+        let member = UserId::new();
+        let id = uc.create(&owner, "G").await.unwrap();
+        // Nobody can be watching a group that didn't exist.
+        assert!(events.take().is_empty());
+
+        let members = DomainEvent::MembersChanged {
+            group_id: id.clone(),
+        };
+        let settings = DomainEvent::GroupSettingsChanged {
+            group_id: id.clone(),
+        };
+        uc.join(&member, &invite_code(&groups, &id).await)
+            .await
+            .unwrap();
+        uc.kick(&owner, &id, &member).await.unwrap();
+        uc.join(&member, &invite_code(&groups, &id).await)
+            .await
+            .unwrap();
+        uc.leave(&member, &id).await.unwrap();
+        assert_eq!(
+            events.take(),
+            [members.clone(), members.clone(), members.clone(), members]
+        );
+
+        uc.set_visibility(&owner, &id, Visibility::Public)
+            .await
+            .unwrap();
+        // Unchanged visibility is a no-op and publishes nothing.
+        uc.set_visibility(&owner, &id, Visibility::Public)
+            .await
+            .unwrap();
+        uc.regenerate_invite_code(&owner, &id).await.unwrap();
+        assert_eq!(events.take(), [settings.clone(), settings]);
+
+        // A rejected change publishes nothing.
+        assert!(uc.delete(&member, &id).await.is_err());
+        assert!(events.take().is_empty());
+
+        uc.delete(&owner, &id).await.unwrap();
+        assert_eq!(events.take(), [DomainEvent::GroupDeleted { group_id: id }]);
     }
 }

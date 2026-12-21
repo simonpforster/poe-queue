@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
+use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::item::value::Price;
 use tracing::info;
@@ -9,6 +10,7 @@ use tracing::info;
 use crate::port::inbound::item::{
     ItemServiceError, ItemView, RefreshPrices, RefreshReport, SearchItems, MIN_QUERY_LEN,
 };
+use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::pricing::PricingService;
 use crate::port::outbound::RepoError;
@@ -26,6 +28,7 @@ impl From<RepoError> for ItemServiceError {
 pub struct ItemUseCase {
     items: Arc<dyn ItemRepository>,
     pricing: Arc<dyn PricingService>,
+    events: Arc<dyn EventPublisher>,
     stale_after: Duration,
 }
 
@@ -33,11 +36,13 @@ impl ItemUseCase {
     pub fn new(
         items: Arc<dyn ItemRepository>,
         pricing: Arc<dyn PricingService>,
+        events: Arc<dyn EventPublisher>,
         stale_after: Duration,
     ) -> Self {
         Self {
             items,
             pricing,
+            events,
             stale_after,
         }
     }
@@ -117,6 +122,7 @@ impl RefreshPrices for ItemUseCase {
             .collect();
         let written = self.items.upsert_catalogue(&items).await?;
         info!(items = written, "price catalogue refreshed");
+        self.events.publish(DomainEvent::PricesRefreshed);
         Ok(RefreshReport { items: written })
     }
 }
@@ -130,6 +136,7 @@ mod tests {
     use poe_queue_domain::item::value::PoeItemId;
 
     use super::*;
+    use crate::port::outbound::events::RecordedEvents;
     use crate::port::outbound::pricing::{ExternalPricedItem, PricingError};
 
     #[derive(Default)]
@@ -233,15 +240,21 @@ mod tests {
         }
     }
 
-    fn setup(pricing: FakePricing) -> (ItemUseCase, Arc<MemItems>) {
+    fn setup(pricing: FakePricing) -> (ItemUseCase, Arc<MemItems>, Arc<RecordedEvents>) {
         let repo = Arc::new(MemItems::default());
-        let uc = ItemUseCase::new(repo.clone(), Arc::new(pricing), Duration::minutes(60));
-        (uc, repo)
+        let events = Arc::new(RecordedEvents::default());
+        let uc = ItemUseCase::new(
+            repo.clone(),
+            Arc::new(pricing),
+            events.clone(),
+            Duration::minutes(60),
+        );
+        (uc, repo, events)
     }
 
     #[tokio::test]
     async fn refresh_then_search_converts_to_divines() {
-        let (uc, _) = setup(FakePricing(Ok(vec![
+        let (uc, _, events) = setup(FakePricing(Ok(vec![
             ext("divine", "Divine Orb", Some(300.0)),
             ext(
                 "unique/Headhunter Heavy Belt",
@@ -253,6 +266,7 @@ mod tests {
         assert!(uc.needs_refresh().await.unwrap());
         assert_eq!(uc.refresh().await.unwrap().items, 3);
         assert!(!uc.needs_refresh().await.unwrap());
+        assert_eq!(events.take(), [DomainEvent::PricesRefreshed]);
 
         let hits = uc.search("  head ").await.unwrap();
         assert_eq!(hits.len(), 1);
@@ -267,7 +281,7 @@ mod tests {
 
     #[tokio::test]
     async fn short_queries_return_nothing() {
-        let (uc, _) = setup(FakePricing(Ok(vec![ext(
+        let (uc, _, _) = setup(FakePricing(Ok(vec![ext(
             "divine",
             "Divine Orb",
             Some(1.0),
@@ -279,7 +293,7 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_keeps_item_ids_stable() {
-        let (uc, repo) = setup(FakePricing(Ok(vec![ext(
+        let (uc, repo, _) = setup(FakePricing(Ok(vec![ext(
             "divine",
             "Divine Orb",
             Some(1.0),
@@ -293,11 +307,12 @@ mod tests {
 
     #[tokio::test]
     async fn source_outage_is_reported_and_cache_untouched() {
-        let (uc, repo) = setup(FakePricing(Err(())));
+        let (uc, repo, events) = setup(FakePricing(Err(())));
         assert!(matches!(
             uc.refresh().await,
             Err(ItemServiceError::Pricing(PricingError::Unavailable(_)))
         ));
         assert!(repo.last_price_update().await.unwrap().is_none());
+        assert!(events.take().is_empty());
     }
 }

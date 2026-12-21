@@ -15,7 +15,7 @@
 {%- endmacro -%}
 
 {%- macro edit_form(e) -%}
-<details class="edit">
+<details class="edit" data-keep="{{ e.url }}">
   <summary class="small">Edit</summary>
   <form method="post" action="{{ e.url }}/edit" fx-action="{{ e.url }}/edit" fx-method="post" fx-target="#board" fx-swap="innerHTML">
     <div class="form-group"><label>Name</label><input type="text" name="custom_name" value="{{ e.custom_name }}" maxlength="64"{% if e.name_required %} required{% else %} placeholder="Leave blank to use the item name"{% endif %}></div>
@@ -82,7 +82,7 @@
 
 {% if !board.purchased.is_empty() %}
 <section class="card" id="purchased">
-  <details{% if board.purchased.len() <= 5 %} open{% endif %}>
+  <details data-keep="purchased"{% if board.purchased.len() <= 5 %} open{% endif %}>
     <summary><h2 style="display:inline">Purchased ({{ board.purchased.len() }})</h2></summary>
     <ul class="list">
       {% for e in board.purchased %}

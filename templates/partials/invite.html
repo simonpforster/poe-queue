@@ -1,0 +1,15 @@
+<div id="invite">
+{% if let Some(code) = invite_code %}
+<div class="card">
+  <h2>Invite code</h2>
+  <div class="row">
+    <code class="code">{{ code }}</code>
+    {% if is_owner %}
+    <form method="post" action="/groups/{{ id }}/invite/regenerate" class="inline" onsubmit="return confirm('Regenerate the invite code? The old code will stop working.')">
+      <button type="submit" class="btn btn-secondary btn-sm">Regenerate</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+</div>
