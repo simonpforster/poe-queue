@@ -8,7 +8,6 @@ step() {
     printf 'ok (%ss)\n' "$((SECONDS - start))" >&2
   else
     printf 'FAILED\n\n%s\n\n' "$output" >&2
-    printf 'Bypass in an emergency with --no-verify.\n' >&2
     exit 1
   fi
 }
