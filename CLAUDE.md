@@ -30,12 +30,12 @@ Dependencies always point inward: adapter → application → domain.
 ## Building & Running
 
 ```bash
-rustup run stable cargo build
-rustup run stable cargo run
+cargo build
+cargo run
 # Server starts on http://127.0.0.1:8080
 ```
 
-The nightly toolchain on this machine is missing components — always use `rustup run stable`.
+The toolchain (stable, with rustfmt and clippy) is pinned in `rust-toolchain.toml`, so plain `cargo` picks it up.
 
 ## Commits & Quality Gates
 

@@ -1,11 +1,5 @@
 # Shared helpers for git hooks. Sourced, not executed.
 
-# This machine's nightly toolchain is incomplete: pin hooks to stable when
-# rustup is available.
-if command -v rustup >/dev/null 2>&1; then
-  cargo() { rustup run stable cargo "$@"; }
-fi
-
 step() {
   local name="$1"; shift
   local start=$SECONDS
