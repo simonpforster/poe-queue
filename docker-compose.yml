@@ -1,0 +1,22 @@
+# Local run: docker compose up --build, then open http://localhost:8080
+services:
+  app:
+    build: .
+    image: poe-queue
+    ports:
+      - "8080:8080"
+    environment:
+      RUST_LOG: poe_queue=info,tower_http=info
+      # Browsers send Secure cookies to http://localhost, so the default (true)
+      # works locally. Set to "false" only to reach it over plain HTTP from
+      # another machine.
+      # COOKIE_SECURE: "false"
+      # POE_LEAGUE: Standard
+      # Behind a reverse proxy that appends to X-Forwarded-For:
+      # TRUSTED_PROXY_HOPS: "1"
+    volumes:
+      - data:/app/data
+    restart: unless-stopped
+
+volumes:
+  data:
