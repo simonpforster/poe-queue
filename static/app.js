@@ -57,6 +57,65 @@
   // Allowed moves match the buttons; staging and purchased are unordered.
   var moves = {queued: ["queued", "staged", "purchased"], staged: ["queued"], purchased: ["staged"]};
   var drake = null, loading = false, styled = false;
+
+  // Touch: a swipe on an image scrolls the page, press-and-hold starts a drag.
+  // Dragula would grab at once, so it doesn't see these touches; it gets mouse
+  // events instead, from when the hold completes.
+  var HOLD_MS = 400, HOLD_SLOP_PX = 8;
+  function holdToDrag(handle){
+    var timer = null, armed = null, x, y;
+    function release(){
+      clearTimeout(timer);
+      timer = null;
+      if (armed) armed.classList.remove("drag-armed");
+      armed = null;
+    }
+    function mouse(type){
+      handle.dispatchEvent(new MouseEvent(type, {bubbles: true, cancelable: true, buttons: 1, clientX: x, clientY: y}));
+    }
+    handle.addEventListener("touchstart", function(e){
+      e.stopPropagation();
+      if (armed) return;
+      release();
+      if (e.touches.length !== 1) return;
+      x = e.touches[0].clientX;
+      y = e.touches[0].clientY;
+      timer = setTimeout(function(){
+        timer = null;
+        if (!handle.isConnected) return;
+        armed = handle.closest("[data-move-url]");
+        armed.classList.add("drag-armed");
+        mouse("mousedown");
+      }, HOLD_MS);
+    }, {passive: true});
+    // Not passive, and added up front: this is what stops the page scrolling
+    // under an armed drag.
+    handle.addEventListener("touchmove", function(e){
+      var t = e.targetTouches[0];
+      if (armed) {
+        e.preventDefault();
+        e.stopPropagation();
+        x = t.clientX;
+        y = t.clientY;
+        mouse("mousemove");
+        return;
+      }
+      if (e.touches.length > 1 || Math.hypot(t.clientX - x, t.clientY - y) > HOLD_SLOP_PX) release();
+    }, {passive: false});
+    handle.addEventListener("touchend", release);
+    // Dragula ignores touchcancel: put the entry back and let go of it.
+    handle.addEventListener("touchcancel", function(){
+      if (armed) {
+        if (drake) drake.cancel(true);
+        mouse("mouseup");
+      }
+      release();
+    });
+    handle.addEventListener("contextmenu", function(e){
+      if (timer || armed || e.pointerType === "touch") e.preventDefault();
+    });
+  }
+
   function initSortable(){
     if (drake) { drake.destroy(); drake = null; }
     var lists = Array.prototype.slice.call(document.querySelectorAll("[data-sortable]"));
@@ -73,10 +132,16 @@
     if (!styled) {
       var st = document.createElement("style");
       // While dragging, outline the lists and give empty ones room to drop into.
-      st.textContent = ".gu-mirror{position:fixed!important;margin:0!important;z-index:9999!important;opacity:.8;list-style:none}.gu-hide{display:none!important}.gu-unselectable{user-select:none!important}.gu-transit{opacity:.2}.gu-unselectable [data-sortable]{min-height:3rem;outline:1px dashed var(--fg-dim);outline-offset:2px}";
+      st.textContent = ".gu-mirror{position:fixed!important;margin:0!important;z-index:9999!important;opacity:.8;list-style:none}.gu-hide{display:none!important}.gu-unselectable{user-select:none!important}.gu-transit{opacity:.2}.drag-armed{outline:2px solid var(--accent);border-radius:6px;background:var(--bg-card)}.drag-armed .drag-handle{transform:scale(1.2)}.gu-unselectable,.gu-unselectable *{cursor:grabbing!important}.gu-unselectable [data-sortable]{min-height:3rem;outline:1px dashed var(--fg-dim);outline-offset:2px}";
       document.head.appendChild(st);
       styled = true;
     }
+    // Set here, not in the HTML: without JS there is nothing to drag.
+    document.querySelectorAll(".drag-handle").forEach(function(h){
+      if (h.title) return; // still here from an earlier call
+      h.title = "Drag to move";
+      holdToDrag(h);
+    });
     drake = window.dragula(lists, {
       moves: function(el, source, handle){ return !!(handle && handle.closest(".drag-handle")); },
       accepts: function(el, target, source){

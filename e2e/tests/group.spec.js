@@ -43,9 +43,10 @@ const settle = (page) => page.waitForTimeout(500);
 const queueNames = (page) => page.locator("#queue-list li.entry .entry-name").allTextContents();
 const queueEntry = (page, i) => page.locator("#queue-list li.entry").nth(i);
 
-/** Drag `handle` by mouse, or by touch where the page has it, and drop it on
+/** Drag `handle` by mouse, or by touch (press and hold first, or swipe with
+ * `hold: false`), and drop it on
  * the lower part of `target` (so it lands after that entry). */
-async function dragTo(page, handle, target, { touch = false } = {}) {
+async function dragTo(page, handle, target, { touch = false, hold = true } = {}) {
   const hb = await handle.boundingBox();
   const tb = await target.boundingBox();
   const from = { x: hb.x + hb.width / 2, y: hb.y + hb.height / 2 };
@@ -62,6 +63,7 @@ async function dragTo(page, handle, target, { touch = false } = {}) {
   const cdp = await page.context().newCDPSession(page);
   const touchAt = (type, p) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: p ? [{ x: p.x, y: p.y }] : [] });
   await touchAt("touchStart", from);
+  if (hold) await expect(page.locator(".drag-armed")).toHaveCount(1);
   for (let i = 1; i <= 12; i++) await touchAt("touchMove", at(i));
   await touchAt("touchEnd");
   await cdp.detach();
@@ -148,19 +150,29 @@ test("move down and move up reorder in place", async () => {
   await expect(a.locator("#queue-list .entry-name")).toHaveText(before);
 });
 
-test("drag-and-drop by the handle reorders and saves", async () => {
+test("drag-and-drop by the image reorders and saves", async () => {
   await a.waitForFunction(() => !!window.dragula);
   await settle(a);
   await a.evaluate(() => window.scrollTo(0, document.querySelector("#queue").offsetTop - 20));
   const before = await queueNames(a);
-  const hb = await a.locator("#queue-list .drag-handle").first().boundingBox();
+  const image = a.locator("#queue-list img.item-icon").first();
+  await expect(a.locator("#queue-list .drag-handle").first()).toHaveAttribute("title", "Drag to move");
+  await expect(image).toHaveCSS("cursor", "grab");
+  // The browser's own image drag would take over the pointer.
+  await a.evaluate(() => {
+    window.nativeDrags = 0;
+    document.addEventListener("dragstart", () => window.nativeDrags++);
+  });
+  const hb = await image.boundingBox();
   const tb = await queueEntry(a, 2).boundingBox();
   await a.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
   await a.mouse.down();
   for (let i = 1; i <= 12; i++) {
     await a.mouse.move(hb.x + hb.width / 2, hb.y + (tb.y + tb.height * 0.8 - hb.y) * (i / 12));
   }
+  await expect(a.locator(".gu-mirror")).toHaveCSS("cursor", "grabbing");
   await a.mouse.up();
+  expect(await a.evaluate(() => window.nativeDrags)).toBe(0);
   await expect(a.locator("#queue-list .entry-name").first()).not.toHaveText(before[0]);
   const after = await queueNames(a);
   expect(after.indexOf(before[0])).toBeGreaterThan(0);
@@ -290,7 +302,7 @@ test("drag between lists: staging into the queue, then the queue to purchased", 
   // Staging → queue, dropped after the first entry.
   await a.evaluate(() => window.scrollTo(0, document.querySelector("#queue").offsetTop - 20));
   const boots = a.locator("#staging-list li.entry", { hasText: "Bob's boots" });
-  await dragTo(a, boots.locator(".drag-handle"), queueEntry(a, 0));
+  await dragTo(a, boots.locator("svg.item-icon"), queueEntry(a, 0));
   await expect(queueEntry(a, 1)).toContainText("Bob's boots");
   await expect(a.locator("#staging-list")).not.toContainText("Bob's boots");
   await settle(a);
@@ -301,7 +313,7 @@ test("drag between lists: staging into the queue, then the queue to purchased", 
   await chest.evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 10));
   const bought = a.locator("#purchased-list li.entry").first();
   await expect(bought).toBeInViewport();
-  await dragTo(a, chest.locator(".drag-handle"), bought);
+  await dragTo(a, chest.locator(".item-icon"), bought);
   await expect(a.locator("#purchased-list")).toContainText("Bob's chest");
   await expect(a.locator("#queue-list")).not.toContainText("Bob's chest");
 
@@ -312,7 +324,41 @@ test("drag between lists: staging into the queue, then the queue to purchased", 
   await settle(a);
 });
 
-test("drag by touch: purchased back to staging undoes the purchase", async () => {
+test("touch: a swipe on an image scrolls, and a hold without moving changes nothing", async () => {
+  await jsReady(b);
+  await b.waitForFunction(() => !!window.dragula);
+  await settle(b);
+  const before = await queueNames(b);
+  await b.evaluate(() => window.scrollTo(0, document.querySelector("#queue").offsetTop - 10));
+  const top = await b.evaluate(() => window.scrollY);
+  const image = queueEntry(b, 1).locator(".item-icon");
+  await dragTo(b, image, b.locator("#queue h2"), { touch: true, hold: false });
+  await expect.poll(() => b.evaluate(() => window.scrollY)).toBeGreaterThan(top + 30);
+  await b.waitForTimeout(600); // longer than the hold: it must not arm later
+  await expect(b.locator(".drag-armed, .gu-mirror")).toHaveCount(0);
+
+  await b.evaluate((y) => window.scrollTo(0, y), top);
+  await settle(b);
+  const box = await image.boundingBox();
+  const cdp = await b.context().newCDPSession(b);
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+  await expect(b.locator(".drag-armed")).toHaveCount(1);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await cdp.detach();
+  await expect(b.locator(".drag-armed, .gu-mirror")).toHaveCount(0);
+  expect(await queueNames(b)).toEqual(before);
+
+  // The long-press menu is blocked on the image only.
+  const menuAllowed = (locator) =>
+    locator.evaluate((el) =>
+      el.dispatchEvent(new PointerEvent("contextmenu", { bubbles: true, cancelable: true, pointerType: "touch" })),
+    );
+  expect(await menuAllowed(queueEntry(b, 1).locator(".drag-handle"))).toBe(false);
+  expect(await menuAllowed(queueEntry(b, 1).locator(".entry-name"))).toBe(true);
+});
+
+test("hold and drag by touch: purchased back to staging undoes the purchase", async () => {
   await jsReady(b);
   await b.waitForFunction(() => !!window.dragula);
   await settle(b);
@@ -320,8 +366,10 @@ test("drag by touch: purchased back to staging undoes the purchase", async () =>
   const chest = b.locator("#purchased-list li.entry", { hasText: "Bob's chest" });
   // Both lists on screen: Dragula doesn't scroll while dragging.
   await b.evaluate(() => window.scrollTo(0, document.querySelector("#staging").offsetTop - 10));
-  await expect(chest.locator(".drag-handle")).toBeInViewport();
-  await dragTo(b, chest.locator(".drag-handle"), b.locator("#staging-list li.entry").first(), { touch: true });
+  await expect(chest.locator(".item-icon")).toBeInViewport();
+  const top = await b.evaluate(() => window.scrollY);
+  await dragTo(b, chest.locator(".item-icon"), b.locator("#staging-list li.entry").first(), { touch: true });
+  expect(await b.evaluate(() => window.scrollY)).toBe(top);
   await expect(b.locator("#staging-list")).toContainText("Bob's chest");
   await expect(b.locator("#purchased-list")).not.toContainText("Bob's chest");
   await expect(a.locator("#staging-list")).toContainText("Bob's chest");
@@ -352,6 +400,25 @@ test("phone layout has no horizontal overflow", async () => {
   expect(overflow).toBeLessThanOrEqual(1);
 });
 
+test("read-only visitors see the images but can't drag them", async ({ browser }) => {
+  await a.context().request.post(`${groupUrl}/visibility`, { form: { visibility: "public" } });
+  const visitor = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+  await stubItemImages(visitor);
+  const v = await visitor.newPage();
+  await v.goto(groupUrl);
+  await jsReady(v);
+  const image = v.locator("#queue-list .item-icon").first();
+  await expect(image).toBeVisible();
+  await expect(image).toHaveCSS("cursor", "auto");
+  await expect(image).toHaveCSS("touch-action", "auto");
+  await expect(v.locator(".drag-handle, [title='Drag to move']")).toHaveCount(0);
+  const before = await queueNames(v);
+  expect(before.length).toBeGreaterThan(1);
+  await dragTo(v, image, queueEntry(v, 1));
+  expect(await queueNames(v)).toEqual(before);
+  await visitor.close();
+});
+
 test.describe("without JavaScript", () => {
   /** @type {import('@playwright/test').Page} */ let n;
 
@@ -367,6 +434,8 @@ test.describe("without JavaScript", () => {
 
   test("entry buttons post and redirect back", async () => {
     await n.goto(groupUrl);
+    await expect(n.locator("#queue-list .item-icon").first()).toHaveCSS("cursor", "auto");
+    await expect(n.locator("[title='Drag to move']")).toHaveCount(0);
     const before = await queueNames(n);
     await Promise.all([n.waitForURL(/#queue$/), queueEntry(n, 0).getByRole("button", { name: "Move down" }).click()]);
     expect((await queueNames(n)).slice(0, 2)).toEqual([before[1], before[0]]);

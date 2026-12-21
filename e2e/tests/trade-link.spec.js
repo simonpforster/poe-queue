@@ -61,6 +61,21 @@ test("an entry with a trade link is priced from its instant buyout listings", as
   await expect(ring.getByRole("link", { name: /trade/ })).toBeVisible();
   await expect(page.locator("#queue")).toContainText("Total 2");
 
+  // Only the image drags: buttons and links keep their own clicks.
+  await page.waitForFunction(() => !!window.dragula);
+  const button = await ring.getByRole("button", { name: "Purchased" }).boundingBox();
+  await page.mouse.move(button.x + 5, button.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(button.x + 5, button.y + 80, { steps: 5 });
+  await expect(page.locator(".gu-mirror")).toHaveCount(0);
+  await page.mouse.up();
+  await page.context().route("https://www.pathofexile.com/**", (route) => route.fulfill({ body: "trade site" }));
+  const [site] = await Promise.all([
+    page.waitForEvent("popup"),
+    ring.getByRole("link", { name: /trade/ }).click(),
+  ]);
+  await site.close();
+
   // Links that give no price say why, and count as unpriced.
   const notSearch = await addEntry(page, "Ninja link", "https://poe.ninja/poe2/economy");
   await expect(notSearch.locator(".trade-note")).toHaveText("not a trade site search, so not priced");
