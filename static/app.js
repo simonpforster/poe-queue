@@ -2,6 +2,12 @@
 (function(){
   document.documentElement.classList.add("js");
 
+  // Price check: the gem panel prices in the league picked for the search.
+  document.addEventListener("change", function(e){
+    var g = document.getElementById("gem-league");
+    if (g && e.target.id === "league") g.value = e.target.value;
+  });
+
   document.addEventListener("fx:config", function(e){
     var cfg = e.detail.cfg;
     // An inline onsubmit="return confirm(...)" that was cancelled: don't send.

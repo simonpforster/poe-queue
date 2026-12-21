@@ -1,0 +1,4 @@
+{#- A short price with its currency icon, or a dash when there is none. -#}
+{%- macro tag(t) -%}
+{%- if let Some(p) = t %}{{ p.amount }} <img class="cur" src="{{ p.icon() }}" alt="{{ p.name() }}" width="20" height="20">{% else %}<span class="dim">&mdash;</span>{% endif -%}
+{%- endmacro -%}

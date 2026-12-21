@@ -7,6 +7,7 @@ use poe_queue_domain::queue::error::QueueError;
 use poe_queue_domain::queue::value::{Destination, QueueItemId, QueueStatus};
 use poe_queue_domain::user::value::UserId;
 
+use super::crafting::GemCraftView;
 use super::item::ItemView;
 
 #[derive(Debug, thiserror::Error)]
@@ -37,6 +38,9 @@ pub struct EntryView {
     pub item: Option<ItemView>,
     pub trade_link: Option<String>,
     pub notes: Option<String>,
+    /// Craft versus buy, for queued and staged entries named like
+    /// `Spark 21/20` (ADR 0011). Uses cached trade prices only.
+    pub gem_craft: Option<GemCraftView>,
     pub added_by_name: String,
     pub updated_at: DateTime<Utc>,
 }

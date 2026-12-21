@@ -1,4 +1,5 @@
 pub mod audit;
+pub mod crafting;
 pub mod event;
 pub mod group;
 pub mod item;

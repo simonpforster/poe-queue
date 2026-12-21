@@ -10,6 +10,7 @@ use poe_queue_application::port::inbound::item::{
 use poe_queue_application::port::inbound::league::QueryLeagues;
 use poe_queue_domain::league::League;
 
+use super::crafting::{self, GemCraftPanel};
 use super::error::AppError;
 use super::pages::render_template;
 use crate::state::AppState;
@@ -21,6 +22,9 @@ pub struct SearchParams {
     /// One of the selectable leagues; anything else means the default.
     #[serde(default)]
     pub league: String,
+    /// A gem to compare crafting and buying at 21/20, e.g. `Spark`.
+    #[serde(default)]
+    pub gem: String,
 }
 
 /// The league to price in, and the leagues to offer.
@@ -146,6 +150,7 @@ pub struct ItemsPage {
     pub query: String,
     pub results: Vec<ItemRow>,
     pub min_query_len: usize,
+    pub panel: GemCraftPanel,
 }
 
 impl From<ItemServiceError> for AppError {
@@ -183,7 +188,9 @@ pub async fn search_items(
             min_query_len: MIN_QUERY_LEN,
         }));
     }
+    let panel = crafting::panel(&state, &league, &params.gem).await?;
     Ok(render_template(&ItemsPage {
+        panel,
         user: user.map(|Extension(u)| u),
         league,
         leagues,

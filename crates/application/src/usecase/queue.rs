@@ -5,10 +5,12 @@ use async_trait::async_trait;
 use chrono::Duration;
 use poe_queue_domain::audit::entity::AuditEntry;
 use poe_queue_domain::audit::value::AuditAction;
+use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::item::value::PoeItemId;
+use poe_queue_domain::league::League;
 use poe_queue_domain::queue::aggregate::GroupQueue;
 use poe_queue_domain::queue::entity::QueueItem;
 use poe_queue_domain::queue::value::{Destination, EntryDetails, QueueItemId, QueueStatus};
@@ -17,6 +19,7 @@ use tokio::sync::OwnedMutexGuard;
 use tracing::warn;
 
 use super::item::{divine_rate, item_view};
+use crate::port::inbound::crafting::{CompareGemCraft, GemCraftView, TradeLookup};
 use crate::port::inbound::queue::{
     BoardView, EntryEdit, EntryView, ManageQueue, NewEntry, QueryQueue, QueueServiceError,
 };
@@ -45,6 +48,7 @@ pub struct QueueUseCase {
     audit: Arc<dyn AuditRepository>,
     events: Arc<dyn EventPublisher>,
     stale_after: Duration,
+    gem_craft: Option<Arc<dyn CompareGemCraft>>,
     /// Serialises read-modify-write cycles per group within this process.
     locks: Mutex<HashMap<GroupId, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -67,8 +71,42 @@ impl QueueUseCase {
             audit,
             events,
             stale_after,
+            gem_craft: None,
             locks: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Show craft versus buy on entries named like `Spark 21/20`.
+    pub fn with_gem_craft(mut self, gem_craft: Arc<dyn CompareGemCraft>) -> Self {
+        self.gem_craft = Some(gem_craft);
+        self
+    }
+
+    /// Craft-versus-buy views for open entries that name a 21/20 gem.
+    async fn gem_crafts(
+        &self,
+        league: &League,
+        entries: &[&QueueItem],
+    ) -> HashMap<QueueItemId, GemCraftView> {
+        let mut views = HashMap::new();
+        let Some(craft) = &self.gem_craft else {
+            return views;
+        };
+        for e in entries {
+            let Some(target) = e.custom_name().and_then(GemTarget::from_entry_name) else {
+                continue;
+            };
+            match craft
+                .compare(league, &target, TradeLookup::CachedOnly)
+                .await
+            {
+                Ok(v) => {
+                    views.insert(e.id().clone(), v);
+                }
+                Err(err) => warn!(gem = %target, error = %err, "could not compare craft and buy"),
+            }
+        }
+        views
     }
 
     /// Lock the group's queue and load it, checking the actor is a member.
@@ -143,6 +181,7 @@ impl QueueUseCase {
         items: &HashMap<PoeItemId, PoeItem>,
         names: &HashMap<UserId, String>,
         rate: Option<f64>,
+        crafts: &HashMap<QueueItemId, GemCraftView>,
     ) -> EntryView {
         let item = entry
             .poe_item_id()
@@ -162,6 +201,7 @@ impl QueueUseCase {
             item,
             trade_link: entry.trade_link().map(str::to_string),
             notes: entry.notes().map(str::to_string),
+            gem_craft: crafts.get(entry.id()).cloned(),
             added_by_name: names
                 .get(entry.added_by())
                 .cloned()
@@ -206,11 +246,13 @@ impl QueryQueue for QueueUseCase {
         user_ids.dedup();
         let names = self.users.display_names(&user_ids).await?;
         let rate = divine_rate(self.items.as_ref(), league).await?;
+        let open: Vec<&QueueItem> = queue.queued().into_iter().chain(queue.staged()).collect();
+        let crafts = self.gem_crafts(league, &open).await;
 
         let view = |entries: Vec<&QueueItem>| -> Vec<EntryView> {
             entries
                 .into_iter()
-                .map(|e| self.entry_view(e, &items, &names, rate))
+                .map(|e| self.entry_view(e, &items, &names, rate, &crafts))
                 .collect()
         };
         let queued = view(queue.queued());
@@ -424,6 +466,9 @@ mod tests {
             }
             Ok(())
         }
+        async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError> {
+            Ok(vec![])
+        }
     }
 
     /// Items with fixed prices, the same in every league.
@@ -522,6 +567,10 @@ mod tests {
     }
 
     async fn fixture() -> Fixture {
+        fixture_with(None).await
+    }
+
+    async fn fixture_with(craft: Option<Arc<dyn CompareGemCraft>>) -> Fixture {
         let owner = UserId::new();
         let group = Group::create("G", owner.clone(), League::standard()).unwrap();
         let groups = Arc::new(Groups::default());
@@ -540,6 +589,10 @@ mod tests {
             events.clone(),
             Duration::minutes(60),
         );
+        let uc = match craft {
+            Some(c) => uc.with_gem_craft(c),
+            None => uc,
+        };
         Fixture {
             uc,
             audit,
@@ -764,5 +817,72 @@ mod tests {
             .await,
             Err(QueueServiceError::NotAMember)
         ));
+    }
+
+    /// Records what it was asked and answers with an empty comparison.
+    #[derive(Default)]
+    struct AskedCraft(StdMutex<Vec<(String, TradeLookup)>>);
+    #[async_trait]
+    impl CompareGemCraft for AskedCraft {
+        async fn compare(
+            &self,
+            league: &League,
+            target: &GemTarget,
+            lookup: TradeLookup,
+        ) -> Result<GemCraftView, crate::port::inbound::crafting::CraftServiceError> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((target.name().to_string(), lookup));
+            Ok(GemCraftView {
+                league: league.clone(),
+                target: target.clone(),
+                kind: Default::default(),
+                recipe: poe_queue_domain::crafting::gem::CorruptionRecipe::LEVEL_21,
+                inputs: vec![],
+                estimate: None,
+                divine_rate: None,
+                buy: None,
+                search_url: None,
+                problem: None,
+                verdict: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn open_21_20_gem_entries_compare_craft_and_buy_from_cache() {
+        let craft = Arc::new(AskedCraft::default());
+        let f = fixture_with(Some(craft.clone())).await;
+        for (name, dest) in [
+            ("Spark 21/20", Destination::Queue),
+            ("Herald of Ice 21/20", Destination::Staging),
+            ("Doom Visor", Destination::Queue),
+            ("Arc 21/20", Destination::Queue),
+        ] {
+            f.uc.add(&f.owner, &f.group, new_entry(None, Some(name), dest))
+                .await
+                .unwrap();
+        }
+        let arc = f.uc.board(&f.group, Some(&f.owner)).await.unwrap().queued[2]
+            .id
+            .clone();
+        f.uc.mark_purchased(&f.owner, &f.group, &arc).await.unwrap();
+        craft.0.lock().unwrap().clear();
+
+        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        let asked = craft.0.lock().unwrap().clone();
+        assert_eq!(
+            asked,
+            [
+                ("Spark".to_string(), TradeLookup::CachedOnly),
+                ("Herald of Ice".to_string(), TradeLookup::CachedOnly),
+            ],
+            "open entries only, and never a trade search"
+        );
+        assert!(board.queued[0].gem_craft.is_some());
+        assert!(board.queued[1].gem_craft.is_none(), "not a 21/20 gem");
+        assert!(board.staged[0].gem_craft.is_some());
+        assert!(board.purchased[0].gem_craft.is_none());
     }
 }

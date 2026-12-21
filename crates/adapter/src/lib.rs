@@ -20,6 +20,7 @@ use tower_sessions::{Expiry, SessionManagerLayer};
 use tower_sessions_sqlx_store::SqliteStore;
 
 use poe_queue_application::usecase::auth::AuthUseCase;
+use poe_queue_application::usecase::crafting::GemCraftUseCase;
 use poe_queue_application::usecase::group::GroupUseCase;
 use poe_queue_application::usecase::item::ItemUseCase;
 use poe_queue_application::usecase::league::LeagueUseCase;
@@ -30,6 +31,7 @@ use crate::config::AppConfig;
 use crate::inbound::http::rate_limit::AuthLimits;
 use crate::inbound::http::router::build_router;
 use crate::outbound::persistence::audit_repo::SqliteAuditRepository;
+use crate::outbound::persistence::gem_price_repo::SqliteGemPriceRepository;
 use crate::outbound::persistence::group_repo::SqliteGroupRepository;
 use crate::outbound::persistence::item_repo::SqliteItemRepository;
 use crate::outbound::persistence::league_repo::SqliteLeagueRepository;
@@ -37,6 +39,7 @@ use crate::outbound::persistence::queue_repo::SqliteQueueRepository;
 use crate::outbound::persistence::user_repo::SqliteUserRepository;
 use crate::outbound::pricing::poe2scout::Poe2ScoutClient;
 use crate::outbound::realtime::GroupBroadcaster;
+use crate::outbound::trade::PoeTradeClient;
 use crate::password::Argon2PasswordHasher;
 use crate::state::AppState;
 
@@ -57,10 +60,15 @@ pub async fn connect_database(database_url: &str) -> Result<SqlitePool, sqlx::Er
     Ok(pool)
 }
 
+/// How long a trade search for a gem's price is reused. The trade site allows
+/// about one search every 10 seconds, sustained.
+const GEM_PRICE_CACHE_MINUTES: i64 = 15;
+
 /// The wired application: the router to serve, and what background jobs need.
 pub struct App {
     pub router: Router,
     pub items: Arc<ItemUseCase>,
+    pub crafting: Arc<GemCraftUseCase>,
     pub limits: Arc<AuthLimits>,
     /// Send `true` when shutting down, to close live sockets.
     pub shutdown: tokio::sync::watch::Sender<bool>,
@@ -91,6 +99,10 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
         Poe2ScoutClient::new(config.poe2scout_url.clone())
             .expect("failed to build PoE2 Scout client"),
     );
+    let trade = Arc::new(
+        PoeTradeClient::new(config.trade_url.clone(), config.trade_contact.as_deref())
+            .expect("failed to build trade site client"),
+    );
     let password_hasher = Arc::new(Argon2PasswordHasher);
     let events = Arc::new(GroupBroadcaster::new());
 
@@ -119,15 +131,26 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
         events.clone(),
         stale_after,
     ));
-    let queue_use_case = Arc::new(QueueUseCase::new(
-        group_repo,
-        queue_repo,
-        item_repo,
-        user_repo,
-        audit_repo,
+    let crafting_use_case = Arc::new(GemCraftUseCase::new(
+        item_repo.clone(),
+        Arc::new(SqliteGemPriceRepository::new(pool.clone())),
+        trade,
+        queue_repo.clone(),
         events.clone(),
-        stale_after,
+        chrono::Duration::minutes(GEM_PRICE_CACHE_MINUTES),
     ));
+    let queue_use_case = Arc::new(
+        QueueUseCase::new(
+            group_repo,
+            queue_repo,
+            item_repo,
+            user_repo,
+            audit_repo,
+            events.clone(),
+            stale_after,
+        )
+        .with_gem_craft(crafting_use_case.clone()),
+    );
 
     // Before serving: know the leagues, and give groups and prices from
     // before leagues one.
@@ -144,6 +167,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
         auth: auth_use_case,
         groups: group_use_case,
         items: item_use_case.clone(),
+        crafting: crafting_use_case.clone(),
         leagues: league_use_case,
         queue: queue_use_case,
         events,
@@ -156,6 +180,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
     Ok(App {
         router: build_router(app_state).layer(session_layer),
         items: item_use_case,
+        crafting: crafting_use_case,
         limits,
         shutdown,
     })

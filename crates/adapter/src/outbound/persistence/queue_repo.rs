@@ -5,6 +5,7 @@ use poe_queue_application::port::outbound::queue_repo::QueueRepository;
 use poe_queue_application::port::outbound::RepoError;
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::value::PoeItemId;
+use poe_queue_domain::league::League;
 use poe_queue_domain::queue::aggregate::GroupQueue;
 use poe_queue_domain::queue::entity::QueueItem;
 use poe_queue_domain::queue::value::{Position, QueueItemId, QueueStatus};
@@ -24,6 +25,22 @@ impl SqliteQueueRepository {
 
 #[async_trait]
 impl QueueRepository for SqliteQueueRepository {
+    async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT DISTINCT g.league, q.custom_name
+             FROM queue_items q JOIN groups g ON g.id = q.group_id
+             WHERE q.custom_name IS NOT NULL AND q.status IN ('queued', 'staged')",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        // Groups from before leagues (league '') get one on startup; skip them.
+        Ok(rows
+            .into_iter()
+            .filter_map(|(league, name)| Some((League::new(&league).ok()?, name)))
+            .collect())
+    }
+
     async fn load(&self, group_id: &GroupId) -> Result<Vec<QueueItem>, RepoError> {
         let rows = sqlx::query_as::<_, QueueRow>(
             "SELECT id, group_id, poe_item_id, custom_name, trade_link, position, status,
