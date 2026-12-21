@@ -37,13 +37,14 @@ impl Position {
 }
 
 use super::error::QueueError;
+use crate::name::clean_name;
 
 pub const MAX_CUSTOM_NAME_LEN: usize = 64;
 pub const MAX_NOTES_LEN: usize = 500;
 pub const MAX_TRADE_LINK_LEN: usize = 500;
 
 /// User-editable fields of an entry, validated and normalised: values are
-/// trimmed and empty strings become `None`.
+/// trimmed and empty strings become `None`, as do names with nothing visible.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EntryDetails {
     pub custom_name: Option<String>,
@@ -62,7 +63,7 @@ impl EntryDetails {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
         }
-        let custom_name = clean(custom_name);
+        let custom_name = custom_name.map(clean_name).filter(|n| !n.is_empty());
         if custom_name
             .as_ref()
             .is_some_and(|n| n.chars().count() > MAX_CUSTOM_NAME_LEN)

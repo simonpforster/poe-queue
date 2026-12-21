@@ -493,6 +493,28 @@ async fn auth_pages_hide_internal_errors() {
 }
 
 #[tokio::test]
+async fn names_without_visible_characters_are_refused() {
+    let app = spawn().await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let invisible = "\u{200b}\u{202e}";
+    let res = app
+        .post("/groups", Some(&alice), Via::Page, &[("name", invisible)])
+        .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let group = app.create_group(&alice, "Raiders").await;
+    let res = app
+        .post(
+            &format!("/groups/{group}/entries"),
+            Some(&alice),
+            Via::Page,
+            &[("custom_name", invisible), ("destination", "queue")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
 async fn errors_are_pages_for_browsers_and_text_for_fixi() {
     let app = spawn().await;
     let alice = app.register("Alice", "alice@example.test").await;
