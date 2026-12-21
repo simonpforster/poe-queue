@@ -59,6 +59,14 @@ These follow ADR 0011 exactly:
 - A finished search publishes `PricesRefreshed`, so open boards (ADR 0008) re-render. Rendering a board only reads the cache and never searches.
 - `/live` and plain links to the same search share one cache row.
 
+### Image and name (issue #26)
+
+The fetched listings carry each item's `icon`, `name` and `rarity`. The cheapest listing with an icon on `web.poecdn.com` gives the entry's image, and when the cheapest listing is a unique its name is kept too. Both are stored with the cached search (migration 010), so they cost no extra request and pages never search to show them.
+
+- The image is used only when the entry has no catalogue item: the catalogue's icon wins. A trade link's image comes before a 21/20 gem's, in the same order as the value.
+- The unique's name is shown dimmed beside a custom name that doesn't already contain it, as the catalogue name is beside a custom name. Rare names are random, so they are never shown.
+- Icons are validated as in ADR 0011. Rows cached before migration 010 show the placeholder until their next refresh.
+
 ### Value order
 
 `EntryValue::of` now picks the first of:
