@@ -171,16 +171,18 @@ See [ADR 0003](adr/0003-poe-data-sources.md) for details. Summary:
 - [x] Price caching and staleness tracking: background refresh on startup and every `PRICE_REFRESH_MINUTES`; prices older than two intervals are marked stale
 - [x] Prices shown in Divine Orbs once an item is worth at least one, otherwise Exalted Orbs
 
-### Phase 4: Queue + Staging (NEXT)
+### Phase 4: Queue + Staging (COMPLETE)
 
-- [ ] Queue and staging use cases
-- [ ] Queue repository with batch position updates
-- [ ] Queue and staging HTTP handlers
-- [ ] Queue item and staging item partials
-- [ ] Drag-and-drop reordering (Dragula)
-- [ ] fixi.js integration for declarative AJAX
+- [x] `GroupQueue` aggregate keeping positions contiguous (see ADR 0007)
+- [x] Queue and staging use cases with membership checks, activity log entries and a per-group lock
+- [x] Queue repository with batch position updates (whole-aggregate save in one transaction)
+- [x] Queue and staging HTTP handlers: add, promote, demote, purchase, remove, move, edit
+- [x] Board partial (queue, staging, purchased) with a priced queue total
+- [x] Add items from search on the group page, or as custom entries (e.g. rares; migration 006)
+- [x] Drag-and-drop reordering (Dragula, lazy-loaded) with up/down buttons as the no-JS fallback
+- [x] fixi.js integration: actions swap the board in place; every form also works without JS
 
-### Phase 5: Real-time Sync
+### Phase 5: Real-time Sync (NEXT)
 
 - [ ] WebSocket broadcaster (tokio::sync::broadcast per group)
 - [ ] WebSocket upgrade handler with auth

@@ -11,8 +11,8 @@ Built as a single Rust binary backed by SQLite, with server-rendered HTML that f
 | 1. Foundation | Accounts, sessions, templates, dark/light mode | Done |
 | 2. Groups | Create/join/leave, invite codes, public/private visibility, kick, delete, activity log | Done |
 | 3. Items + pricing | Item search and live prices from [PoE2 Scout](https://poe2scout.com) | Done |
-| 4. Queue + staging | Ordered purchase queue, staging area, drag-and-drop | Next |
-| 5. Real-time sync | WebSocket updates between group members | Planned |
+| 4. Queue + staging | Ordered purchase queue, staging area, drag-and-drop | Done |
+| 5. Real-time sync | WebSocket updates between group members | Next |
 | 6. Polish | Docker, CSRF, rate limiting, error pages | Planned |
 
 The full requirements and roadmap are in [`docs/PRD.md`](docs/PRD.md).
@@ -103,7 +103,7 @@ crates/
   adapter/       HTTP, persistence, composition root
 migrations/      SQLite schema, applied on startup
 templates/       Askama page templates and partials
-static/          JS loaded after first paint (fixi.js, app.js)
+static/          JS loaded after first paint (fixi.js, app.js, dragula)
 docs/            PRD and ADRs
 .githooks/       local quality-gate hooks
 scripts/         shared scripts (commit message check)

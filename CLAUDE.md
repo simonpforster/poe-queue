@@ -23,7 +23,7 @@ Dependencies always point inward: adapter → application → domain.
 
 - `crates/adapter/src/main.rs` — Composition root, wires all ports to adapters
 - `crates/adapter/src/inbound/http/router.rs` — All HTTP routes
-- `crates/domain/src/queue/entity.rs` — Central QueueItem aggregate
+- `crates/domain/src/queue/aggregate.rs` — `GroupQueue` aggregate: queue ordering and entry state changes (ADR 0007)
 - `templates/base.html` — Base template with inline CSS, dark/light mode, lazy-load bootstrap
 - `migrations/` — SQLite migrations (run automatically on startup)
 
@@ -62,6 +62,6 @@ CI (`.github/workflows/ci.yml`) chains the jobs so that a failure stops the more
 
 ## Implementation Status
 
-Phases 1 (Foundation), 2 (Groups) and 3 (Items + Pricing) are complete.
-Next: Phase 4 (Queue + Staging), then Phase 5 (Real-time Sync).
+Phases 1–4 are complete: foundation, groups, items + pricing, queue + staging.
+Next: Phase 5 (Real-time Sync), then Phase 6 (Polish + Docker).
 See `docs/PRD.md` for the full roadmap.
