@@ -10,8 +10,8 @@ Built as a single Rust binary backed by SQLite, with server-rendered HTML that f
 |-------|-------|-------|
 | 1. Foundation | Accounts, sessions, templates, dark/light mode | Done |
 | 2. Groups | Create/join/leave, invite codes, public/private visibility, kick, delete, activity log | Done |
-| 3. Items + pricing | Item search and live prices from [PoE2 Scout](https://poe2scout.com) | Next |
-| 4. Queue + staging | Ordered purchase queue, staging area, drag-and-drop | Planned |
+| 3. Items + pricing | Item search and live prices from [PoE2 Scout](https://poe2scout.com) | Done |
+| 4. Queue + staging | Ordered purchase queue, staging area, drag-and-drop | Next |
 | 5. Real-time sync | WebSocket updates between group members | Planned |
 | 6. Polish | Docker, CSRF, rate limiting, error pages | Planned |
 
@@ -28,7 +28,7 @@ git config core.hooksPath .githooks   # enable the quality-gate hooks
 cargo run
 ```
 
-Open http://127.0.0.1:8080 and register an account. The SQLite database is created at `data/poe-queue.db` and migrations run on startup.
+Open http://127.0.0.1:8080 and register an account. The SQLite database is created at `data/poe-queue.db` and migrations run on startup. Prices are fetched from PoE2 Scout in the background shortly after startup; **Price check** in the nav searches them.
 
 ### Configuration
 
@@ -39,7 +39,11 @@ Set these as environment variables or in a `.env` file:
 | `DATABASE_URL` | `sqlite://data/poe-queue.db?mode=rwc` | SQLite database location |
 | `HOST` | `127.0.0.1` | Address to bind |
 | `PORT` | `8080` | Port to listen on |
+| `COOKIE_SECURE` | `true` | Mark the session cookie `Secure`. Set to `false` when reaching a dev server over plain HTTP from another machine (e.g. `HOST=0.0.0.0` and `http://<host>:8080`); otherwise login won't stick |
 | `RUST_LOG` | (none) | Log filter, e.g. `poe_queue=debug,tower_http=debug` |
+| `POE_LEAGUE` | current softcore league | League to price items in, e.g. `Standard` |
+| `PRICE_REFRESH_MINUTES` | `30` | How often to refresh prices from PoE2 Scout |
+| `POE2SCOUT_URL` | `https://api.poe2scout.com` | PoE2 Scout API base URL |
 
 ## Architecture
 
@@ -98,7 +102,8 @@ crates/
   application/   use cases and port traits
   adapter/       HTTP, persistence, composition root
 migrations/      SQLite schema, applied on startup
-templates/       Askama page templates
+templates/       Askama page templates and partials
+static/          JS loaded after first paint (fixi.js, app.js)
 docs/            PRD and ADRs
 .githooks/       local quality-gate hooks
 scripts/         shared scripts (commit message check)

@@ -1,0 +1,32 @@
+//! Background jobs driven by the clock rather than by HTTP requests.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use poe_queue_application::port::inbound::item::RefreshPrices;
+
+/// Refresh the price catalogue on startup when it is stale, then on every
+/// interval. Failures are logged and retried on the next tick; search keeps
+/// serving cached prices in the meantime.
+pub fn spawn_price_refresh(prices: Arc<dyn RefreshPrices>, every: Duration) {
+    tokio::spawn(async move {
+        match prices.needs_refresh().await {
+            Ok(true) => refresh(prices.as_ref()).await,
+            Ok(false) => tracing::info!("cached prices are fresh; skipping startup refresh"),
+            Err(e) => tracing::warn!(error = %e, "could not check price freshness"),
+        }
+        let mut ticker = tokio::time::interval(every);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ticker.tick().await; // the first tick completes immediately
+        loop {
+            ticker.tick().await;
+            refresh(prices.as_ref()).await;
+        }
+    });
+}
+
+async fn refresh(prices: &dyn RefreshPrices) {
+    if let Err(e) = prices.refresh().await {
+        tracing::warn!(error = %e, "price refresh failed; serving cached prices");
+    }
+}

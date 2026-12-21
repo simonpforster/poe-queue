@@ -29,6 +29,15 @@ pub struct Price {
     pub currency: PriceCurrency,
 }
 
+impl Price {
+    pub fn exalted(amount: f64) -> Self {
+        Self {
+            amount,
+            currency: PriceCurrency::Exalted,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PriceCurrency {
     Exalted,

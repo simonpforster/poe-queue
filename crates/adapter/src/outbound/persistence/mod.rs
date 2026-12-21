@@ -1,5 +1,6 @@
 pub mod audit_repo;
 pub mod group_repo;
+pub mod item_repo;
 pub mod user_repo;
 
 use chrono::{DateTime, Utc};

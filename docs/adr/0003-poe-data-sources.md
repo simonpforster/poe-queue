@@ -37,6 +37,18 @@ External API responses are translated to domain types (`ExternalPricedItem`) at 
 - Background refresh for items in active queues (not yet implemented)
 - Respects rate limits via `governor` rate limiter in the API client adapter
 
+## Update (Phase 3 implementation, December 2026)
+
+The live API differs from the assumptions above:
+
+- The base URL is `https://api.poe2scout.com`, with the OpenAPI spec at `/openapi/v1.json`. Endpoints are scoped by realm and league: `/{realm}/Leagues/{league}/...`, with realm `poe2`.
+- `GET /poe2/Leagues/{league}/Items` returns every priced item in the league (about 1,400 uniques, currency, runes, gems and so on) in one response. Prices are in Exalted Orbs.
+- Because one request covers the whole catalogue, the app refreshes on a timer (default every 30 minutes) instead of fetching per item. A `governor` rate limiter isn't needed: the client spaces its requests at least 500ms apart, which stays inside 2 req/s.
+- The league comes from `POE_LEAGUE`, or else the current softcore league reported by `/poe2/Leagues`.
+- Item keys (`poe_items.api_id`): stackable items use the API's `ApiId` (e.g. `divine`); uniques have no `ApiId` and use `unique/<full name>` (e.g. `unique/Headhunter Heavy Belt`). Upserts keep the row's own id stable, so queue entries stay valid across refreshes.
+- The translation to `ExternalPricedItem` lives in `crates/adapter/src/outbound/pricing/poe2scout.rs`; the port is `PricingService` in the application crate.
+- poe.ninja isn't integrated yet; PoE2 Scout already covers every category the app needs.
+
 ## Consequences
 
 - No dependency on official GGG trade API (stricter limits, authentication required, risk of access revocation)

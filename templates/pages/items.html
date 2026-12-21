@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Price check - poe-queue{% endblock %}
+{% block nav_user %}
+  {% if let Some(u) = user %}
+    <span style="font-size:0.875rem">{{ u.display_name }}</span>
+    <form method="post" action="/logout" class="inline">
+      <button type="submit" class="btn btn-secondary btn-sm">Logout</button>
+    </form>
+  {% else %}
+    <a href="/login" class="btn btn-secondary btn-sm">Login</a>
+  {% endif %}
+{% endblock %}
+{% block content %}
+<h1>Price check</h1>
+<div class="card">
+  <form method="get" action="/items" class="row" role="search">
+    <input type="search" name="q" value="{{ query }}" placeholder="Search items, e.g. Headhunter or Divine Orb"
+      aria-label="Search items" autocomplete="off" autofocus style="flex:1"
+      fx-action="/items" fx-trigger="input" fx-target="#item-results" fx-swap="innerHTML" fx-latest>
+    <button type="submit" class="btn">Search</button>
+  </form>
+</div>
+<div class="card" id="item-results" aria-live="polite">
+  {% include "partials/item_results.html" %}
+</div>
+<p class="dim small">Prices from <a href="https://poe2scout.com">PoE2 Scout</a>, in Exalted Orbs or Divine Orbs.</p>
+{% endblock %}

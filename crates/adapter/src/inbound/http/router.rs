@@ -7,6 +7,7 @@ use tower_http::trace::TraceLayer;
 
 use super::auth;
 use super::groups;
+use super::items;
 use super::middleware::{auth_optional, auth_required};
 use super::pages;
 use crate::state::AppState;
@@ -23,10 +24,12 @@ pub fn build_router(state: AppState) -> Router {
             get(|| async { axum::response::Redirect::to("/dashboard") }),
         );
 
-    // Viewable anonymously when the group is public (ADR 0006); the use case
-    // decides access based on the optional session user.
+    // Open to anonymous visitors, with the session user attached when present:
+    // public groups are viewable read-only (ADR 0006; the use case decides
+    // access) and price check needs no account.
     let optional_auth = Router::new()
         .route("/groups/{id}", get(groups::view_group))
+        .route("/items", get(items::search_items))
         .layer(middleware::from_fn(auth_optional));
 
     let protected = Router::new()
