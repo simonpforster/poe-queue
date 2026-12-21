@@ -41,7 +41,7 @@ Set these as environment variables or in a `.env` file:
 | `PORT` | `8080` | Port to listen on |
 | `COOKIE_SECURE` | `true` | Mark the session cookie `Secure`. Set to `false` when reaching a dev server over plain HTTP from another machine (e.g. `HOST=0.0.0.0` and `http://<host>:8080`); otherwise login won't stick |
 | `RUST_LOG` | (none) | Log filter, e.g. `poe_queue=debug,tower_http=debug` |
-| `POE_LEAGUE` | current softcore league | League to price items in, e.g. `Standard` |
+| `POE_LEAGUE` | current softcore league | Default league for new groups and price check, e.g. `Standard`. Each group's owner can change its league |
 | `PRICE_REFRESH_MINUTES` | `30` | How often to refresh prices from PoE2 Scout |
 | `POE2SCOUT_URL` | `https://api.poe2scout.com` | PoE2 Scout API base URL |
 | `TRUSTED_PROXY_HOPS` | `0` | Reverse proxies in front of the server that append to `X-Forwarded-For`. Used to find the client address for login rate limits; `0` uses the connection's address |

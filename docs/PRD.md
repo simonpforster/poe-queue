@@ -207,6 +207,8 @@ Follow-ups after Phase 6, roughly in priority order.
 
 - [x] **Invite links.** `/invite/{code}` shows the group and a join button; visitors without a session log in or register and come straight back to it (`next` accepts invite paths only). The group page shows the link with a copy button.
 
+- [x] **A league per group.** New groups start in the current softcore league (or `POE_LEAGUE`); the owner can switch to the hardcore league, Standard or Hardcore. Prices are stored per league, and price check has a league select too (see ADR 0010).
+
 - [x] **Hide internal errors on the auth pages.** Login and register render `AuthError::Internal` verbatim, which can show raw database messages (e.g. "no such table: users"). Show a generic message and log the details, as the other handlers do.
 - [ ] **Browser QA pass.** Drag-and-drop reordering, in-place board swaps and live updates between two signed-in members have only been tested over HTTP and WebSocket from code, not in a browser. Check desktop and mobile (touch drag uses the handle).
 - [ ] **Deployment.** Pick a host and deploy. The app must run as a single instance: the per-group queue lock and the live-update broadcaster are in-process, and SQLite is a local file. That means one instance with a persistent disk (e.g. Cloud Run with a mounted volume and max instances = 1, or a small VM). Needs HTTPS in front, so `COOKIE_SECURE` stays on; set `TRUSTED_PROXY_HOPS` to match the proxy.

@@ -3,6 +3,7 @@ use chrono::{DateTime, Utc};
 use poe_queue_domain::audit::value::AuditAction;
 use poe_queue_domain::group::error::GroupError;
 use poe_queue_domain::group::value::{Access, GroupId, Role, Visibility};
+use poe_queue_domain::league::League;
 use poe_queue_domain::user::value::UserId;
 
 #[derive(Debug, thiserror::Error)]
@@ -13,6 +14,8 @@ pub enum GroupServiceError {
     NotFound,
     #[error("invalid invite code")]
     InvalidInviteCode,
+    #[error("that league isn't available")]
+    UnknownLeague,
     #[error(transparent)]
     Domain(#[from] GroupError),
     #[error("internal error: {0}")]
@@ -26,6 +29,7 @@ pub struct GroupSummary {
     pub member_count: usize,
     pub role: Role,
     pub visibility: Visibility,
+    pub league: League,
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +53,7 @@ pub struct GroupView {
     pub id: GroupId,
     pub name: String,
     pub visibility: Visibility,
+    pub league: League,
     /// Only present for members.
     pub invite_code: Option<String>,
     pub members: Vec<MemberView>,
@@ -92,7 +97,13 @@ pub trait QueryGroups: Send + Sync {
 
 #[async_trait]
 pub trait ManageGroups: Send + Sync {
-    async fn create(&self, actor: &UserId, name: &str) -> Result<GroupId, GroupServiceError>;
+    /// `league` is a league name; `None` uses the default league.
+    async fn create(
+        &self,
+        actor: &UserId,
+        name: &str,
+        league: Option<&str>,
+    ) -> Result<GroupId, GroupServiceError>;
     async fn join(&self, actor: &UserId, invite_code: &str) -> Result<GroupId, GroupServiceError>;
     async fn leave(
         &self,
@@ -115,6 +126,13 @@ pub trait ManageGroups: Send + Sync {
         actor: &UserId,
         group_id: &GroupId,
         visibility: Visibility,
+    ) -> Result<(), GroupServiceError>;
+    /// Owner only. The league must be selectable (or already the group's).
+    async fn set_league(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        league: &str,
     ) -> Result<(), GroupServiceError>;
     async fn delete(&self, actor: &UserId, group_id: &GroupId) -> Result<(), GroupServiceError>;
 }

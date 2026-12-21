@@ -23,6 +23,7 @@ use poe_queue_application::port::inbound::group::QueryGroups;
 use poe_queue_application::port::inbound::queue::QueryQueue;
 use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::group::value::{GroupId, Visibility};
+use poe_queue_domain::league::League;
 use poe_queue_domain::user::value::UserId;
 
 use super::error::AppError;
@@ -39,11 +40,13 @@ const PING_EVERY: Duration = Duration::from_secs(30);
 
 /// What the rest of the page (outside the pushed regions) was rendered for.
 /// When it changes, swapping regions isn't enough and the client reloads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Layout {
     can_modify: bool,
     is_owner: bool,
     is_public: bool,
+    /// Shown in the header and settings, and used by add-item search.
+    league: League,
 }
 
 struct Rendered {
@@ -157,6 +160,7 @@ async fn render(
         can_modify: view.access.can_modify(),
         is_owner: view.access.is_owner(),
         is_public: view.visibility == Visibility::Public,
+        league: view.league.clone(),
     };
     let live = GroupLive::from_view(view, viewer, BoardRows::from_view(board, None));
     let html = live.render().map_err(|e| {

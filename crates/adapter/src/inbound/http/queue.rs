@@ -14,11 +14,13 @@ use uuid::Uuid;
 use poe_queue_application::port::inbound::auth::AuthenticatedUser;
 use poe_queue_application::port::inbound::group::{GroupServiceError, QueryGroups};
 use poe_queue_application::port::inbound::item::{ItemView, SearchItems, MIN_QUERY_LEN};
+use poe_queue_application::port::inbound::league::QueryLeagues;
 use poe_queue_application::port::inbound::queue::{
     BoardView, EntryEdit, EntryView, ManageQueue, NewEntry, QueryQueue, QueueServiceError,
 };
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::value::PoeItemId;
+use poe_queue_domain::league::League;
 use poe_queue_domain::queue::value::{Destination, QueueItemId};
 
 use super::error::{group_error_status, AppError};
@@ -171,10 +173,14 @@ pub(crate) fn is_fixi(headers: &HeaderMap) -> bool {
     headers.contains_key("fx-request")
 }
 
-async fn add_results(state: &AppState, query: &str) -> Result<Vec<AddResultRow>, AppError> {
+async fn add_results(
+    state: &AppState,
+    league: &League,
+    query: &str,
+) -> Result<Vec<AddResultRow>, AppError> {
     Ok(state
         .items
-        .search(query)
+        .search(league, query)
         .await?
         .into_iter()
         .map(AddResultRow::from)
@@ -200,14 +206,17 @@ pub async fn render_group_page(
         Err(e) => return AppError::from(e).into_response(),
     };
     let results = if board.can_modify && !add_query.is_empty() {
-        match add_results(state, &add_query).await {
+        match add_results(state, &view.league, &add_query).await {
             Ok(r) => r,
             Err(e) => return e.into_response(),
         }
     } else {
         vec![]
     };
-    let page = GroupPage::from_view(view, user, errors.group, board, add_query, results);
+    let mut page = GroupPage::from_view(view, user, errors.group, board, add_query, results);
+    if page.is_owner {
+        page.leagues = state.leagues.selectable().await;
+    }
     (status, render_template(&page)).into_response()
 }
 
@@ -233,12 +242,12 @@ pub async fn view_group(
     if is_fixi(&headers) {
         // Search results carry add buttons, so they're for members only.
         let viewer = user.as_ref().map(|u| u.user_id.clone());
-        let can_modify = match state.queue.board(&group_id, viewer.as_ref()).await {
-            Ok(b) => b.can_modify,
+        let board = match state.queue.board(&group_id, viewer.as_ref()).await {
+            Ok(b) => b,
             Err(e) => return AppError::from(e).into_response(),
         };
-        let results = if can_modify {
-            match add_results(&state, &query).await {
+        let results = if board.can_modify {
+            match add_results(&state, &board.league, &query).await {
                 Ok(r) => r,
                 Err(e) => return e.into_response(),
             }

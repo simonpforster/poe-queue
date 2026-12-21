@@ -40,6 +40,7 @@ pub enum AuditAction {
     GroupCreated,
     GroupVisibilityChanged,
     InviteCodeRegenerated,
+    GroupLeagueChanged,
 }
 
 impl std::fmt::Display for AuditAction {
@@ -60,6 +61,7 @@ impl std::fmt::Display for AuditAction {
             AuditAction::GroupCreated => write!(f, "group_created"),
             AuditAction::GroupVisibilityChanged => write!(f, "group_visibility_changed"),
             AuditAction::InviteCodeRegenerated => write!(f, "invite_code_regenerated"),
+            AuditAction::GroupLeagueChanged => write!(f, "group_league_changed"),
         }
     }
 }
@@ -84,6 +86,7 @@ impl std::str::FromStr for AuditAction {
             "group_created" => Ok(AuditAction::GroupCreated),
             "group_visibility_changed" => Ok(AuditAction::GroupVisibilityChanged),
             "invite_code_regenerated" => Ok(AuditAction::InviteCodeRegenerated),
+            "group_league_changed" => Ok(AuditAction::GroupLeagueChanged),
             other => Err(format!("unknown audit action: {other}")),
         }
     }

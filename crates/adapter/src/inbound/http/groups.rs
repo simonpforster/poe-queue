@@ -5,7 +5,9 @@ use uuid::Uuid;
 
 use poe_queue_application::port::inbound::auth::AuthenticatedUser;
 use poe_queue_application::port::inbound::group::{GroupServiceError, LeaveOutcome, ManageGroups};
+use poe_queue_application::port::inbound::item::RefreshPrices;
 use poe_queue_domain::group::value::{GroupId, Visibility};
+use poe_queue_domain::league::League;
 use poe_queue_domain::user::value::UserId;
 
 use super::error::{group_error_status, AppError};
@@ -16,6 +18,14 @@ use crate::state::AppState;
 #[derive(serde::Deserialize)]
 pub struct CreateGroupForm {
     pub name: String,
+    /// Blank or missing means the default league.
+    #[serde(default)]
+    pub league: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct LeagueForm {
+    pub league: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -67,7 +77,11 @@ pub async fn create_group(
     Extension(user): Extension<AuthenticatedUser>,
     Form(form): Form<CreateGroupForm>,
 ) -> Response {
-    match state.groups.create(&user.user_id, &form.name).await {
+    match state
+        .groups
+        .create(&user.user_id, &form.name, form.league.as_deref())
+        .await
+    {
         Ok(id) => Redirect::to(&group_url(&id)).into_response(),
         Err(e) => dashboard_error(&state, user, e).await,
     }
@@ -142,6 +156,32 @@ pub async fn set_visibility(
         .groups
         .set_visibility(&user.user_id, &group_id, visibility)
         .await;
+    group_result(&state, user, group_id, result).await
+}
+
+pub async fn set_league(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    Path(id): Path<Uuid>,
+    Form(form): Form<LeagueForm>,
+) -> Response {
+    let group_id = GroupId::from_uuid(id);
+    let result = state
+        .groups
+        .set_league(&user.user_id, &group_id, &form.league)
+        .await;
+    if result.is_ok() {
+        // Normally the scheduled refresh has priced every selectable league
+        // already; if not, fetch it now. Viewers update when prices land.
+        if let Ok(league) = League::new(&form.league) {
+            let items = state.items.clone();
+            tokio::spawn(async move {
+                if let Err(e) = items.ensure_prices(&league).await {
+                    tracing::warn!(%league, error = %e, "could not fetch prices for league");
+                }
+            });
+        }
+    }
     group_result(&state, user, group_id, result).await
 }
 

@@ -7,6 +7,8 @@ use poe_queue_application::port::inbound::auth::AuthenticatedUser;
 use poe_queue_application::port::inbound::item::{
     ItemServiceError, ItemView, SearchItems, MIN_QUERY_LEN,
 };
+use poe_queue_application::port::inbound::league::QueryLeagues;
+use poe_queue_domain::league::League;
 
 use super::error::AppError;
 use super::pages::render_template;
@@ -16,6 +18,19 @@ use crate::state::AppState;
 pub struct SearchParams {
     #[serde(default)]
     pub q: String,
+    /// One of the selectable leagues; anything else means the default.
+    #[serde(default)]
+    pub league: String,
+}
+
+/// The league to price in, and the leagues to offer.
+pub(crate) async fn pick_league(state: &AppState, requested: &str) -> (League, Vec<League>) {
+    let leagues = state.leagues.selectable().await;
+    let league = match leagues.iter().find(|l| l.as_str() == requested.trim()) {
+        Some(l) => l.clone(),
+        None => state.leagues.default_league().await,
+    };
+    (league, leagues)
 }
 
 pub struct ItemRow {
@@ -126,6 +141,8 @@ pub struct ItemResults {
 #[template(path = "pages/items.html")]
 pub struct ItemsPage {
     pub user: Option<AuthenticatedUser>,
+    pub league: League,
+    pub leagues: Vec<League>,
     pub query: String,
     pub results: Vec<ItemRow>,
     pub min_query_len: usize,
@@ -150,9 +167,10 @@ pub async fn search_items(
     Query(params): Query<SearchParams>,
 ) -> Result<Response, AppError> {
     let query = params.q.trim().to_string();
+    let (league, leagues) = pick_league(&state, &params.league).await;
     let results: Vec<ItemRow> = state
         .items
-        .search(&query)
+        .search(&league, &query)
         .await?
         .into_iter()
         .map(ItemRow::from)
@@ -167,6 +185,8 @@ pub async fn search_items(
     }
     Ok(render_template(&ItemsPage {
         user: user.map(|Extension(u)| u),
+        league,
+        leagues,
         query,
         results,
         min_query_len: MIN_QUERY_LEN,

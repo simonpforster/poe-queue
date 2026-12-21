@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use poe_queue_domain::item::value::PoeItemId;
+use poe_queue_domain::league::League;
 
 use crate::port::outbound::pricing::PricingError;
 
@@ -36,12 +37,17 @@ pub const MIN_QUERY_LEN: usize = 2;
 
 #[async_trait]
 pub trait SearchItems: Send + Sync {
-    async fn search(&self, query: &str) -> Result<Vec<ItemView>, ItemServiceError>;
+    /// Items matching `query`, priced in `league`.
+    async fn search(&self, league: &League, query: &str)
+        -> Result<Vec<ItemView>, ItemServiceError>;
 }
 
 #[async_trait]
 pub trait RefreshPrices: Send + Sync {
-    /// Whether cached prices are missing or older than the staleness window.
+    /// Whether any league in use (or the default) lacks prices or has stale ones.
     async fn needs_refresh(&self) -> Result<bool, ItemServiceError>;
+    /// Refresh the league list, then prices in every league in use and the default.
     async fn refresh(&self) -> Result<RefreshReport, ItemServiceError>;
+    /// Fetch prices for `league` now if it has none, e.g. when a group starts using it.
+    async fn ensure_prices(&self, league: &League) -> Result<(), ItemServiceError>;
 }

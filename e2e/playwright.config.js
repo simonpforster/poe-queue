@@ -45,7 +45,6 @@ module.exports = defineConfig({
         PORT: String(APP_PORT),
         COOKIE_SECURE: "false",
         POE2SCOUT_URL: `http://127.0.0.1:${STUB_PORT}`,
-        POE_LEAGUE: "E2E League",
         TRUSTED_PROXY_HOPS: "0",
         RUST_LOG: "warn",
       },

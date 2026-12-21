@@ -8,6 +8,7 @@ use poe_queue_application::port::outbound::RepoError;
 use poe_queue_domain::group::entity::Group;
 use poe_queue_domain::group::member::Membership;
 use poe_queue_domain::group::value::{GroupId, Role, Visibility};
+use poe_queue_domain::league::League;
 use poe_queue_domain::user::value::UserId;
 
 use super::{db_err, parse_ts, parse_uuid};
@@ -69,6 +70,7 @@ impl SqliteGroupRepository {
                     r.name,
                     r.invite_code,
                     visibility,
+                    league_of(&r.league)?,
                     members.remove(&r.id).unwrap_or_default(),
                     parse_ts(&r.created_at)?,
                 ))
@@ -84,17 +86,19 @@ impl GroupRepository for SqliteGroupRepository {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
 
         sqlx::query(
-            "INSERT INTO groups (id, name, invite_code, visibility, created_at)
-             VALUES (?, ?, ?, ?, ?)
+            "INSERT INTO groups (id, name, invite_code, visibility, league, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 invite_code = excluded.invite_code,
-                visibility = excluded.visibility",
+                visibility = excluded.visibility,
+                league = excluded.league",
         )
         .bind(&id)
         .bind(group.name())
         .bind(group.invite_code())
         .bind(group.visibility().to_string())
+        .bind(group.league().as_str())
         .bind(group.created_at().to_rfc3339())
         .execute(&mut *tx)
         .await
@@ -126,7 +130,7 @@ impl GroupRepository for SqliteGroupRepository {
 
     async fn find_by_id(&self, id: &GroupId) -> Result<Option<Group>, RepoError> {
         self.find_one(
-            "SELECT id, name, invite_code, visibility, created_at FROM groups WHERE id = ?",
+            "SELECT id, name, invite_code, visibility, league, created_at FROM groups WHERE id = ?",
             &id.as_uuid().to_string(),
         )
         .await
@@ -134,14 +138,14 @@ impl GroupRepository for SqliteGroupRepository {
 
     async fn find_by_invite_code(&self, code: &str) -> Result<Option<Group>, RepoError> {
         self.find_one(
-            "SELECT id, name, invite_code, visibility, created_at FROM groups WHERE invite_code = ?",
+            "SELECT id, name, invite_code, visibility, league, created_at FROM groups WHERE invite_code = ?",
             code,
         ).await
     }
 
     async fn list_for_user(&self, user_id: &UserId) -> Result<Vec<Group>, RepoError> {
         let rows = sqlx::query_as::<_, GroupRow>(
-            "SELECT g.id, g.name, g.invite_code, g.visibility, g.created_at
+            "SELECT g.id, g.name, g.invite_code, g.visibility, g.league, g.created_at
              FROM groups g
              JOIN group_members gm ON gm.group_id = g.id
              WHERE gm.user_id = ?
@@ -170,7 +174,18 @@ struct GroupRow {
     name: String,
     invite_code: String,
     visibility: String,
+    league: String,
     created_at: String,
+}
+
+/// Groups from before leagues have '' until the default league is known and
+/// assigned to them (see `ItemUseCase::prepare_leagues`). Until then they
+/// show as Standard.
+fn league_of(name: &str) -> Result<League, RepoError> {
+    if name.is_empty() {
+        return Ok(League::standard());
+    }
+    League::new(name).map_err(|e| RepoError::Database(format!("league {name:?}: {e}")))
 }
 
 #[derive(sqlx::FromRow)]
