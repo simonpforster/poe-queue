@@ -16,6 +16,9 @@ The 14KB rule stems from TCP slow start: the first ~14KB of compressed response 
 - **Server-rendered HTML** (~3-5KB gz): Complete, visible content rendered by Askama templates. No loading spinners.
 - **Inline theme detection** (~0.1KB): Tiny script reads `localStorage` before paint to prevent flash of wrong theme.
 - **Lazy-load bootstrap** (~0.2KB): Double-rAF script schedules loading of Phase 2 assets after first paint.
+- **Confirm guard** (~0.1KB): Asks before submitting forms and buttons marked `data-confirm`. Inline so that destructive actions ask first even before the Phase 2 scripts have loaded.
+
+These three share one inline script in `<head>`, the only one on any page, and no element has `on…` attributes. Its body never varies (script URLs are in attributes on the tag), so a Content-Security-Policy can allow it by hash without `'unsafe-inline'` for scripts.
 
 **Total: ~5-7KB compressed** — well within 14KB budget.
 
