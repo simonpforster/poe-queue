@@ -12,7 +12,7 @@ use std::time::Duration;
 use askama::Template;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Extension, Path, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::broadcast::Receiver;
@@ -26,6 +26,7 @@ use poe_queue_domain::group::value::{GroupId, Visibility};
 use poe_queue_domain::user::value::UserId;
 
 use super::error::AppError;
+use super::origin::origin_matches_host;
 use super::pages::GroupLive;
 use super::queue::BoardRows;
 use crate::state::AppState;
@@ -60,7 +61,7 @@ pub async fn group_socket(
 ) -> Response {
     // Browsers send cookies with cross-site WebSocket handshakes, so check the
     // origin to stop other sites reading a private group (CSWSH).
-    if !same_origin(&headers) {
+    if !origin_matches_host(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let group_id = GroupId::from_uuid(id);
@@ -163,59 +164,4 @@ async fn render(
         AppError(StatusCode::INTERNAL_SERVER_ERROR, "render error".into())
     })?;
     Ok(Rendered { layout, html })
-}
-
-/// True when the request has no `Origin` (not a browser) or its host matches
-/// the `Host` the request was sent to.
-fn same_origin(headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(header::ORIGIN) else {
-        return true;
-    };
-    let (Ok(origin), Some(Ok(host))) = (
-        origin.to_str(),
-        headers.get(header::HOST).map(|h| h.to_str()),
-    ) else {
-        return false;
-    };
-    origin
-        .split_once("://")
-        .is_some_and(|(_, authority)| authority.eq_ignore_ascii_case(host))
-}
-
-#[cfg(test)]
-mod tests {
-    use axum::http::HeaderValue;
-
-    use super::*;
-
-    fn headers(origin: Option<&str>, host: &str) -> HeaderMap {
-        let mut h = HeaderMap::new();
-        h.insert(header::HOST, HeaderValue::from_str(host).unwrap());
-        if let Some(o) = origin {
-            h.insert(header::ORIGIN, HeaderValue::from_str(o).unwrap());
-        }
-        h
-    }
-
-    #[test]
-    fn origin_must_match_host() {
-        assert!(same_origin(&headers(None, "localhost:8080")));
-        assert!(same_origin(&headers(
-            Some("http://localhost:8080"),
-            "localhost:8080"
-        )));
-        assert!(same_origin(&headers(
-            Some("https://Queue.example"),
-            "queue.example"
-        )));
-        assert!(!same_origin(&headers(
-            Some("https://evil.example"),
-            "queue.example"
-        )));
-        assert!(!same_origin(&headers(
-            Some("http://localhost:9999"),
-            "localhost:8080"
-        )));
-        assert!(!same_origin(&headers(Some("null"), "localhost:8080")));
-    }
 }

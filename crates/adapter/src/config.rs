@@ -9,6 +9,9 @@ pub struct AppConfig {
     /// Mark the session cookie `Secure`. Browsers then only send it over HTTPS
     /// (or to localhost), so turn it off to use plain HTTP on a LAN in development.
     pub cookie_secure: bool,
+    /// Reverse proxies in front of the server that append the client address
+    /// to `X-Forwarded-For`; 0 uses the TCP peer address. Used for rate limits.
+    pub trusted_proxy_hops: usize,
 }
 
 impl AppConfig {
@@ -35,6 +38,10 @@ impl AppConfig {
             cookie_secure: std::env::var("COOKIE_SECURE")
                 .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no"))
                 .unwrap_or(true),
+            trusted_proxy_hops: std::env::var("TRUSTED_PROXY_HOPS")
+                .ok()
+                .and_then(|h| h.trim().parse().ok())
+                .unwrap_or(0),
         }
     }
 

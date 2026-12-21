@@ -197,6 +197,6 @@ See [ADR 0003](adr/0003-poe-data-sources.md) for details. Summary:
 - [ ] Brotli + Gzip compression
 - [ ] 14KB budget verification
 - [ ] Error pages (404, 500)
-- [ ] CSRF protection
-- [ ] Rate limiting on auth endpoints
+- [x] CSRF protection: cross-origin form posts are refused by `Sec-Fetch-Site` / `Origin` (see ADR 0009)
+- [x] Rate limiting on login (per address and per email) and register (per address)
 - [ ] Integration tests
