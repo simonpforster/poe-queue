@@ -48,6 +48,7 @@ async fn main() {
         app.items.clone(),
         app.crafting.clone(),
         app.trade_links.clone(),
+        app.icons.clone(),
         refresh_every,
     );
     jobs::spawn_rate_limit_sweep(app.limits.clone());

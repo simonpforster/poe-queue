@@ -47,7 +47,7 @@ impl GemPriceRepository for SqliteGemPriceRepository {
              ON CONFLICT(league, gem) DO UPDATE SET
                  name = excluded.name, known = excluded.known, kind = excluded.kind,
                  price_exalted = excluded.price_exalted, listings = excluded.listings,
-                 search_url = excluded.search_url, icon_url = excluded.icon_url,
+                 search_url = excluded.search_url, icon_url = COALESCE(excluded.icon_url, gem_prices.icon_url),
                  fetched_at = excluded.fetched_at",
         )
         .bind(r.league.as_str())

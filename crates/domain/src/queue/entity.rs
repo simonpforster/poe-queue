@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 
 use super::value::{EntryDetails, Position, QueueItemId, QueueStatus};
 use crate::group::value::GroupId;
+use crate::item::icon::ItemIcon;
 use crate::item::value::PoeItemId;
 use crate::user::value::UserId;
 
@@ -19,6 +20,9 @@ pub struct QueueItem {
     status: QueueStatus,
     added_by: UserId,
     notes: Option<String>,
+    /// The last image found for the entry; storage updates it separately, as
+    /// lookups finish (ADR 0013).
+    icon: Option<ItemIcon>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -43,6 +47,7 @@ impl QueueItem {
             status,
             added_by,
             notes: details.notes,
+            icon: None,
             created_at: now,
             updated_at: now,
         }
@@ -59,6 +64,7 @@ impl QueueItem {
         status: QueueStatus,
         added_by: UserId,
         notes: Option<String>,
+        icon: Option<ItemIcon>,
         created_at: DateTime<Utc>,
         updated_at: DateTime<Utc>,
     ) -> Self {
@@ -72,6 +78,7 @@ impl QueueItem {
             status,
             added_by,
             notes,
+            icon,
             created_at,
             updated_at,
         }
@@ -133,6 +140,10 @@ impl QueueItem {
 
     pub fn notes(&self) -> Option<&str> {
         self.notes.as_deref()
+    }
+
+    pub fn icon(&self) -> Option<&ItemIcon> {
+        self.icon.as_ref()
     }
 
     pub fn created_at(&self) -> &DateTime<Utc> {

@@ -27,6 +27,7 @@ use poe_queue_application::port::outbound::trade::{
     GemListings, SearchListings, TradeError, TradeListing, TradeSearch,
 };
 use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
+use poe_queue_domain::item::category::ItemCategory;
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
 use poe_queue_domain::trade::TradeSearchLink;
@@ -242,6 +243,10 @@ impl TradeSearch for PoeTradeClient {
             unique_name: fetched.unique_name,
         })
     }
+
+    fn link_category(&self, link: &TradeSearchLink) -> Option<ItemCategory> {
+        query_category(&decode_search_id(link.search_id())?)
+    }
 }
 
 /// The query a search id holds: current ids are the query JSON, gzipped and
@@ -262,6 +267,20 @@ fn decode_search_id(id: &str) -> Option<serde_json::Value> {
     serde_json::from_slice::<serde_json::Value>(&json)
         .ok()
         .filter(serde_json::Value::is_object)
+}
+
+/// The kind of item a query looks for: its category filter, else its base
+/// type. The site writes a type as text, or as an object for variants.
+fn query_category(query: &serde_json::Value) -> Option<ItemCategory> {
+    query
+        .pointer("/filters/type_filters/filters/category/option")
+        .and_then(|o| o.as_str())
+        .and_then(ItemCategory::from_trade_filter)
+        .or_else(|| {
+            let base = &query["type"];
+            let base = base.as_str().or_else(|| base["option"].as_str())?;
+            ItemCategory::from_name(base)
+        })
 }
 
 /// A saved query, limited to instant buyout listings (`securable`; `online`
@@ -351,11 +370,11 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
 
 #[derive(Deserialize)]
 struct ItemData {
-    result: Vec<ItemCategory>,
+    result: Vec<ItemDataCategory>,
 }
 
 #[derive(Deserialize)]
-struct ItemCategory {
+struct ItemDataCategory {
     id: String,
     entries: Vec<ItemEntry>,
 }
@@ -511,6 +530,20 @@ mod tests {
             retry_after(&headers(&[("retry-after", "42")])),
             Some(Duration::from_secs(42))
         );
+    }
+
+    #[test]
+    fn queries_say_what_kind_of_item_they_look_for() {
+        let by_filter = json!({ "filters": { "type_filters": { "filters": {
+            "category": { "option": "armour.boots" }
+        }}}});
+        assert_eq!(query_category(&by_filter), Some(ItemCategory::Boots));
+        let by_type = json!({ "type": "Sapphire Ring" });
+        assert_eq!(query_category(&by_type), Some(ItemCategory::Ring));
+        let variant = json!({ "type": { "option": "Heavy Belt", "discriminator": "x" } });
+        assert_eq!(query_category(&variant), Some(ItemCategory::Belt));
+        assert_eq!(query_category(&json!({ "stats": [] })), None);
+        assert_eq!(query_category(&json!({ "type": 3, "filters": [] })), None);
     }
 
     #[test]

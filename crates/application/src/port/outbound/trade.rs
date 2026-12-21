@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
+use poe_queue_domain::item::category::ItemCategory;
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
 use poe_queue_domain::trade::TradeSearchLink;
@@ -75,4 +76,7 @@ pub trait TradeSearch: Send + Sync {
     /// Run a saved search again, instant buyout listings only, cheapest
     /// first, in the league its link names.
     async fn link_listings(&self, link: &TradeSearchLink) -> Result<SearchListings, TradeError>;
+    /// The kind of item a saved search looks for, read from the link itself
+    /// without asking the site. `None` when it doesn't say.
+    fn link_category(&self, link: &TradeSearchLink) -> Option<ItemCategory>;
 }

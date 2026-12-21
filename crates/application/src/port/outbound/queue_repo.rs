@@ -1,8 +1,10 @@
 use async_trait::async_trait;
 use poe_queue_domain::group::value::GroupId;
+use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
 use poe_queue_domain::queue::aggregate::GroupQueue;
 use poe_queue_domain::queue::entity::QueueItem;
+use poe_queue_domain::queue::value::QueueItemId;
 
 use super::RepoError;
 
@@ -11,7 +13,8 @@ pub trait QueueRepository: Send + Sync {
     /// Every queue, staging and purchased entry of the group.
     async fn load(&self, group_id: &GroupId) -> Result<Vec<QueueItem>, RepoError>;
     /// Persist all entries (batch upsert, including positions) and delete the
-    /// aggregate's removed entries, in one transaction.
+    /// aggregate's removed entries, in one transaction. Leaves stored icons
+    /// alone: only `remember_icons` writes them, so a save can't undo one.
     async fn save(&self, queue: &GroupQueue) -> Result<(), RepoError>;
     /// Custom names of queued and staged entries in every group, each with
     /// its group's league; duplicates removed.
@@ -19,4 +22,10 @@ pub trait QueueRepository: Send + Sync {
     /// Trade links of queued and staged entries in every group; duplicates
     /// removed.
     async fn open_trade_links(&self) -> Result<Vec<String>, RepoError>;
+    /// Every entry of every group, purchased ones too, with its group's
+    /// league.
+    async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError>;
+    /// Replace the stored icons of these entries; entries removed meanwhile
+    /// are skipped.
+    async fn remember_icons(&self, icons: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError>;
 }

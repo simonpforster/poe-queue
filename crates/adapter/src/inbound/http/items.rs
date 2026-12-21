@@ -8,10 +8,12 @@ use poe_queue_application::port::inbound::item::{
     ItemServiceError, ItemView, SearchItems, MIN_QUERY_LEN,
 };
 use poe_queue_application::port::inbound::league::QueryLeagues;
+use poe_queue_domain::item::category::ItemCategory;
 use poe_queue_domain::league::League;
 
 use super::crafting::{self, GemCraftPanel};
 use super::error::AppError;
+use super::item_icons::icon_ref;
 use super::pages::render_template;
 use crate::state::AppState;
 
@@ -42,6 +44,8 @@ pub struct ItemRow {
     pub base_type: Option<String>,
     pub category: String,
     pub icon_url: String,
+    /// Shown without an image: see `item_icons::icon_ref`.
+    pub fallback_icon: String,
     /// Short display price, e.g. 412 divine or 3.5 exalted.
     pub price: Option<PriceTag>,
     /// Exact price in exalted, for the tooltip.
@@ -49,11 +53,21 @@ pub struct ItemRow {
     pub stale: bool,
 }
 
+/// The category icon of a catalogue item.
+pub(crate) fn catalogue_icon_ref(v: &ItemView) -> String {
+    icon_ref(ItemCategory::from_catalogue(
+        &v.category,
+        &v.name,
+        v.base_type.as_deref(),
+    ))
+}
+
 impl From<ItemView> for ItemRow {
     fn from(v: ItemView) -> Self {
         Self {
             price: v.price_exalted.map(|ex| format_price(ex, v.price_divine)),
             price_exact: v.price_exalted.map(|ex| format!("{ex:.2} exalted")),
+            fallback_icon: catalogue_icon_ref(&v),
             name: v.name,
             base_type: v.base_type,
             category: v.category,

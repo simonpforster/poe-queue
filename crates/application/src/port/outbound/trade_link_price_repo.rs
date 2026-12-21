@@ -59,6 +59,7 @@ pub struct TradeLinkPriceRecord {
 pub trait TradeLinkPriceRepository: Send + Sync {
     async fn find(&self, link: &TradeSearchLink)
         -> Result<Option<TradeLinkPriceRecord>, RepoError>;
-    /// Insert or replace the record for its link.
+    /// Insert or replace the record for its link; without an icon it
+    /// keeps the stored one.
     async fn save(&self, record: &TradeLinkPriceRecord) -> Result<(), RepoError>;
 }

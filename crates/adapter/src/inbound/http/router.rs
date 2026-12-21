@@ -12,6 +12,7 @@ use super::error_page::{error_pages, not_found};
 use super::groups;
 use super::history;
 use super::invite;
+use super::item_icons;
 use super::items;
 use super::live;
 use super::middleware::{auth_optional, auth_required};
@@ -82,6 +83,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(public)
         .merge(optional_auth)
         .merge(protected)
+        .route(item_icons::SPRITE_PATH, get(item_icons::sprite))
         .nest_service("/static", ServeDir::new("static"))
         .fallback(not_found)
         // Inner to outer: a panic becomes a 500, cross-site posts a 403, and

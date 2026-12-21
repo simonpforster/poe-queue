@@ -63,13 +63,17 @@ impl ItemRepository for MemItems {
                 .get(item.api_id())
                 .map(|existing| existing.id().clone())
                 .unwrap_or_else(|| item.id().clone());
+            let icon = match map.get(item.api_id()) {
+                Some(old) if item.icon_url().is_empty() => old.icon_url().to_string(),
+                _ => item.icon_url().to_string(),
+            };
             let stored = PoeItem::reconstitute(
                 id,
                 item.api_id().into(),
                 item.name().into(),
                 item.base_type().map(Into::into),
                 item.category().into(),
-                item.icon_url().into(),
+                icon,
                 None,
                 item.is_currency(),
                 None,
@@ -107,6 +111,9 @@ impl ItemRepository for MemItems {
             .values()
             .find(|i| i.id() == id)
             .cloned())
+    }
+    async fn all(&self) -> Result<Vec<PoeItem>, RepoError> {
+        Ok(self.items.lock().unwrap().values().cloned().collect())
     }
     async fn find_by_ids(
         &self,

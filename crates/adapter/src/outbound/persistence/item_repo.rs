@@ -7,6 +7,7 @@ use sqlx::SqlitePool;
 use poe_queue_application::port::outbound::item_repo::ItemRepository;
 use poe_queue_application::port::outbound::RepoError;
 use poe_queue_domain::item::entity::PoeItem;
+use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::item::value::{PoeItemId, Price};
 use poe_queue_domain::league::League;
 
@@ -59,7 +60,7 @@ impl ItemRepository for SqliteItemRepository {
                      name = excluded.name,
                      base_type = excluded.base_type,
                      category = excluded.category,
-                     icon_url = excluded.icon_url,
+                     icon_url = COALESCE(NULLIF(excluded.icon_url, ''), poe_items.icon_url),
                      is_currency = excluded.is_currency,
                      cached_at = excluded.cached_at
                  RETURNING id",
@@ -143,6 +144,17 @@ impl ItemRepository for SqliteItemRepository {
             .transpose()
     }
 
+    async fn all(&self) -> Result<Vec<PoeItem>, RepoError> {
+        sqlx::query_as::<_, ItemRow>(SELECT)
+            .bind("")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?
+            .into_iter()
+            .map(ItemRow::into_entity)
+            .collect()
+    }
+
     async fn find_by_ids(
         &self,
         league: &League,
@@ -217,7 +229,10 @@ impl ItemRow {
             self.name,
             self.base_type,
             self.category,
-            self.icon_url,
+            // Rows from before icons were checked on the way in.
+            ItemIcon::parse(&self.icon_url)
+                .map(|_| self.icon_url)
+                .unwrap_or_default(),
             self.price_exalted.map(Price::exalted),
             self.is_currency,
             self.price_updated_at.as_deref().map(parse_ts).transpose()?,

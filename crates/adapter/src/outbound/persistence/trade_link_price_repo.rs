@@ -67,7 +67,7 @@ impl TradeLinkPriceRepository for SqliteTradeLinkPriceRepository {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(league, search_id) DO UPDATE SET
                  outcome = excluded.outcome, price_exalted = excluded.price_exalted,
-                 listings = excluded.listings, icon_url = excluded.icon_url,
+                 listings = excluded.listings, icon_url = COALESCE(excluded.icon_url, trade_link_prices.icon_url),
                  unique_name = excluded.unique_name, fetched_at = excluded.fetched_at",
         )
         .bind(r.link.league().as_str())

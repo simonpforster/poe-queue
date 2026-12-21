@@ -5,6 +5,7 @@ pub mod error_page;
 pub mod groups;
 pub mod history;
 pub mod invite;
+pub mod item_icons;
 pub mod items;
 pub mod live;
 pub mod middleware;

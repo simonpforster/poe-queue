@@ -1,3 +1,4 @@
+{%- import "partials/item_icon.html" as icons -%}
 {% if add_query.chars().count() < min_query_len %}
   {% if !add_query.is_empty() %}<p class="dim small">Type at least {{ min_query_len }} characters.</p>{% endif %}
 {% else if add_results.is_empty() %}
@@ -6,7 +7,7 @@
   <ul class="list">
     {% for item in add_results %}
     <li class="row item">
-      {% if item.icon_url.is_empty() %}<span class="item-icon"></span>{% else %}<img class="item-icon" src="{{ item.icon_url }}" alt="" width="32" height="32" loading="lazy">{% endif %}
+      {% call icons::icon(item.icon_url, item.fallback_icon) %}{% endcall %}
       <span><strong>{{ item.name }}</strong>{% if let Some(b) = item.base_type %} <span class="dim small">{{ b }}</span>{% endif %}</span>
       <span class="push price">{% if let Some(p) = item.price %}{{ p.amount }} <img class="cur" src="{{ p.icon() }}" alt="{{ p.name() }}" width="20" height="20">{% endif %}</span>
       <form method="post" action="/groups/{{ id }}/entries" class="inline" fx-action="/groups/{{ id }}/entries" fx-method="post" fx-target="#board" fx-swap="innerHTML">

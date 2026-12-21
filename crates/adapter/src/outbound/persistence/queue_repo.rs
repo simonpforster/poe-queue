@@ -4,6 +4,7 @@ use sqlx::SqlitePool;
 use poe_queue_application::port::outbound::queue_repo::QueueRepository;
 use poe_queue_application::port::outbound::RepoError;
 use poe_queue_domain::group::value::GroupId;
+use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;
 use poe_queue_domain::queue::aggregate::GroupQueue;
@@ -54,7 +55,7 @@ impl QueueRepository for SqliteQueueRepository {
     async fn load(&self, group_id: &GroupId) -> Result<Vec<QueueItem>, RepoError> {
         let rows = sqlx::query_as::<_, QueueRow>(
             "SELECT id, group_id, poe_item_id, custom_name, trade_link, position, status,
-                    added_by, notes, created_at, updated_at
+                    added_by, notes, icon_url, created_at, updated_at
              FROM queue_items WHERE group_id = ?",
         )
         .bind(group_id.as_uuid().to_string())
@@ -62,6 +63,36 @@ impl QueueRepository for SqliteQueueRepository {
         .await
         .map_err(db_err)?;
         rows.into_iter().map(QueueRow::into_entity).collect()
+    }
+
+    async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError> {
+        let rows = sqlx::query_as::<_, LeagueQueueRow>(
+            "SELECT g.league, q.id, q.group_id, q.poe_item_id, q.custom_name, q.trade_link,
+                    q.position, q.status, q.added_by, q.notes, q.icon_url, q.created_at,
+                    q.updated_at
+             FROM queue_items q JOIN groups g ON g.id = q.group_id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        // Groups without a league yet are skipped, as in `open_custom_names`.
+        rows.into_iter()
+            .filter_map(|r| Some((League::new(&r.league).ok()?, r.entry)))
+            .map(|(league, row)| Ok((league, row.into_entity()?)))
+            .collect()
+    }
+
+    async fn remember_icons(&self, icons: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        for (id, icon) in icons {
+            sqlx::query("UPDATE queue_items SET icon_url = ? WHERE id = ?")
+                .bind(icon.as_str())
+                .bind(id.as_uuid().to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        }
+        tx.commit().await.map_err(db_err)
     }
 
     async fn save(&self, queue: &GroupQueue) -> Result<(), RepoError> {
@@ -114,6 +145,13 @@ impl QueueRepository for SqliteQueueRepository {
 }
 
 #[derive(sqlx::FromRow)]
+struct LeagueQueueRow {
+    league: String,
+    #[sqlx(flatten)]
+    entry: QueueRow,
+}
+
+#[derive(sqlx::FromRow)]
 struct QueueRow {
     id: String,
     group_id: String,
@@ -124,6 +162,7 @@ struct QueueRow {
     status: String,
     added_by: String,
     notes: Option<String>,
+    icon_url: Option<String>,
     created_at: String,
     updated_at: String,
 }
@@ -145,6 +184,7 @@ impl QueueRow {
             status,
             UserId::from_uuid(parse_uuid(&self.added_by)?),
             self.notes,
+            self.icon_url.as_deref().and_then(ItemIcon::parse),
             parse_ts(&self.created_at)?,
             parse_ts(&self.updated_at)?,
         ))

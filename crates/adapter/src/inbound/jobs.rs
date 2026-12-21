@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use poe_queue_application::port::inbound::crafting::RefreshGemPrices;
+use poe_queue_application::port::inbound::entry_icon::KeepEntryIcons;
 use poe_queue_application::port::inbound::item::RefreshPrices;
 use poe_queue_application::port::inbound::trade_link::RefreshTradeLinkPrices;
 
@@ -18,13 +19,23 @@ pub fn spawn_price_refresh(
     prices: Arc<dyn RefreshPrices>,
     gems: Arc<dyn RefreshGemPrices>,
     links: Arc<dyn RefreshTradeLinkPrices>,
+    icons: Arc<dyn KeepEntryIcons>,
     every: Duration,
 ) {
     tokio::spawn(async move {
         match prices.needs_refresh().await {
-            Ok(true) => refresh(prices.as_ref(), gems.as_ref(), links.as_ref()).await,
+            Ok(true) => {
+                refresh(
+                    prices.as_ref(),
+                    gems.as_ref(),
+                    links.as_ref(),
+                    icons.as_ref(),
+                )
+                .await
+            }
             Ok(false) => {
                 tracing::info!("cached prices are fresh; skipping startup refresh");
+                refresh_icons(icons.as_ref()).await;
                 refresh_trade(gems.as_ref(), links.as_ref()).await;
             }
             Err(e) => tracing::warn!(error = %e, "could not check price freshness"),
@@ -34,7 +45,13 @@ pub fn spawn_price_refresh(
         ticker.tick().await; // the first tick completes immediately
         loop {
             ticker.tick().await;
-            refresh(prices.as_ref(), gems.as_ref(), links.as_ref()).await;
+            refresh(
+                prices.as_ref(),
+                gems.as_ref(),
+                links.as_ref(),
+                icons.as_ref(),
+            )
+            .await;
         }
     });
 }
@@ -43,11 +60,21 @@ async fn refresh(
     prices: &dyn RefreshPrices,
     gems: &dyn RefreshGemPrices,
     links: &dyn RefreshTradeLinkPrices,
+    icons: &dyn KeepEntryIcons,
 ) {
     if let Err(e) = prices.refresh().await {
         tracing::warn!(error = %e, "price refresh failed; serving cached prices");
     }
+    refresh_icons(icons).await;
     refresh_trade(gems, links).await;
+}
+
+/// Trade searches store the images they find themselves; this picks up the
+/// catalogue's, and entries from before images were stored.
+async fn refresh_icons(icons: &dyn KeepEntryIcons) {
+    if let Err(e) = icons.refresh_stored().await {
+        tracing::warn!(error = %e, "entry image refresh failed");
+    }
 }
 
 /// Stale trade searches of open queues. Both share the trade client's rate

@@ -8,7 +8,9 @@ use poe_queue_domain::audit::value::AuditAction;
 use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::group::value::GroupId;
+use poe_queue_domain::item::category::ItemCategory;
 use poe_queue_domain::item::entity::PoeItem;
+use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;
 use poe_queue_domain::queue::aggregate::{GroupQueue, MoveOutcome};
@@ -20,6 +22,7 @@ use tracing::warn;
 
 use super::item::{divine_rate, item_view};
 use crate::port::inbound::crafting::{CompareGemCraft, GemCraftView, TradeLookup};
+use crate::port::inbound::entry_icon::{EntryIconError, KeepEntryIcons};
 use crate::port::inbound::queue::{
     BoardView, EntryEdit, EntryValue, EntryView, ManageQueue, NewEntry, QueryQueue,
     QueueServiceError,
@@ -52,6 +55,7 @@ pub struct QueueUseCase {
     stale_after: Duration,
     gem_craft: Option<Arc<dyn CompareGemCraft>>,
     trade_links: Option<Arc<dyn PriceTradeLinks>>,
+    icons: Option<Arc<dyn KeepEntryIcons>>,
     /// Serialises read-modify-write cycles per group within this process.
     locks: Mutex<HashMap<GroupId, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -76,6 +80,7 @@ impl QueueUseCase {
             stale_after,
             gem_craft: None,
             trade_links: None,
+            icons: None,
             locks: Mutex::new(HashMap::new()),
         }
     }
@@ -90,6 +95,39 @@ impl QueueUseCase {
     pub fn with_trade_links(mut self, trade_links: Arc<dyn PriceTradeLinks>) -> Self {
         self.trade_links = Some(trade_links);
         self
+    }
+
+    /// Keep the last known image on each entry.
+    pub fn with_icons(mut self, icons: Arc<dyn KeepEntryIcons>) -> Self {
+        self.icons = Some(icons);
+        self
+    }
+
+    /// The image to store on an entry just added or edited, if there is a
+    /// new one. A guess from its name counts only when `name_is_new`, so it
+    /// never replaces a real image.
+    async fn new_icon(&self, entry: &QueueItem, name_is_new: bool) -> Option<ItemIcon> {
+        let icons = self.icons.as_ref()?;
+        let found = async {
+            let group = self.groups.find_by_id(entry.group_id()).await?;
+            let Some(group) = group else {
+                return Ok(None);
+            };
+            if let Some(icon) = icons.find(group.league(), entry).await? {
+                return Ok(Some(icon));
+            }
+            match entry.custom_name() {
+                Some(name) if name_is_new || entry.icon().is_none() => icons.guess(name).await,
+                _ => Ok(None),
+            }
+        };
+        found
+            .await
+            .inspect_err(
+                |e: &EntryIconError| warn!(error = %e, "could not look up an entry's image"),
+            )
+            .ok()
+            .flatten()
     }
 
     /// Cached trade-link prices for open entries with a trade link.
@@ -176,7 +214,22 @@ impl QueueUseCase {
         action: AuditAction,
         details: Option<String>,
     ) -> Result<(), QueueServiceError> {
+        self.commit_with_icon(queue, actor, action, details, None)
+            .await
+    }
+
+    async fn commit_with_icon(
+        &self,
+        queue: &GroupQueue,
+        actor: &UserId,
+        action: AuditAction,
+        details: Option<String>,
+        icon: Option<(QueueItemId, ItemIcon)>,
+    ) -> Result<(), QueueServiceError> {
         self.queues.save(queue).await?;
+        if let Some(icon) = icon {
+            self.queues.remember_icons(&[icon]).await?;
+        }
         let entry = AuditEntry::new(queue.group_id().clone(), actor.clone(), action, details);
         if let Err(e) = self.audit.append(&entry).await {
             warn!(%action, error = %e, "failed to write audit entry");
@@ -232,15 +285,32 @@ impl QueueUseCase {
             .or_else(|| {
                 let link = trade_price.as_ref().and_then(|p| p.icon.as_ref());
                 let gem = gem_craft.as_ref().and_then(|g| g.icon.as_ref());
-                link.or(gem).map(|i| i.as_str().to_string())
+                link.or(gem)
+                    .or(entry.icon())
+                    .map(|i| i.as_str().to_string())
             })
             .unwrap_or_default();
+        let category = trade_price
+            .as_ref()
+            .and_then(|p| p.category)
+            .or_else(|| {
+                let i = item.as_ref()?;
+                ItemCategory::from_catalogue(&i.category, &i.name, i.base_type.as_deref())
+            })
+            .or_else(|| {
+                let name = entry.custom_name()?;
+                match GemTarget::from_entry_name(name) {
+                    Some(_) => Some(ItemCategory::Gem),
+                    None => ItemCategory::from_name(name),
+                }
+            });
         let listed_name = trade_price
             .as_ref()
             .filter(|_| item.is_none())
             .and_then(|p| p.unique_name.clone());
         EntryView {
             icon_url,
+            category,
             listed_name,
             value: EntryValue::of(
                 trade_price.as_ref(),
@@ -350,12 +420,15 @@ impl ManageQueue for QueueUseCase {
         }
         let (_guard, mut queue) = self.begin(actor, group_id).await?;
         let id = queue.add(entry.poe_item_id, actor.clone(), details, entry.destination)?;
-        let name = self.entry_name(queue.get(&id).expect("just added")).await;
+        let added = queue.get(&id).expect("just added");
+        let name = self.entry_name(added).await;
+        let icon = self.new_icon(added, true).await.map(|i| (id.clone(), i));
         let action = match entry.destination {
             Destination::Queue => AuditAction::ItemAddedToQueue,
             Destination::Staging => AuditAction::ItemAddedToStaging,
         };
-        self.commit(&queue, actor, action, Some(name)).await?;
+        self.commit_with_icon(&queue, actor, action, Some(name), icon)
+            .await?;
         Ok(id)
     }
 
@@ -455,9 +528,18 @@ impl ManageQueue for QueueUseCase {
             edit.notes.as_deref(),
         )?;
         let (_guard, mut queue) = self.begin(actor, group_id).await?;
+        let old_name = queue
+            .get(entry)
+            .and_then(|e| e.custom_name().map(str::to_string));
         queue.update_details(entry, details)?;
-        let name = self.entry_name(queue.get(entry).expect("exists")).await;
-        self.commit(&queue, actor, AuditAction::ItemUpdated, Some(name))
+        let edited = queue.get(entry).expect("exists");
+        let name = self.entry_name(edited).await;
+        let renamed = edited.custom_name() != old_name.as_deref();
+        let icon = self
+            .new_icon(edited, renamed)
+            .await
+            .map(|i| (entry.clone(), i));
+        self.commit_with_icon(&queue, actor, AuditAction::ItemUpdated, Some(name), icon)
             .await
     }
 }
@@ -527,6 +609,12 @@ mod tests {
         async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError> {
             Ok(vec![])
         }
+        async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError> {
+            Ok(vec![])
+        }
+        async fn remember_icons(&self, _: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError> {
+            Ok(())
+        }
         async fn open_trade_links(&self) -> Result<Vec<String>, RepoError> {
             Ok(vec![])
         }
@@ -544,6 +632,9 @@ mod tests {
         }
         async fn find_by_id(&self, id: &PoeItemId) -> Result<Option<PoeItem>, RepoError> {
             Ok(self.0.iter().find(|i| i.id() == id).cloned())
+        }
+        async fn all(&self) -> Result<Vec<PoeItem>, RepoError> {
+            Ok(self.0.clone())
         }
         async fn find_by_ids(
             &self,
@@ -1060,6 +1151,7 @@ mod tests {
                 icon: priced
                     .then(|| ItemIcon::parse("https://web.poecdn.com/link/item.png"))
                     .flatten(),
+                category: None,
                 unique_name: priced.then(|| "Headhunter".to_string()),
                 problem: (!priced).then_some(TradeLinkProblem::NoListings),
             })
