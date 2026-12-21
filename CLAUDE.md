@@ -37,6 +37,24 @@ rustup run stable cargo run
 
 The nightly toolchain on this machine is missing components — always use `rustup run stable`.
 
+## Commits & Quality Gates
+
+Commit messages and PR titles follow Conventional Commits:
+`<type>(<optional scope>): <description>`, where type is one of
+`feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`.
+Checked by `scripts/check-commit-msg.sh`.
+
+Gates run cheapest first. Enable the git hooks once per clone with
+`git config core.hooksPath .githooks`.
+
+| Tier | Where | Check |
+|------|-------|-------|
+| 0 | `commit-msg` hook, CI | Conventional Commit message (CI also checks the PR title) |
+| 1 | `pre-commit` hook, CI | `cargo fmt --check`, then `cargo clippy -D warnings` (hook skips when no Rust files are staged) |
+| 2 | `pre-push` hook, CI | `cargo test --workspace` |
+
+CI (`.github/workflows/ci.yml`) chains the jobs so that a failure stops the more expensive jobs behind it.
+
 ## Docs
 
 - `docs/PRD.md` — Product requirements and implementation status
