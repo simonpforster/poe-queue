@@ -45,7 +45,7 @@ Path of Exile 2 players — especially those playing in groups or guilds — nee
 - Display item icon (from `web.poecdn.com`), name, base type, category
 - Display current price estimate from PoE2 Scout API
 - Cache item data and prices in SQLite
-- Respect PoE2 Scout rate limits (2 req/s, burst 5)
+- Respect PoE2 Scout rate limits (2 req/s)
 - Support both unique items and currency items
 
 ### F4: Purchase Queue
@@ -162,15 +162,16 @@ See [ADR 0003](adr/0003-poe-data-sources.md) for details. Summary:
 - [x] Audit repository; group actions written to the audit log and shown on the group page
 - [x] Unit tests for the Group aggregate and group use case
 
-### Phase 3: Items + Pricing (NEXT)
+### Phase 3: Items + Pricing (COMPLETE)
 
-- [ ] PoE2 Scout API client adapter with rate limiting
-- [ ] Item repository (SQLite, full-text search on name)
-- [ ] Item search use case and HTTP handler
-- [ ] Item search UI partial (fixi.js declarative AJAX)
-- [ ] Price caching and staleness tracking
+- [x] PoE2 Scout API client adapter: fetches the whole league catalogue in one request, requests spaced 500ms apart (see ADR 0003)
+- [x] Item repository (SQLite): case-insensitive substring search on name and base type, prefix matches first. At ~1,400 items a `LIKE` scan is instant and, unlike FTS prefix queries, finds matches mid-word
+- [x] Item search use case and HTTP handler (`GET /items?q=`, full page or fixi fragment)
+- [x] Item search UI with search-as-you-type (fixi.js, lazy-loaded after first paint; works without JS)
+- [x] Price caching and staleness tracking: background refresh on startup and every `PRICE_REFRESH_MINUTES`; prices older than two intervals are marked stale
+- [x] Prices shown in Divine Orbs once an item is worth at least one, otherwise Exalted Orbs
 
-### Phase 4: Queue + Staging
+### Phase 4: Queue + Staging (NEXT)
 
 - [ ] Queue and staging use cases
 - [ ] Queue repository with batch position updates

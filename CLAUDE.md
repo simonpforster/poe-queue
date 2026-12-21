@@ -62,6 +62,6 @@ CI (`.github/workflows/ci.yml`) chains the jobs so that a failure stops the more
 
 ## Implementation Status
 
-Phase 1 (Foundation) and Phase 2 (Groups) are complete.
-Next: Phase 3 (Items + Pricing), then Phase 4 (Queue + Staging).
+Phases 1 (Foundation), 2 (Groups) and 3 (Items + Pricing) are complete.
+Next: Phase 4 (Queue + Staging), then Phase 5 (Real-time Sync).
 See `docs/PRD.md` for the full roadmap.
