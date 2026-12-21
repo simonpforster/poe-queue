@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use poe_queue_domain::user::entity::User;
+use poe_queue_domain::user::value::{normalize_email, parse_display_name, parse_email};
 use tracing::info;
 
 use crate::port::inbound::auth::{
@@ -31,26 +32,15 @@ impl AuthUseCase {
     }
 }
 
-/// Emails are stored and looked up trimmed and lowercased, so one address
-/// can't hold two accounts and logging in doesn't depend on case.
-fn normalize_email(email: &str) -> String {
-    email.trim().to_lowercase()
-}
-
 #[async_trait]
 impl RegisterUser for AuthUseCase {
     async fn register(&self, req: RegisterRequest) -> Result<User, AuthError> {
-        let email = normalize_email(&req.email);
-        if !email.contains('@') || email.len() < 3 {
-            return Err(AuthError::InvalidEmail);
-        }
+        let email = parse_email(&req.email).map_err(|_| AuthError::InvalidEmail)?;
         if req.password.len() < 8 {
             return Err(AuthError::WeakPassword);
         }
-        let display_name = req.display_name.trim().to_string();
-        if display_name.is_empty() || display_name.len() > 32 {
-            return Err(AuthError::InvalidDisplayName);
-        }
+        let display_name =
+            parse_display_name(&req.display_name).map_err(|_| AuthError::InvalidDisplayName)?;
 
         let existing = self
             .user_repo

@@ -458,6 +458,32 @@ async fn repeated_failed_logins_are_rate_limited() {
 }
 
 #[tokio::test]
+async fn registration_checks_the_email_and_counts_name_characters() {
+    let app = spawn().await;
+    let name = "神".repeat(32);
+    let long = format!("{}@x", "a".repeat(1_000_000));
+    let register = |email: &str| {
+        let form = [
+            ("display_name", name.clone()),
+            ("email", email.to_string()),
+            ("password", PASSWORD.to_string()),
+        ];
+        let app = &app;
+        async move {
+            let form = form.each_ref().map(|(k, v)| (*k, v.as_str()));
+            app.post("/register", None, Via::Page, &form).await
+        }
+    };
+    for email in [long.as_str(), "@@@", "a b\n@\0"] {
+        let res = register(email).await;
+        assert_eq!(res.status(), StatusCode::OK, "{} bytes", email.len());
+        assert!(res.text().await.unwrap().contains("invalid email address"));
+    }
+    let res = register("a@example.test").await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
 async fn auth_pages_hide_internal_errors() {
     let app = spawn().await;
     app.register("Alice", "alice@example.test").await;
