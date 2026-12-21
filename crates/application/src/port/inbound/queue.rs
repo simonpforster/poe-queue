@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::value::PoeItemId;
+use poe_queue_domain::league::League;
 use poe_queue_domain::queue::error::QueueError;
 use poe_queue_domain::queue::value::{Destination, QueueItemId, QueueStatus};
 use poe_queue_domain::user::value::UserId;
@@ -43,6 +44,8 @@ pub struct EntryView {
 #[derive(Debug, Clone)]
 pub struct BoardView {
     pub group_id: GroupId,
+    /// Prices are in this league.
+    pub league: League,
     pub queued: Vec<EntryView>,
     pub staged: Vec<EntryView>,
     pub purchased: Vec<EntryView>,

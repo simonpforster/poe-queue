@@ -7,12 +7,17 @@ use sqlx::SqlitePool;
 use poe_queue_application::port::outbound::item_repo::ItemRepository;
 use poe_queue_application::port::outbound::RepoError;
 use poe_queue_domain::item::entity::PoeItem;
-use poe_queue_domain::item::value::{PoeItemId, Price, PriceCurrency};
+use poe_queue_domain::item::value::{PoeItemId, Price};
+use poe_queue_domain::league::League;
 
 use super::{db_err, parse_ts, parse_uuid};
 
-const COLUMNS: &str = "id, api_id, name, base_type, category, icon_url, current_price, \
-                       price_currency, is_currency, last_price_update, cached_at";
+/// Item columns plus its price in the league bound as `?1`.
+const SELECT: &str = "SELECT i.id, i.api_id, i.name, i.base_type, i.category, i.icon_url,
+                             i.is_currency, i.cached_at,
+                             p.price_exalted, p.updated_at AS price_updated_at
+                      FROM poe_items i
+                      LEFT JOIN item_prices p ON p.poe_item_id = i.id AND p.league = ?1";
 
 pub struct SqliteItemRepository {
     pool: SqlitePool,
@@ -38,24 +43,26 @@ fn escape_like(s: &str) -> String {
 
 #[async_trait]
 impl ItemRepository for SqliteItemRepository {
-    async fn upsert_catalogue(&self, items: &[PoeItem]) -> Result<usize, RepoError> {
+    async fn upsert_catalogue(
+        &self,
+        league: &League,
+        items: &[PoeItem],
+    ) -> Result<usize, RepoError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
         for item in items {
-            let price = item.current_price();
-            sqlx::query(
+            // Existing items keep their id; RETURNING gives whichever id is stored.
+            let id: String = sqlx::query_scalar(
                 "INSERT INTO poe_items (id, api_id, name, base_type, category, icon_url,
-                     current_price, price_currency, is_currency, last_price_update, cached_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     is_currency, cached_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(api_id) DO UPDATE SET
                      name = excluded.name,
                      base_type = excluded.base_type,
                      category = excluded.category,
                      icon_url = excluded.icon_url,
-                     current_price = excluded.current_price,
-                     price_currency = excluded.price_currency,
                      is_currency = excluded.is_currency,
-                     last_price_update = excluded.last_price_update,
-                     cached_at = excluded.cached_at",
+                     cached_at = excluded.cached_at
+                 RETURNING id",
             )
             .bind(item.id().as_uuid().to_string())
             .bind(item.api_id())
@@ -63,27 +70,58 @@ impl ItemRepository for SqliteItemRepository {
             .bind(item.base_type())
             .bind(item.category())
             .bind(item.icon_url())
-            .bind(price.map(|p| p.amount))
-            .bind(price.map(|p| p.currency.to_string()))
             .bind(item.is_currency())
-            .bind(item.last_price_update().map(|t| t.to_rfc3339()))
             .bind(item.cached_at().to_rfc3339())
-            .execute(&mut *tx)
+            .fetch_one(&mut *tx)
             .await
             .map_err(db_err)?;
+
+            match (item.current_price(), item.last_price_update()) {
+                (Some(price), Some(at)) => {
+                    sqlx::query(
+                        "INSERT INTO item_prices (poe_item_id, league, price_exalted, updated_at)
+                         VALUES (?, ?, ?, ?)
+                         ON CONFLICT(poe_item_id, league) DO UPDATE SET
+                             price_exalted = excluded.price_exalted,
+                             updated_at = excluded.updated_at",
+                    )
+                    .bind(&id)
+                    .bind(league.as_str())
+                    .bind(price.amount)
+                    .bind(at.to_rfc3339())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+                }
+                // No longer priced in this league: drop the old price.
+                _ => {
+                    sqlx::query("DELETE FROM item_prices WHERE poe_item_id = ? AND league = ?")
+                        .bind(&id)
+                        .bind(league.as_str())
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(db_err)?;
+                }
+            }
         }
         tx.commit().await.map_err(db_err)?;
         Ok(items.len())
     }
 
-    async fn search(&self, query: &str, limit: u32) -> Result<Vec<PoeItem>, RepoError> {
+    async fn search(
+        &self,
+        league: &League,
+        query: &str,
+        limit: u32,
+    ) -> Result<Vec<PoeItem>, RepoError> {
         let escaped = escape_like(query);
         let rows = sqlx::query_as::<_, ItemRow>(sqlx::AssertSqlSafe(format!(
-            "SELECT {COLUMNS} FROM poe_items
-             WHERE name LIKE ?1 ESCAPE '\\' OR base_type LIKE ?1 ESCAPE '\\'
-             ORDER BY (name LIKE ?2 ESCAPE '\\') DESC, name COLLATE NOCASE
-             LIMIT ?3"
+            "{SELECT}
+             WHERE i.name LIKE ?2 ESCAPE '\\' OR i.base_type LIKE ?2 ESCAPE '\\'
+             ORDER BY (i.name LIKE ?3 ESCAPE '\\') DESC, i.name COLLATE NOCASE
+             LIMIT ?4"
         )))
+        .bind(league.as_str())
         .bind(format!("%{escaped}%"))
         .bind(format!("{escaped}%"))
         .bind(limit)
@@ -94,29 +132,34 @@ impl ItemRepository for SqliteItemRepository {
     }
 
     async fn find_by_id(&self, id: &PoeItemId) -> Result<Option<PoeItem>, RepoError> {
-        sqlx::query_as::<_, ItemRow>(sqlx::AssertSqlSafe(format!(
-            "SELECT {COLUMNS} FROM poe_items WHERE id = ?"
-        )))
-        .bind(id.as_uuid().to_string())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(db_err)?
-        .map(ItemRow::into_entity)
-        .transpose()
+        // No league: '' matches no price, so the item comes back unpriced.
+        sqlx::query_as::<_, ItemRow>(sqlx::AssertSqlSafe(format!("{SELECT} WHERE i.id = ?2")))
+            .bind("")
+            .bind(id.as_uuid().to_string())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)?
+            .map(ItemRow::into_entity)
+            .transpose()
     }
 
     async fn find_by_ids(
         &self,
+        league: &League,
         ids: &[PoeItemId],
     ) -> Result<HashMap<PoeItemId, PoeItem>, RepoError> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let placeholders = vec!["?"; ids.len()].join(",");
-        // Only `?` placeholders are interpolated; values are bound.
+        // Only numbered placeholders are interpolated; values are bound.
+        let placeholders = (2..ids.len() + 2)
+            .map(|n| format!("?{n}"))
+            .collect::<Vec<_>>()
+            .join(",");
         let mut query = sqlx::query_as::<_, ItemRow>(sqlx::AssertSqlSafe(format!(
-            "SELECT {COLUMNS} FROM poe_items WHERE id IN ({placeholders})"
-        )));
+            "{SELECT} WHERE i.id IN ({placeholders})"
+        )))
+        .bind(league.as_str());
         for id in ids {
             query = query.bind(id.as_uuid().to_string());
         }
@@ -126,21 +169,25 @@ impl ItemRepository for SqliteItemRepository {
             .collect()
     }
 
-    async fn find_by_api_id(&self, api_id: &str) -> Result<Option<PoeItem>, RepoError> {
-        sqlx::query_as::<_, ItemRow>(sqlx::AssertSqlSafe(format!(
-            "SELECT {COLUMNS} FROM poe_items WHERE api_id = ?"
-        )))
-        .bind(api_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(db_err)?
-        .map(ItemRow::into_entity)
-        .transpose()
+    async fn find_by_api_id(
+        &self,
+        league: &League,
+        api_id: &str,
+    ) -> Result<Option<PoeItem>, RepoError> {
+        sqlx::query_as::<_, ItemRow>(sqlx::AssertSqlSafe(format!("{SELECT} WHERE i.api_id = ?2")))
+            .bind(league.as_str())
+            .bind(api_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)?
+            .map(ItemRow::into_entity)
+            .transpose()
     }
 
-    async fn last_price_update(&self) -> Result<Option<DateTime<Utc>>, RepoError> {
+    async fn last_price_update(&self, league: &League) -> Result<Option<DateTime<Utc>>, RepoError> {
         let latest: Option<String> =
-            sqlx::query_scalar("SELECT MAX(last_price_update) FROM poe_items")
+            sqlx::query_scalar("SELECT MAX(updated_at) FROM item_prices WHERE league = ?")
+                .bind(league.as_str())
                 .fetch_one(&self.pool)
                 .await
                 .map_err(db_err)?;
@@ -156,24 +203,14 @@ struct ItemRow {
     base_type: Option<String>,
     category: String,
     icon_url: String,
-    current_price: Option<f64>,
-    price_currency: Option<String>,
     is_currency: bool,
-    last_price_update: Option<String>,
     cached_at: String,
+    price_exalted: Option<f64>,
+    price_updated_at: Option<String>,
 }
 
 impl ItemRow {
     fn into_entity(self) -> Result<PoeItem, RepoError> {
-        let price = match (self.current_price, self.price_currency) {
-            (Some(amount), Some(currency)) => Some(Price {
-                amount,
-                currency: currency
-                    .parse::<PriceCurrency>()
-                    .map_err(RepoError::Database)?,
-            }),
-            _ => None,
-        };
         Ok(PoeItem::reconstitute(
             PoeItemId::from_uuid(parse_uuid(&self.id)?),
             self.api_id,
@@ -181,12 +218,9 @@ impl ItemRow {
             self.base_type,
             self.category,
             self.icon_url,
-            price,
+            self.price_exalted.map(Price::exalted),
             self.is_currency,
-            self.last_price_update
-                .as_deref()
-                .map(parse_ts)
-                .transpose()?,
+            self.price_updated_at.as_deref().map(parse_ts).transpose()?,
             parse_ts(&self.cached_at)?,
         ))
     }

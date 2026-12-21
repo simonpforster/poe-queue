@@ -15,7 +15,7 @@ use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::queue::value::QueueItemId;
 
 use super::error::AppError;
-use super::pages::{audit_rows, render_template, AuditRow};
+use super::pages::{audit_rows, render_template, AuditRow, RECENT_ACTIVITY};
 use super::queue::{entry_row, is_fixi, EntryRow};
 use crate::state::AppState;
 
@@ -35,6 +35,7 @@ pub struct ActivityPage {
     pub id: String,
     pub name: String,
     pub audit: Vec<AuditRow>,
+    pub activity_open: bool,
 }
 
 #[derive(Template)]
@@ -56,6 +57,7 @@ pub struct EditFormFragment {
 #[template(path = "partials/activity.html")]
 pub struct ActivityFragment {
     pub audit: Vec<AuditRow>,
+    pub activity_open: bool,
 }
 
 /// `GET /groups/{id}/purchased`: every purchased entry, newest first.
@@ -136,13 +138,17 @@ pub async fn activity(
     let view = state.groups.view(&GroupId::from_uuid(id), viewer).await?;
     let audit = audit_rows(view.audit);
     if is_fixi(&headers) {
-        return Ok(render_template(&ActivityFragment { audit }));
+        return Ok(render_template(&ActivityFragment {
+            audit,
+            activity_open: false,
+        }));
     }
     Ok(render_template(&ActivityPage {
         user,
         id: id.to_string(),
         name: view.name,
         audit,
+        activity_open: true,
     })
     .into_response())
 }

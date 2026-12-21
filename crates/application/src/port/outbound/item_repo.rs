@@ -4,23 +4,43 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::item::value::PoeItemId;
+use poe_queue_domain::league::League;
 
 use super::RepoError;
 
 #[async_trait]
+///
+/// Items are shared across leagues; prices belong to one league. Lookups that
+/// take a league return items with their price in it (none if unpriced there).
 pub trait ItemRepository: Send + Sync {
-    /// Insert or update items keyed by `api_id`. Existing rows keep their id so
-    /// queue entries that reference them stay valid. Returns the number written.
-    async fn upsert_catalogue(&self, items: &[PoeItem]) -> Result<usize, RepoError>;
+    /// Insert or update items keyed by `api_id`, and set their prices in
+    /// `league`. Existing rows keep their id so queue entries that reference
+    /// them stay valid. Returns the number written.
+    async fn upsert_catalogue(
+        &self,
+        league: &League,
+        items: &[PoeItem],
+    ) -> Result<usize, RepoError>;
     /// Case-insensitive substring match on name and base type, prefix matches first.
-    async fn search(&self, query: &str, limit: u32) -> Result<Vec<PoeItem>, RepoError>;
+    async fn search(
+        &self,
+        league: &League,
+        query: &str,
+        limit: u32,
+    ) -> Result<Vec<PoeItem>, RepoError>;
+    /// The item without a price, e.g. to check it exists.
     async fn find_by_id(&self, id: &PoeItemId) -> Result<Option<PoeItem>, RepoError>;
     /// Batch lookup; unknown ids are omitted.
     async fn find_by_ids(
         &self,
+        league: &League,
         ids: &[PoeItemId],
     ) -> Result<HashMap<PoeItemId, PoeItem>, RepoError>;
-    async fn find_by_api_id(&self, api_id: &str) -> Result<Option<PoeItem>, RepoError>;
-    /// Most recent price update across the catalogue, if any.
-    async fn last_price_update(&self) -> Result<Option<DateTime<Utc>>, RepoError>;
+    async fn find_by_api_id(
+        &self,
+        league: &League,
+        api_id: &str,
+    ) -> Result<Option<PoeItem>, RepoError>;
+    /// Most recent price update in `league`, if it has any prices.
+    async fn last_price_update(&self, league: &League) -> Result<Option<DateTime<Utc>>, RepoError>;
 }

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use poe_queue_application::usecase::auth::AuthUseCase;
 use poe_queue_application::usecase::group::GroupUseCase;
 use poe_queue_application::usecase::item::ItemUseCase;
+use poe_queue_application::usecase::league::LeagueUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
 
 use crate::inbound::http::rate_limit::AuthLimits;
@@ -13,6 +14,7 @@ pub struct AppState {
     pub auth: Arc<AuthUseCase>,
     pub groups: Arc<GroupUseCase>,
     pub items: Arc<ItemUseCase>,
+    pub leagues: Arc<LeagueUseCase>,
     pub queue: Arc<QueueUseCase>,
     pub events: Arc<GroupBroadcaster>,
     pub limits: Arc<AuthLimits>,

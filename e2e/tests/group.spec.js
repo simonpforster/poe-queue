@@ -1,6 +1,7 @@
 // One group's life in the browser: queueing from search, every entry action,
 // drag-and-drop, deferred content (ADR 0004), invite links, live updates
-// between two members (ADR 0008), and the same flows without JavaScript.
+// between two members (ADR 0008), the group's league, and the same flows
+// without JavaScript.
 // Steps build on each other, so they run in order.
 const { test, expect } = require("@playwright/test");
 
@@ -191,7 +192,22 @@ test("only the 5 newest purchases are shown; Show all opens the history", async 
 });
 
 let inviteUrl;
+test("activity shows the 5 latest; older entries expand on demand", async () => {
+  // By now the group has well over 5 actions.
+  await expect(a.locator("#activity > ul.list > li")).toHaveCount(5);
+  const more = a.locator('#activity details[data-keep="activity-more"]');
+  await expect(more).not.toHaveAttribute("open", "");
+  await expect(more.locator("li").first()).toBeHidden();
+  await more.locator("summary").click();
+  await expect(more.locator("li").first()).toBeVisible();
+  await expect(more).toContainText("created the group");
+});
+
 test("invite card shows the full link and copies it", async ({ baseURL }) => {
+  // Collapsed until asked for.
+  const card = a.locator('#invite details[data-keep="invite"]');
+  await expect(card.locator("[data-invite-link]")).toBeHidden();
+  await card.locator("summary").click();
   const input = a.locator("[data-invite-link]");
   await expect(input).toHaveValue(new RegExp(`^${baseURL}/invite/[0-9a-f]+$`));
   inviteUrl = await input.inputValue();
@@ -229,6 +245,25 @@ test("live: an open edit form survives an update", async () => {
   await addCustom(b, "Bob's boots", "Stage");
   await expect(a.locator("#staging")).toContainText("Bob's boots");
   await expect(queueEntry(a, 0).locator('textarea[name="notes"]')).toBeVisible();
+});
+
+test("league: new groups start in the current softcore league; the owner switches it", async () => {
+  const badge = (page) => page.locator('.badge[title="Prices are from this league"]');
+  const total = (page) => page.locator("#queue .row .price").first().textContent();
+  await expect(badge(a)).toHaveText("E2E League");
+  await expect(badge(b)).toHaveText("E2E League");
+  const before = await total(a);
+
+  await a.selectOption("#league", "Standard");
+  await a.locator('form[action$="/league"]').getByRole("button", { name: "Save" }).click();
+  await expect(badge(a)).toHaveText("Standard");
+  await jsReady(a);
+  // The stub prices Standard at a quarter of the challenge league.
+  expect(await total(a)).not.toBe(before);
+  // Bob's open page reloads for the new league.
+  await expect(badge(b)).toHaveText("Standard");
+  await jsReady(b);
+  await expect(a.locator("#activity")).toContainText("changed the league");
 });
 
 test("phone layout has no horizontal overflow", async () => {

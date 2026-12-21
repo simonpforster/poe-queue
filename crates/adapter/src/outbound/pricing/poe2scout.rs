@@ -9,11 +9,12 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use serde::de::{self, Deserializer};
 use serde::Deserialize;
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::Mutex;
 
 use poe_queue_application::port::outbound::pricing::{
-    ExternalPricedItem, PricingError, PricingService,
+    ExternalLeague, ExternalPricedItem, PricingError, PricingService,
 };
+use poe_queue_domain::league::League;
 
 const MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(500);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -24,14 +25,11 @@ const SEPARATOR_API_ID: &str = "sep";
 pub struct Poe2ScoutClient {
     http: reqwest::Client,
     base_url: String,
-    configured_league: Option<String>,
-    league: OnceCell<String>,
     last_request: Mutex<Option<Instant>>,
 }
 
 impl Poe2ScoutClient {
-    /// `league` of `None` picks the current softcore league from the API.
-    pub fn new(base_url: String, league: Option<String>) -> Result<Self, PricingError> {
+    pub fn new(base_url: String) -> Result<Self, PricingError> {
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .timeout(REQUEST_TIMEOUT)
@@ -40,8 +38,6 @@ impl Poe2ScoutClient {
         Ok(Self {
             http,
             base_url: base_url.trim_end_matches('/').to_string(),
-            configured_league: league,
-            league: OnceCell::new(),
             last_request: Mutex::new(None),
         })
     }
@@ -75,45 +71,35 @@ impl Poe2ScoutClient {
             .await
             .map_err(|e| PricingError::InvalidResponse(e.to_string()))
     }
-
-    async fn league(&self) -> Result<&str, PricingError> {
-        self.league
-            .get_or_try_init(|| async {
-                if let Some(l) = &self.configured_league {
-                    return Ok(l.clone());
-                }
-                let leagues: Vec<LeagueDto> = self.get("/poe2/Leagues").await?;
-                let league = pick_current_league(&leagues).ok_or_else(|| {
-                    PricingError::InvalidResponse("no current league reported".into())
-                })?;
-                tracing::info!(league, "using current PoE2 league");
-                Ok(league)
-            })
-            .await
-            .map(String::as_str)
-    }
 }
 
 #[async_trait]
 impl PricingService for Poe2ScoutClient {
-    async fn fetch_catalogue(&self) -> Result<Vec<ExternalPricedItem>, PricingError> {
-        let league = self.league().await?;
-        let path = format!("/poe2/Leagues/{}/Items", encode_path_segment(league));
+    async fn fetch_leagues(&self) -> Result<Vec<ExternalLeague>, PricingError> {
+        let leagues: Vec<LeagueDto> = self.get("/poe2/Leagues").await?;
+        Ok(leagues
+            .into_iter()
+            .map(|l| ExternalLeague {
+                name: l.value,
+                is_current: l.is_current,
+            })
+            .collect())
+    }
+
+    async fn fetch_catalogue(
+        &self,
+        league: &League,
+    ) -> Result<Vec<ExternalPricedItem>, PricingError> {
+        let path = format!(
+            "/poe2/Leagues/{}/Items",
+            encode_path_segment(league.as_str())
+        );
         let items: Vec<ItemDto> = self.get(&path).await?;
         Ok(items
             .into_iter()
             .filter_map(ItemDto::into_external)
             .collect())
     }
-}
-
-fn pick_current_league(leagues: &[LeagueDto]) -> Option<String> {
-    let is_hardcore = |l: &LeagueDto| l.value.starts_with("HC ") || l.value == "Hardcore";
-    leagues
-        .iter()
-        .find(|l| l.is_current && !is_hardcore(l))
-        .or_else(|| leagues.iter().find(|l| l.is_current))
-        .map(|l| l.value.clone())
 }
 
 /// Percent-encode a URL path segment (league names contain spaces).
@@ -248,16 +234,6 @@ mod tests {
         let unpriced = &items[2];
         assert_eq!(unpriced.price_exalted, None, "a 0 price means no price");
         assert_eq!(unpriced.icon_url, "");
-    }
-
-    #[test]
-    fn picks_current_softcore_league() {
-        let leagues: Vec<LeagueDto> = serde_json::from_str(
-            r#"[{"Value":"Old","IsCurrent":false},{"Value":"HC New","IsCurrent":true},
-                {"Value":"New","IsCurrent":true},{"Value":"Standard","IsCurrent":false}]"#,
-        )
-        .unwrap();
-        assert_eq!(pick_current_league(&leagues).as_deref(), Some("New"));
     }
 
     #[test]

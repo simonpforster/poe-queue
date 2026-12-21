@@ -194,7 +194,9 @@ impl QueryQueue for QueueUseCase {
             .iter()
             .filter_map(|e| e.poe_item_id().cloned())
             .collect();
-        let items = self.items.find_by_ids(&item_ids).await?;
+        // Prices in the group's league.
+        let league = group.league();
+        let items = self.items.find_by_ids(league, &item_ids).await?;
         let mut user_ids: Vec<UserId> = queue
             .entries()
             .iter()
@@ -203,7 +205,7 @@ impl QueryQueue for QueueUseCase {
         user_ids.sort_by_key(|id| *id.as_uuid());
         user_ids.dedup();
         let names = self.users.display_names(&user_ids).await?;
-        let rate = divine_rate(self.items.as_ref()).await?;
+        let rate = divine_rate(self.items.as_ref(), league).await?;
 
         let view = |entries: Vec<&QueueItem>| -> Vec<EntryView> {
             entries
@@ -220,6 +222,7 @@ impl QueryQueue for QueueUseCase {
 
         Ok(BoardView {
             group_id: group_id.clone(),
+            league: league.clone(),
             staged: view(queue.staged()),
             purchased: view(queue.purchased()),
             queued_total_divine: rate.map(|r| queued_total_exalted / r),
@@ -373,6 +376,7 @@ mod tests {
 
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
+    use poe_queue_domain::league::League;
 
     #[derive(Default)]
     struct Groups(StdMutex<HashMap<GroupId, Group>>);
@@ -422,13 +426,14 @@ mod tests {
         }
     }
 
+    /// Items with fixed prices, the same in every league.
     struct Items(Vec<PoeItem>);
     #[async_trait]
     impl ItemRepository for Items {
-        async fn upsert_catalogue(&self, _: &[PoeItem]) -> Result<usize, RepoError> {
+        async fn upsert_catalogue(&self, _: &League, _: &[PoeItem]) -> Result<usize, RepoError> {
             Ok(0)
         }
-        async fn search(&self, _: &str, _: u32) -> Result<Vec<PoeItem>, RepoError> {
+        async fn search(&self, _: &League, _: &str, _: u32) -> Result<Vec<PoeItem>, RepoError> {
             Ok(vec![])
         }
         async fn find_by_id(&self, id: &PoeItemId) -> Result<Option<PoeItem>, RepoError> {
@@ -436,6 +441,7 @@ mod tests {
         }
         async fn find_by_ids(
             &self,
+            _: &League,
             ids: &[PoeItemId],
         ) -> Result<HashMap<PoeItemId, PoeItem>, RepoError> {
             Ok(self
@@ -445,10 +451,14 @@ mod tests {
                 .map(|i| (i.id().clone(), i.clone()))
                 .collect())
         }
-        async fn find_by_api_id(&self, api_id: &str) -> Result<Option<PoeItem>, RepoError> {
+        async fn find_by_api_id(
+            &self,
+            _: &League,
+            api_id: &str,
+        ) -> Result<Option<PoeItem>, RepoError> {
             Ok(self.0.iter().find(|i| i.api_id() == api_id).cloned())
         }
-        async fn last_price_update(&self) -> Result<Option<DateTime<Utc>>, RepoError> {
+        async fn last_price_update(&self, _: &League) -> Result<Option<DateTime<Utc>>, RepoError> {
             Ok(None)
         }
     }
@@ -513,7 +523,7 @@ mod tests {
 
     async fn fixture() -> Fixture {
         let owner = UserId::new();
-        let group = Group::create("G", owner.clone()).unwrap();
+        let group = Group::create("G", owner.clone(), League::standard()).unwrap();
         let groups = Arc::new(Groups::default());
         groups.save(&group).await.unwrap();
         let divine = priced("divine", "Divine Orb", 300.0);

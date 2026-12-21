@@ -1,9 +1,17 @@
 // A stand-in for the PoE2 Scout API, so browser tests don't depend on the live
-// service or the PoE CDN: one league, a fixed catalogue and local item icons.
+// service or the PoE CDN: a few leagues, a fixed catalogue and local item icons.
 const http = require("http");
 
 const PORT = Number(process.env.PORT || 18151);
-const LEAGUE = "E2E League";
+// The running challenge league pair, then the permanent leagues.
+const LEAGUES = [
+  { Value: "E2E League", IsCurrent: true },
+  { Value: "HC E2E League", IsCurrent: true },
+  { Value: "Standard", IsCurrent: false },
+  { Value: "Hardcore", IsCurrent: false },
+];
+// Prices differ per league, so tests can tell which one is shown.
+const PRICE_SCALE = { "E2E League": 1, "HC E2E League": 2, Standard: 0.25, Hardcore: 0.5 };
 const icon = (name) => `http://127.0.0.1:${PORT}/icons/${encodeURIComponent(name)}.png`;
 
 const currency = [
@@ -38,8 +46,12 @@ http
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     };
-    if (url === "/poe2/Leagues") return json([{ Value: LEAGUE, IsCurrent: true }]);
-    if (url === `/poe2/Leagues/${LEAGUE}/Items`) return json(items);
+    if (url === "/poe2/Leagues") return json(LEAGUES);
+    const league = url.match(/^\/poe2\/Leagues\/(.+)\/Items$/)?.[1];
+    if (league in PRICE_SCALE) {
+      const scale = PRICE_SCALE[league];
+      return json(items.map((i) => ({ ...i, CurrentPrice: Number(i.CurrentPrice) * scale })));
+    }
     if (url.startsWith("/icons/")) {
       res.writeHead(200, { "content-type": "image/png", "cache-control": "max-age=3600" });
       return res.end(PNG);

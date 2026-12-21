@@ -36,6 +36,23 @@ pub struct User {
     pub cookie: String,
 }
 
+/// Settings for a test server on `database_url`.
+pub fn config(database_url: &str) -> AppConfig {
+    AppConfig {
+        database_url: database_url.to_string(),
+        host: "127.0.0.1".into(),
+        port: 0,
+        // Nothing listens here; tests never refresh prices, and without a
+        // league list the only league on offer is Standard.
+        poe2scout_url: "http://127.0.0.1:1".into(),
+        poe_league: None,
+        price_refresh_minutes: 30,
+        cookie_secure: false,
+        trusted_proxy_hops: 0,
+        public_url: None,
+    }
+}
+
 pub async fn spawn() -> TestApp {
     spawn_with(|_| {}).await
 }
@@ -44,18 +61,7 @@ pub async fn spawn() -> TestApp {
 pub async fn spawn_with(configure: impl FnOnce(&mut AppConfig)) -> TestApp {
     let dir = tempfile::tempdir().unwrap();
     let database_url = format!("sqlite://{}", dir.path().join("test.db").display());
-    let mut config = AppConfig {
-        database_url: database_url.clone(),
-        host: "127.0.0.1".into(),
-        port: 0,
-        // Nothing listens here; tests never refresh prices.
-        poe2scout_url: "http://127.0.0.1:1".into(),
-        poe_league: None,
-        price_refresh_minutes: 30,
-        cookie_secure: false,
-        trusted_proxy_hops: 0,
-        public_url: None,
-    };
+    let mut config = config(&database_url);
     configure(&mut config);
     let pool = connect_database(&database_url).await.unwrap();
     let app = build_app(&config, pool.clone()).await.unwrap();
