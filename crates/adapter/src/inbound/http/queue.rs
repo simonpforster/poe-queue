@@ -25,6 +25,7 @@ use poe_queue_application::port::inbound::trade_link::{
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;
+use poe_queue_domain::queue::error::QueueError;
 use poe_queue_domain::queue::value::{Destination, QueueItemId, QueueStatus};
 
 use super::crafting::{spawn_lookup, GemCraftNote};
@@ -395,6 +396,7 @@ fn queue_error_status(err: &QueueServiceError) -> StatusCode {
     match err {
         QueueServiceError::GroupNotFound => StatusCode::NOT_FOUND,
         QueueServiceError::NotAMember => StatusCode::FORBIDDEN,
+        QueueServiceError::Queue(QueueError::EditPurchased) => StatusCode::CONFLICT,
         QueueServiceError::ItemNotFound | QueueServiceError::Queue(_) => {
             StatusCode::UNPROCESSABLE_ENTITY
         }
