@@ -52,6 +52,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/groups/{id}/leave", post(groups::leave_group))
         .route("/groups/{id}/delete", post(groups::delete_group))
         .route("/groups/{id}/visibility", post(groups::set_visibility))
+        .route("/groups/{id}/league", post(groups::set_league))
         .route(
             "/groups/{id}/invite/regenerate",
             post(groups::regenerate_invite),

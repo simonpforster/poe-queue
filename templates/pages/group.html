@@ -10,10 +10,12 @@
     <a href="/login" class="btn btn-secondary btn-sm">Login</a>
   {% endif %}
 {% endblock %}
+{% import "partials/leagues.html" as leagues %}
 {% block content %}
 <div class="row" style="margin-bottom:1rem" data-live="/groups/{{ id }}/ws">
   <h1 style="margin:0">{{ name }}</h1>
   <span class="badge">{% if is_public %}public{% else %}private{% endif %}</span>
+  <span class="badge" title="Prices are from this league">{{ league }}</span>
   <span class="badge" id="live-status" hidden>offline</span>
 </div>
 
@@ -65,6 +67,11 @@
       <option value="private"{% if !is_public %} selected{% endif %}>Private &mdash; members only</option>
       <option value="public"{% if is_public %} selected{% endif %}>Public &mdash; anyone can view</option>
     </select>
+    <button type="submit" class="btn btn-sm">Save</button>
+  </form>
+  <form method="post" action="/groups/{{ id }}/league" class="row form-group">
+    <label for="league" style="margin:0">League</label>
+    {% call leagues::select(leagues, league, "", "") %}{% endcall %}
     <button type="submit" class="btn btn-sm">Save</button>
   </form>
   <form method="post" action="/groups/{{ id }}/delete" onsubmit="return confirm('Delete this group and all its data? This cannot be undone.')">

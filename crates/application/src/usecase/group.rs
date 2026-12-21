@@ -7,6 +7,7 @@ use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::group::entity::Group;
 use poe_queue_domain::group::error::GroupError;
 use poe_queue_domain::group::value::{GroupId, Visibility};
+use poe_queue_domain::league::League;
 use poe_queue_domain::user::value::UserId;
 use tracing::{info, warn};
 
@@ -14,6 +15,7 @@ use crate::port::inbound::group::{
     AuditView, GroupServiceError, GroupSummary, GroupView, InvitePreview, LeaveOutcome,
     ManageGroups, MemberView, QueryGroups,
 };
+use crate::port::inbound::league::QueryLeagues;
 use crate::port::outbound::audit_repo::AuditRepository;
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::group_repo::GroupRepository;
@@ -34,6 +36,7 @@ pub struct GroupUseCase {
     users: Arc<dyn UserRepository>,
     audit: Arc<dyn AuditRepository>,
     events: Arc<dyn EventPublisher>,
+    leagues: Arc<dyn QueryLeagues>,
 }
 
 impl GroupUseCase {
@@ -42,12 +45,29 @@ impl GroupUseCase {
         users: Arc<dyn UserRepository>,
         audit: Arc<dyn AuditRepository>,
         events: Arc<dyn EventPublisher>,
+        leagues: Arc<dyn QueryLeagues>,
     ) -> Self {
         Self {
             groups,
             users,
             audit,
             events,
+            leagues,
+        }
+    }
+
+    /// A league people may pick: a selectable one, or `keep` (a group's
+    /// current league, which stays valid after its challenge league ends).
+    async fn choosable_league(
+        &self,
+        name: &str,
+        keep: Option<&League>,
+    ) -> Result<League, GroupServiceError> {
+        let league = League::new(name).map_err(|_| GroupServiceError::UnknownLeague)?;
+        if keep == Some(&league) || self.leagues.selectable().await.contains(&league) {
+            Ok(league)
+        } else {
+            Err(GroupServiceError::UnknownLeague)
         }
     }
 
@@ -129,6 +149,7 @@ impl QueryGroups for GroupUseCase {
                     member_count: g.members().len(),
                     role,
                     visibility: *g.visibility(),
+                    league: g.league().clone(),
                 })
             })
             .collect())
@@ -209,6 +230,7 @@ impl QueryGroups for GroupUseCase {
             id: group.id().clone(),
             name: group.name().to_string(),
             visibility: *group.visibility(),
+            league: group.league().clone(),
             invite_code: access.can_modify().then(|| group.invite_code().to_string()),
             members,
             audit,
@@ -219,8 +241,17 @@ impl QueryGroups for GroupUseCase {
 
 #[async_trait]
 impl ManageGroups for GroupUseCase {
-    async fn create(&self, actor: &UserId, name: &str) -> Result<GroupId, GroupServiceError> {
-        let group = Group::create(name, actor.clone())?;
+    async fn create(
+        &self,
+        actor: &UserId,
+        name: &str,
+        league: Option<&str>,
+    ) -> Result<GroupId, GroupServiceError> {
+        let league = match league.map(str::trim).filter(|l| !l.is_empty()) {
+            Some(name) => self.choosable_league(name, None).await?,
+            None => self.leagues.default_league().await,
+        };
+        let group = Group::create(name, actor.clone(), league)?;
         self.groups.save(&group).await?;
         self.record(
             group.id(),
@@ -333,6 +364,31 @@ impl ManageGroups for GroupUseCase {
         Ok(())
     }
 
+    async fn set_league(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        league: &str,
+    ) -> Result<(), GroupServiceError> {
+        let mut group = self.load_as_member(group_id, actor).await?;
+        let league = self.choosable_league(league, Some(group.league())).await?;
+        if let Some(previous) = group.set_league(actor, league.clone())? {
+            self.groups.save(&group).await?;
+            self.record(
+                group_id,
+                actor,
+                AuditAction::GroupLeagueChanged,
+                Some(format!("{previous} \u{2192} {league}")),
+            )
+            .await;
+            self.events.publish(DomainEvent::GroupSettingsChanged {
+                group_id: group_id.clone(),
+            });
+            info!(group_id = %group_id.as_uuid(), %league, "group league changed");
+        }
+        Ok(())
+    }
+
     async fn delete(&self, actor: &UserId, group_id: &GroupId) -> Result<(), GroupServiceError> {
         let group = self.load_as_member(group_id, actor).await?;
         group.authorize_delete(actor)?;
@@ -355,6 +411,9 @@ mod tests {
 
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
+    use crate::port::outbound::league_repo::KnownLeague;
+    use crate::testing::MemLeagues;
+    use crate::usecase::league::LeagueUseCase;
 
     #[derive(Default)]
     struct MemGroups(Mutex<HashMap<GroupId, Group>>);
@@ -456,13 +515,112 @@ mod tests {
     fn setup() -> (GroupUseCase, Arc<MemGroups>, Arc<RecordedEvents>) {
         let groups = Arc::new(MemGroups::default());
         let events = Arc::new(RecordedEvents::default());
+        let known = ["Conquerors", "HC Conquerors", "Standard", "Runes of Aldur"]
+            .iter()
+            .map(|n| KnownLeague {
+                league: League::new(n).unwrap(),
+                is_current: n.contains("Conquerors"),
+            })
+            .collect();
+        let leagues = Arc::new(MemLeagues {
+            known: std::sync::Mutex::new(known),
+            ..Default::default()
+        });
         let uc = GroupUseCase::new(
             groups.clone(),
             Arc::new(MemUsers),
             Arc::new(MemAudit::default()),
             events.clone(),
+            Arc::new(LeagueUseCase::new(leagues, None)),
         );
         (uc, groups, events)
+    }
+
+    #[tokio::test]
+    async fn groups_get_a_league_and_owners_change_it() {
+        let (uc, groups, events) = setup();
+        let owner = UserId::new();
+        let id = uc.create(&owner, "Raiders", None).await.unwrap();
+        let league = |g: &Group| g.league().as_str().to_string();
+        let load = || async { groups.find_by_id(&id).await.unwrap().unwrap() };
+        assert_eq!(
+            league(&load().await),
+            "Conquerors",
+            "default: current softcore"
+        );
+
+        let hc = uc
+            .create(&owner, "HC", Some("HC Conquerors"))
+            .await
+            .unwrap();
+        assert_eq!(
+            groups
+                .find_by_id(&hc)
+                .await
+                .unwrap()
+                .unwrap()
+                .league()
+                .as_str(),
+            "HC Conquerors"
+        );
+        for bad in ["Runes of Aldur", "Made Up", ""] {
+            if bad.is_empty() {
+                continue; // blank means default
+            }
+            assert!(
+                matches!(
+                    uc.create(&owner, "X", Some(bad)).await,
+                    Err(GroupServiceError::UnknownLeague)
+                ),
+                "{bad}"
+            );
+        }
+
+        events.take();
+        uc.set_league(&owner, &id, "Standard").await.unwrap();
+        assert_eq!(league(&load().await), "Standard");
+        assert_eq!(
+            events.take(),
+            [DomainEvent::GroupSettingsChanged {
+                group_id: id.clone()
+            }]
+        );
+        uc.set_league(&owner, &id, "Standard").await.unwrap();
+        assert!(events.take().is_empty(), "no change, no event");
+
+        let member = UserId::new();
+        let code = invite_code(&groups, &id).await;
+        uc.join(&member, &code).await.unwrap();
+        assert!(matches!(
+            uc.set_league(&member, &id, "Conquerors").await,
+            Err(GroupServiceError::Domain(
+                GroupError::InsufficientPermission
+            ))
+        ));
+        let view = uc.view(&id, Some(&owner)).await.unwrap();
+        assert_eq!(view.league.as_str(), "Standard");
+        assert!(view
+            .audit
+            .iter()
+            .any(|a| a.action == AuditAction::GroupLeagueChanged
+                && a.details.as_deref() == Some("Conquerors \u{2192} Standard")));
+    }
+
+    #[tokio::test]
+    async fn an_ended_league_stays_valid_for_groups_already_in_it() {
+        let (uc, groups, _) = setup();
+        let owner = UserId::new();
+        let id = uc.create(&owner, "Old", None).await.unwrap();
+        // Simulate a group created while "Runes of Aldur" was running.
+        let mut g = groups.find_by_id(&id).await.unwrap().unwrap();
+        g.set_league(&owner, League::new("Runes of Aldur").unwrap())
+            .unwrap();
+        groups.save(&g).await.unwrap();
+        uc.set_league(&owner, &id, "Runes of Aldur").await.unwrap();
+        assert!(matches!(
+            uc.set_league(&owner, &id, "Forbidden Rites").await,
+            Err(GroupServiceError::UnknownLeague)
+        ));
     }
 
     async fn invite_code(groups: &MemGroups, id: &GroupId) -> String {
@@ -479,7 +637,7 @@ mod tests {
     async fn preview_invite_shows_the_group_and_membership() {
         let (uc, groups, _) = setup();
         let owner = UserId::new();
-        let id = uc.create(&owner, "Raiders").await.unwrap();
+        let id = uc.create(&owner, "Raiders", None).await.unwrap();
         let code = invite_code(&groups, &id).await;
 
         let anon = uc.preview_invite(&code.to_uppercase(), None).await.unwrap();
@@ -510,7 +668,7 @@ mod tests {
         let (uc, groups, _) = setup();
         let owner = UserId::new();
         let member = UserId::new();
-        let id = uc.create(&owner, "Raiders").await.unwrap();
+        let id = uc.create(&owner, "Raiders", None).await.unwrap();
         let code = invite_code(&groups, &id).await;
 
         let joined = uc
@@ -546,7 +704,7 @@ mod tests {
         let (uc, _, _) = setup();
         let owner = UserId::new();
         let stranger = UserId::new();
-        let id = uc.create(&owner, "G").await.unwrap();
+        let id = uc.create(&owner, "G", None).await.unwrap();
 
         assert!(matches!(
             uc.view(&id, None).await,
@@ -582,7 +740,7 @@ mod tests {
         let (uc, groups, _) = setup();
         let owner = UserId::new();
         let member = UserId::new();
-        let id = uc.create(&owner, "G").await.unwrap();
+        let id = uc.create(&owner, "G", None).await.unwrap();
         uc.join(&member, &invite_code(&groups, &id).await)
             .await
             .unwrap();
@@ -615,7 +773,7 @@ mod tests {
         let (uc, groups, _) = setup();
         let owner = UserId::new();
         let member = UserId::new();
-        let id = uc.create(&owner, "G").await.unwrap();
+        let id = uc.create(&owner, "G", None).await.unwrap();
         uc.join(&member, &invite_code(&groups, &id).await)
             .await
             .unwrap();
@@ -639,7 +797,7 @@ mod tests {
         let (uc, groups, events) = setup();
         let owner = UserId::new();
         let member = UserId::new();
-        let id = uc.create(&owner, "G").await.unwrap();
+        let id = uc.create(&owner, "G", None).await.unwrap();
         // Nobody can be watching a group that didn't exist.
         assert!(events.take().is_empty());
 

@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use poe_queue_domain::league::League;
 
 /// An item and its price as reported by an external source, already translated
 /// out of the source's own API shape (ADR 0003 anti-corruption layer).
@@ -17,6 +18,14 @@ pub struct ExternalPricedItem {
     pub is_currency: bool,
 }
 
+/// A league as the source names it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternalLeague {
+    pub name: String,
+    /// The running challenge leagues (softcore and hardcore).
+    pub is_current: bool,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PricingError {
     #[error("pricing source unavailable: {0}")]
@@ -27,6 +36,11 @@ pub enum PricingError {
 
 #[async_trait]
 pub trait PricingService: Send + Sync {
-    /// Fetch every priced item for the configured league.
-    async fn fetch_catalogue(&self) -> Result<Vec<ExternalPricedItem>, PricingError>;
+    /// Every league the source prices, in its own order.
+    async fn fetch_leagues(&self) -> Result<Vec<ExternalLeague>, PricingError>;
+    /// Every priced item in `league`.
+    async fn fetch_catalogue(
+        &self,
+        league: &League,
+    ) -> Result<Vec<ExternalPricedItem>, PricingError>;
 }

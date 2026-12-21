@@ -4,6 +4,7 @@ use uuid::Uuid;
 use super::error::GroupError;
 use super::member::Membership;
 use super::value::{Access, GroupId, Role, Visibility};
+use crate::league::League;
 use crate::user::value::UserId;
 
 pub const MAX_GROUP_NAME_LEN: usize = 64;
@@ -14,12 +15,13 @@ pub struct Group {
     name: String,
     invite_code: String,
     visibility: Visibility,
+    league: League,
     members: Vec<Membership>,
     created_at: DateTime<Utc>,
 }
 
 impl Group {
-    pub fn create(name: &str, owner_id: UserId) -> Result<Self, GroupError> {
+    pub fn create(name: &str, owner_id: UserId, league: League) -> Result<Self, GroupError> {
         let name = Self::validate_name(name)?;
         let owner = Membership::new(owner_id, Role::Owner);
         Ok(Self {
@@ -27,6 +29,7 @@ impl Group {
             name,
             invite_code: Self::generate_invite_code(),
             visibility: Visibility::Private,
+            league,
             members: vec![owner],
             created_at: Utc::now(),
         })
@@ -37,6 +40,7 @@ impl Group {
         name: String,
         invite_code: String,
         visibility: Visibility,
+        league: League,
         members: Vec<Membership>,
         created_at: DateTime<Utc>,
     ) -> Self {
@@ -45,6 +49,7 @@ impl Group {
             name,
             invite_code,
             visibility,
+            league,
             members,
             created_at,
         }
@@ -118,6 +123,19 @@ impl Group {
         Ok(changed)
     }
 
+    /// Returns the previous league if it actually changed. Owner only.
+    pub fn set_league(
+        &mut self,
+        actor: &UserId,
+        league: League,
+    ) -> Result<Option<League>, GroupError> {
+        self.require_role(actor, Role::can_change_visibility)?;
+        if self.league == league {
+            return Ok(None);
+        }
+        Ok(Some(std::mem::replace(&mut self.league, league)))
+    }
+
     pub fn regenerate_invite_code(&mut self, actor: &UserId) -> Result<(), GroupError> {
         self.require_role(actor, Role::can_invite)?;
         self.invite_code = Self::generate_invite_code();
@@ -169,6 +187,10 @@ impl Group {
         &self.invite_code
     }
 
+    pub fn league(&self) -> &League {
+        &self.league
+    }
+
     pub fn visibility(&self) -> &Visibility {
         &self.visibility
     }
@@ -189,7 +211,7 @@ mod tests {
     fn group_with_member() -> (Group, UserId, UserId) {
         let owner = UserId::new();
         let member = UserId::new();
-        let mut g = Group::create("Test", owner.clone()).unwrap();
+        let mut g = Group::create("Test", owner.clone(), League::standard()).unwrap();
         g.join(member.clone()).unwrap();
         (g, owner, member)
     }
@@ -197,17 +219,33 @@ mod tests {
     #[test]
     fn create_validates_and_trims_name() {
         assert_eq!(
-            Group::create("   ", UserId::new()).unwrap_err(),
+            Group::create("   ", UserId::new(), League::standard()).unwrap_err(),
             GroupError::InvalidGroupName
         );
         assert_eq!(
-            Group::create(&"x".repeat(65), UserId::new()).unwrap_err(),
+            Group::create(&"x".repeat(65), UserId::new(), League::standard()).unwrap_err(),
             GroupError::InvalidGroupName
         );
-        let g = Group::create("  Raiders ", UserId::new()).unwrap();
+        let g = Group::create("  Raiders ", UserId::new(), League::standard()).unwrap();
         assert_eq!(g.name(), "Raiders");
         assert_eq!(g.invite_code().len(), 8);
         assert_eq!(*g.visibility(), Visibility::Private);
+    }
+
+    #[test]
+    fn only_the_owner_changes_the_league() {
+        let (mut g, owner, member) = group_with_member();
+        let hc = League::new("Hardcore").unwrap();
+        assert_eq!(
+            g.set_league(&member, hc.clone()).unwrap_err(),
+            GroupError::InsufficientPermission
+        );
+        assert_eq!(
+            g.set_league(&owner, hc.clone()).unwrap(),
+            Some(League::standard())
+        );
+        assert_eq!(g.league(), &hc);
+        assert_eq!(g.set_league(&owner, hc).unwrap(), None, "unchanged");
     }
 
     #[test]

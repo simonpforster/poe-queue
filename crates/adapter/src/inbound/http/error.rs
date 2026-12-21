@@ -32,7 +32,9 @@ impl From<AuthError> for AppError {
 pub fn group_error_status(err: &GroupServiceError) -> StatusCode {
     match err {
         GroupServiceError::NotFound => StatusCode::NOT_FOUND,
-        GroupServiceError::InvalidInviteCode => StatusCode::BAD_REQUEST,
+        GroupServiceError::InvalidInviteCode | GroupServiceError::UnknownLeague => {
+            StatusCode::BAD_REQUEST
+        }
         GroupServiceError::Domain(e) => match e {
             GroupError::InsufficientPermission | GroupError::NotAMember => StatusCode::FORBIDDEN,
             GroupError::AlreadyMember | GroupError::OwnerCannotLeaveWithMembers => {

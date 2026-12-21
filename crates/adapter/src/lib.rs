@@ -22,7 +22,9 @@ use tower_sessions_sqlx_store::SqliteStore;
 use poe_queue_application::usecase::auth::AuthUseCase;
 use poe_queue_application::usecase::group::GroupUseCase;
 use poe_queue_application::usecase::item::ItemUseCase;
+use poe_queue_application::usecase::league::LeagueUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
+use poe_queue_domain::league::League;
 
 use crate::config::AppConfig;
 use crate::inbound::http::rate_limit::AuthLimits;
@@ -30,6 +32,7 @@ use crate::inbound::http::router::build_router;
 use crate::outbound::persistence::audit_repo::SqliteAuditRepository;
 use crate::outbound::persistence::group_repo::SqliteGroupRepository;
 use crate::outbound::persistence::item_repo::SqliteItemRepository;
+use crate::outbound::persistence::league_repo::SqliteLeagueRepository;
 use crate::outbound::persistence::queue_repo::SqliteQueueRepository;
 use crate::outbound::persistence::user_repo::SqliteUserRepository;
 use crate::outbound::pricing::poe2scout::Poe2ScoutClient;
@@ -80,9 +83,10 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
     let group_repo = Arc::new(SqliteGroupRepository::new(pool.clone()));
     let audit_repo = Arc::new(SqliteAuditRepository::new(pool.clone()));
     let item_repo = Arc::new(SqliteItemRepository::new(pool.clone()));
+    let league_repo = Arc::new(SqliteLeagueRepository::new(pool.clone()));
     let queue_repo = Arc::new(SqliteQueueRepository::new(pool.clone()));
     let pricing = Arc::new(
-        Poe2ScoutClient::new(config.poe2scout_url.clone(), config.poe_league.clone())
+        Poe2ScoutClient::new(config.poe2scout_url.clone())
             .expect("failed to build PoE2 Scout client"),
     );
     let password_hasher = Arc::new(Argon2PasswordHasher);
@@ -90,16 +94,25 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
 
     // Wire use cases
     let auth_use_case = Arc::new(AuthUseCase::new(user_repo.clone(), password_hasher));
+    let configured_league = config.poe_league.as_deref().and_then(|l| {
+        League::new(l)
+            .inspect_err(|e| tracing::warn!(league = l, error = %e, "ignoring POE_LEAGUE"))
+            .ok()
+    });
+    let league_use_case = Arc::new(LeagueUseCase::new(league_repo.clone(), configured_league));
     let group_use_case = Arc::new(GroupUseCase::new(
         group_repo.clone(),
         user_repo.clone(),
         audit_repo.clone(),
         events.clone(),
+        league_use_case.clone(),
     ));
     // Prices count as stale once a scheduled refresh has been missed.
     let stale_after = chrono::Duration::minutes(config.price_refresh_minutes as i64 * 2);
     let item_use_case = Arc::new(ItemUseCase::new(
         item_repo.clone(),
+        league_repo,
+        league_use_case.clone(),
         pricing,
         events.clone(),
         stale_after,
@@ -114,6 +127,12 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
         stale_after,
     ));
 
+    // Before serving: know the leagues, and give groups and prices from
+    // before leagues one.
+    if let Err(e) = item_use_case.prepare_leagues().await {
+        tracing::warn!(error = %e, "could not prepare leagues");
+    }
+
     let limits = Arc::new(AuthLimits::new());
 
     // Build state
@@ -121,6 +140,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
         auth: auth_use_case,
         groups: group_use_case,
         items: item_use_case.clone(),
+        leagues: league_use_case,
         queue: queue_use_case,
         events,
         limits: limits.clone(),

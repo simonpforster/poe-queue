@@ -5,8 +5,10 @@ use axum::response::{Html, IntoResponse, Response};
 
 use poe_queue_application::port::inbound::auth::AuthenticatedUser;
 use poe_queue_application::port::inbound::group::{AuditView, GroupView, MemberView, QueryGroups};
+use poe_queue_application::port::inbound::league::QueryLeagues;
 use poe_queue_domain::audit::value::AuditAction;
 use poe_queue_domain::group::value::{Role, Visibility};
+use poe_queue_domain::league::League;
 use poe_queue_domain::user::value::UserId;
 
 use super::error::AppError;
@@ -58,6 +60,9 @@ pub struct DashboardPage {
     pub user: AuthenticatedUser,
     pub groups: Vec<GroupSummary>,
     pub error: Option<String>,
+    /// For the create form: the leagues on offer, the default selected.
+    pub leagues: Vec<League>,
+    pub default_league: League,
 }
 
 impl IntoResponse for DashboardPage {
@@ -72,6 +77,7 @@ pub struct GroupSummary {
     pub member_count: usize,
     pub is_owner: bool,
     pub is_public: bool,
+    pub league: League,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -118,12 +124,15 @@ pub async fn build_dashboard(
             member_count: g.member_count,
             is_owner: g.role == Role::Owner,
             is_public: g.visibility == Visibility::Public,
+            league: g.league,
         })
         .collect();
     Ok(DashboardPage {
         user,
         groups,
         error,
+        leagues: state.leagues.selectable().await,
+        default_league: state.leagues.default_league().await,
     })
 }
 
@@ -145,6 +154,10 @@ pub struct GroupPage {
     pub id: String,
     pub name: String,
     pub is_public: bool,
+    /// Prices on the page are in this league.
+    pub league: League,
+    /// For the owner's settings; empty for everyone else.
+    pub leagues: Vec<League>,
     pub invite_code: Option<String>,
     pub can_modify: bool,
     pub is_owner: bool,
@@ -196,6 +209,8 @@ impl GroupPage {
             is_owner: view.access.is_owner(),
             members: member_rows(view.members, self_id.as_ref()),
             name: view.name,
+            league: view.league,
+            leagues: vec![],
             invite_code: view.invite_code,
             user,
             error,
@@ -276,6 +291,7 @@ fn audit_label(action: AuditAction) -> &'static str {
         AuditAction::GroupCreated => "created the group",
         AuditAction::GroupVisibilityChanged => "changed visibility",
         AuditAction::InviteCodeRegenerated => "regenerated the invite code",
+        AuditAction::GroupLeagueChanged => "changed the league",
     }
 }
 

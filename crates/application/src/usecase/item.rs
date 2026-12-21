@@ -5,13 +5,16 @@ use chrono::{Duration, Utc};
 use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::item::value::Price;
-use tracing::info;
+use poe_queue_domain::league::League;
+use tracing::{info, warn};
 
 use crate::port::inbound::item::{
     ItemServiceError, ItemView, RefreshPrices, RefreshReport, SearchItems, MIN_QUERY_LEN,
 };
+use crate::port::inbound::league::QueryLeagues;
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::item_repo::ItemRepository;
+use crate::port::outbound::league_repo::{KnownLeague, LeagueRepository};
 use crate::port::outbound::pricing::PricingService;
 use crate::port::outbound::RepoError;
 
@@ -27,6 +30,8 @@ impl From<RepoError> for ItemServiceError {
 
 pub struct ItemUseCase {
     items: Arc<dyn ItemRepository>,
+    league_store: Arc<dyn LeagueRepository>,
+    leagues: Arc<dyn QueryLeagues>,
     pricing: Arc<dyn PricingService>,
     events: Arc<dyn EventPublisher>,
     stale_after: Duration,
@@ -35,23 +40,131 @@ pub struct ItemUseCase {
 impl ItemUseCase {
     pub fn new(
         items: Arc<dyn ItemRepository>,
+        league_store: Arc<dyn LeagueRepository>,
+        leagues: Arc<dyn QueryLeagues>,
         pricing: Arc<dyn PricingService>,
         events: Arc<dyn EventPublisher>,
         stale_after: Duration,
     ) -> Self {
         Self {
             items,
+            league_store,
+            leagues,
             pricing,
             events,
             stale_after,
         }
     }
+
+    /// Store the source's league list.
+    async fn sync_leagues(&self) -> Result<(), ItemServiceError> {
+        let leagues: Vec<KnownLeague> = self
+            .pricing
+            .fetch_leagues()
+            .await?
+            .into_iter()
+            .filter_map(|l| {
+                Some(KnownLeague {
+                    league: League::new(&l.name).ok()?,
+                    is_current: l.is_current,
+                })
+            })
+            .collect();
+        if !leagues.is_empty() {
+            self.league_store.replace_all(&leagues).await?;
+        }
+        Ok(())
+    }
+
+    /// Leagues that must have fresh prices: the default and every group's.
+    async fn leagues_needed(&self) -> Result<Vec<League>, ItemServiceError> {
+        self.with_groups_leagues(vec![self.leagues.default_league().await])
+            .await
+    }
+
+    /// Leagues the scheduled refresh prices: every selectable one (so price
+    /// check and a group switching league find prices) and every group's.
+    async fn leagues_to_price(&self) -> Result<Vec<League>, ItemServiceError> {
+        self.with_groups_leagues(self.leagues.selectable().await)
+            .await
+    }
+
+    async fn with_groups_leagues(
+        &self,
+        mut leagues: Vec<League>,
+    ) -> Result<Vec<League>, ItemServiceError> {
+        for l in self.league_store.in_use().await? {
+            if !leagues.contains(&l) {
+                leagues.push(l);
+            }
+        }
+        Ok(leagues)
+    }
+
+    async fn refresh_league(&self, league: &League) -> Result<usize, ItemServiceError> {
+        let catalogue = self.pricing.fetch_catalogue(league).await?;
+        let items: Vec<PoeItem> = catalogue
+            .into_iter()
+            .map(|e| {
+                let mut item = PoeItem::new(
+                    e.api_id,
+                    e.name,
+                    e.base_type,
+                    e.category,
+                    e.icon_url,
+                    e.is_currency,
+                );
+                if let Some(ex) = e.price_exalted.filter(|p| *p > 0.0) {
+                    item.update_price(Price::exalted(ex));
+                }
+                item
+            })
+            .collect();
+        let written = self.items.upsert_catalogue(league, &items).await?;
+        info!(%league, items = written, "price catalogue refreshed");
+        Ok(written)
+    }
+
+    /// Run before serving. Fetches the league list if none is stored yet, so
+    /// the first groups get the right default league. Then, once after
+    /// upgrading to per-league prices: groups and prices stored before then
+    /// were in the default league of the time, so give them it.
+    pub async fn prepare_leagues(&self) -> Result<(), ItemServiceError> {
+        let unassigned = self.league_store.has_unassigned().await?;
+        if unassigned || self.league_store.list().await?.is_empty() {
+            if let Err(e) = self.sync_leagues().await {
+                warn!(error = %e, "could not fetch leagues; using the configured or fallback league");
+            }
+        }
+        if unassigned {
+            self.assign_unassigned().await?;
+        }
+        Ok(())
+    }
+
+    /// Give rows from before leagues the default league, once it's known:
+    /// guessing Standard would mislabel prices from the challenge league.
+    async fn assign_unassigned(&self) -> Result<(), ItemServiceError> {
+        if !self.league_store.has_unassigned().await? {
+            return Ok(());
+        }
+        let Some(league) = self.leagues.known_default().await else {
+            warn!("default league unknown; will assign existing groups one after the next refresh");
+            return Ok(());
+        };
+        let rows = self.league_store.assign_unassigned(&league).await?;
+        info!(%league, rows, "assigned a league to groups and prices from before leagues");
+        Ok(())
+    }
 }
 
-/// Exalted Orbs per Divine Orb, from the cached Divine Orb price.
-pub(crate) async fn divine_rate(items: &dyn ItemRepository) -> Result<Option<f64>, RepoError> {
+/// Exalted Orbs per Divine Orb in `league`, from the cached Divine Orb price.
+pub(crate) async fn divine_rate(
+    items: &dyn ItemRepository,
+    league: &League,
+) -> Result<Option<f64>, RepoError> {
     Ok(items
-        .find_by_api_id(DIVINE_API_ID)
+        .find_by_api_id(league, DIVINE_API_ID)
         .await?
         .and_then(|d| d.current_price().map(|p| p.amount))
         .filter(|rate| *rate > 0.0))
@@ -78,13 +191,17 @@ pub(crate) fn item_view(
 
 #[async_trait]
 impl SearchItems for ItemUseCase {
-    async fn search(&self, query: &str) -> Result<Vec<ItemView>, ItemServiceError> {
+    async fn search(
+        &self,
+        league: &League,
+        query: &str,
+    ) -> Result<Vec<ItemView>, ItemServiceError> {
         let query = query.trim();
         if query.chars().count() < MIN_QUERY_LEN {
             return Ok(vec![]);
         }
-        let items = self.items.search(query, SEARCH_LIMIT).await?;
-        let rate = divine_rate(self.items.as_ref()).await?;
+        let items = self.items.search(league, query, SEARCH_LIMIT).await?;
+        let rate = divine_rate(self.items.as_ref(), league).await?;
         Ok(items
             .iter()
             .map(|i| item_view(i, rate, self.stale_after))
@@ -95,224 +212,257 @@ impl SearchItems for ItemUseCase {
 #[async_trait]
 impl RefreshPrices for ItemUseCase {
     async fn needs_refresh(&self) -> Result<bool, ItemServiceError> {
-        Ok(match self.items.last_price_update().await? {
-            Some(at) => Utc::now() - at > self.stale_after,
-            None => true,
-        })
+        for league in self.leagues_needed().await? {
+            let fresh = match self.items.last_price_update(&league).await? {
+                Some(at) => Utc::now() - at <= self.stale_after,
+                None => false,
+            };
+            if !fresh {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     async fn refresh(&self) -> Result<RefreshReport, ItemServiceError> {
-        let catalogue = self.pricing.fetch_catalogue().await?;
-        let items: Vec<PoeItem> = catalogue
-            .into_iter()
-            .map(|e| {
-                let mut item = PoeItem::new(
-                    e.api_id,
-                    e.name,
-                    e.base_type,
-                    e.category,
-                    e.icon_url,
-                    e.is_currency,
-                );
-                if let Some(ex) = e.price_exalted.filter(|p| *p > 0.0) {
-                    item.update_price(Price::exalted(ex));
+        // A failed league list keeps the last one; prices can still refresh.
+        match self.sync_leagues().await {
+            Ok(()) => self.assign_unassigned().await?,
+            Err(e) => warn!(error = %e, "league list refresh failed; keeping the stored list"),
+        }
+        let mut items = 0;
+        let mut last_error = None;
+        for league in self.leagues_to_price().await? {
+            match self.refresh_league(&league).await {
+                Ok(n) => items += n,
+                Err(e) => {
+                    warn!(%league, error = %e, "price refresh failed for league");
+                    last_error = Some(e);
                 }
-                item
-            })
-            .collect();
-        let written = self.items.upsert_catalogue(&items).await?;
-        info!(items = written, "price catalogue refreshed");
+            }
+        }
+        if items == 0 {
+            if let Some(e) = last_error {
+                return Err(e);
+            }
+        }
         self.events.publish(DomainEvent::PricesRefreshed);
-        Ok(RefreshReport { items: written })
+        Ok(RefreshReport { items })
+    }
+
+    async fn ensure_prices(&self, league: &League) -> Result<(), ItemServiceError> {
+        if self.items.last_price_update(league).await?.is_some() {
+            return Ok(());
+        }
+        self.refresh_league(league).await?;
+        self.events.publish(DomainEvent::PricesRefreshed);
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::sync::Mutex;
-
-    use chrono::{DateTime, Utc};
-    use poe_queue_domain::item::value::PoeItemId;
 
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
-    use crate::port::outbound::pricing::{ExternalPricedItem, PricingError};
+    use crate::port::outbound::pricing::{ExternalLeague, PricingError};
+    use crate::testing::{external as ext, FakePricing, MemItems, MemLeagues};
+    use crate::usecase::league::LeagueUseCase;
 
-    #[derive(Default)]
-    struct MemItems(Mutex<HashMap<String, PoeItem>>);
-
-    #[async_trait]
-    impl ItemRepository for MemItems {
-        async fn upsert_catalogue(&self, items: &[PoeItem]) -> Result<usize, RepoError> {
-            let mut map = self.0.lock().unwrap();
-            for item in items {
-                let id = map
-                    .get(item.api_id())
-                    .map(|existing| existing.id().clone())
-                    .unwrap_or_else(|| item.id().clone());
-                let stored = PoeItem::reconstitute(
-                    id,
-                    item.api_id().into(),
-                    item.name().into(),
-                    item.base_type().map(Into::into),
-                    item.category().into(),
-                    item.icon_url().into(),
-                    item.current_price().copied(),
-                    item.is_currency(),
-                    item.last_price_update().copied(),
-                    *item.cached_at(),
-                );
-                map.insert(item.api_id().into(), stored);
-            }
-            Ok(items.len())
-        }
-        async fn search(&self, query: &str, limit: u32) -> Result<Vec<PoeItem>, RepoError> {
-            let q = query.to_lowercase();
-            let mut hits: Vec<PoeItem> = self
-                .0
-                .lock()
-                .unwrap()
-                .values()
-                .filter(|i| i.name().to_lowercase().contains(&q))
-                .cloned()
-                .collect();
-            hits.sort_by(|a, b| a.name().cmp(b.name()));
-            hits.truncate(limit as usize);
-            Ok(hits)
-        }
-        async fn find_by_id(&self, id: &PoeItemId) -> Result<Option<PoeItem>, RepoError> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .values()
-                .find(|i| i.id() == id)
-                .cloned())
-        }
-        async fn find_by_api_id(&self, api_id: &str) -> Result<Option<PoeItem>, RepoError> {
-            Ok(self.0.lock().unwrap().get(api_id).cloned())
-        }
-        async fn find_by_ids(
-            &self,
-            ids: &[PoeItemId],
-        ) -> Result<HashMap<PoeItemId, PoeItem>, RepoError> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .values()
-                .filter(|i| ids.contains(i.id()))
-                .map(|i| (i.id().clone(), i.clone()))
-                .collect())
-        }
-        async fn last_price_update(&self) -> Result<Option<DateTime<Utc>>, RepoError> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .values()
-                .filter_map(|i| i.last_price_update().copied())
-                .max())
-        }
+    fn l(name: &str) -> League {
+        League::new(name).unwrap()
     }
 
-    struct FakePricing(Result<Vec<ExternalPricedItem>, ()>);
-
-    #[async_trait]
-    impl PricingService for FakePricing {
-        async fn fetch_catalogue(&self) -> Result<Vec<ExternalPricedItem>, PricingError> {
-            self.0
-                .clone()
-                .map_err(|_| PricingError::Unavailable("down".into()))
-        }
+    fn leagues() -> Vec<ExternalLeague> {
+        ["Conquerors", "HC Conquerors", "Standard"]
+            .iter()
+            .map(|n| ExternalLeague {
+                name: n.to_string(),
+                is_current: !n.starts_with('S'),
+            })
+            .collect()
     }
 
-    fn ext(api_id: &str, name: &str, price: Option<f64>) -> ExternalPricedItem {
-        ExternalPricedItem {
-            api_id: api_id.into(),
-            name: name.into(),
-            base_type: None,
-            category: "currency".into(),
-            icon_url: String::new(),
-            price_exalted: price,
-            is_currency: true,
-        }
+    struct Fixture {
+        uc: ItemUseCase,
+        items: Arc<MemItems>,
+        leagues: Arc<MemLeagues>,
+        events: Arc<RecordedEvents>,
     }
 
-    fn setup(pricing: FakePricing) -> (ItemUseCase, Arc<MemItems>, Arc<RecordedEvents>) {
-        let repo = Arc::new(MemItems::default());
+    fn setup(pricing: FakePricing) -> Fixture {
+        let items = Arc::new(MemItems::default());
+        let leagues = Arc::new(MemLeagues::default());
         let events = Arc::new(RecordedEvents::default());
         let uc = ItemUseCase::new(
-            repo.clone(),
+            items.clone(),
+            leagues.clone(),
+            Arc::new(LeagueUseCase::new(leagues.clone(), None)),
             Arc::new(pricing),
             events.clone(),
             Duration::minutes(60),
         );
-        (uc, repo, events)
+        Fixture {
+            uc,
+            items,
+            leagues,
+            events,
+        }
+    }
+
+    fn pricing(
+        catalogues: &[(
+            &str,
+            Vec<crate::port::outbound::pricing::ExternalPricedItem>,
+        )],
+    ) -> FakePricing {
+        FakePricing {
+            leagues: Ok(leagues()),
+            catalogues: catalogues
+                .iter()
+                .map(|(l, c)| (l.to_string(), c.clone()))
+                .collect::<HashMap<_, _>>(),
+        }
     }
 
     #[tokio::test]
     async fn refresh_then_search_converts_to_divines() {
-        let (uc, _, events) = setup(FakePricing(Ok(vec![
-            ext("divine", "Divine Orb", Some(300.0)),
-            ext(
-                "unique/Headhunter Heavy Belt",
-                "Headhunter",
-                Some(120_000.0),
-            ),
-            ext("unique/Unpriced", "Unpriced Thing", Some(0.0)),
-        ])));
-        assert!(uc.needs_refresh().await.unwrap());
-        assert_eq!(uc.refresh().await.unwrap().items, 3);
-        assert!(!uc.needs_refresh().await.unwrap());
-        assert_eq!(events.take(), [DomainEvent::PricesRefreshed]);
+        let f = setup(pricing(&[(
+            "Conquerors",
+            vec![
+                ext("divine", "Divine Orb", Some(300.0)),
+                ext(
+                    "unique/Headhunter Heavy Belt",
+                    "Headhunter",
+                    Some(120_000.0),
+                ),
+                ext("unique/Unpriced", "Unpriced Thing", Some(0.0)),
+            ],
+        )]));
+        assert!(f.uc.needs_refresh().await.unwrap());
+        assert_eq!(f.uc.refresh().await.unwrap().items, 3);
+        assert!(!f.uc.needs_refresh().await.unwrap());
+        assert_eq!(f.events.take(), [DomainEvent::PricesRefreshed]);
 
-        let hits = uc.search("  head ").await.unwrap();
+        let league = l("Conquerors");
+        let hits = f.uc.search(&league, "  head ").await.unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].price_exalted, Some(120_000.0));
         assert_eq!(hits[0].price_divine, Some(400.0));
         assert!(!hits[0].price_stale);
 
-        let unpriced = uc.search("unpriced").await.unwrap();
+        let unpriced = f.uc.search(&league, "unpriced").await.unwrap();
         assert_eq!(unpriced[0].price_exalted, None);
         assert!(unpriced[0].price_stale);
     }
 
     #[tokio::test]
+    async fn prices_are_kept_per_league() {
+        let f = setup(pricing(&[
+            ("Conquerors", vec![ext("chaos", "Chaos Orb", Some(10.0))]),
+            ("Standard", vec![ext("chaos", "Chaos Orb", Some(2.0))]),
+        ]));
+        *f.leagues.in_use.lock().unwrap() = vec![l("Standard")];
+        f.uc.refresh().await.unwrap();
+        let price = |league: &'static str| {
+            let uc = &f.uc;
+            async move { uc.search(&l(league), "chaos").await.unwrap()[0].price_exalted }
+        };
+        assert_eq!(price("Conquerors").await, Some(10.0));
+        assert_eq!(price("Standard").await, Some(2.0));
+        assert_eq!(price("HC Conquerors").await, None, "not priced yet");
+    }
+
+    #[tokio::test]
+    async fn ensure_prices_fetches_a_league_once() {
+        let f = setup(pricing(&[(
+            "Standard",
+            vec![ext("chaos", "Chaos Orb", Some(2.0))],
+        )]));
+        let standard = l("Standard");
+        f.uc.ensure_prices(&standard).await.unwrap();
+        assert!(f
+            .items
+            .last_price_update(&standard)
+            .await
+            .unwrap()
+            .is_some());
+        assert_eq!(f.events.take(), [DomainEvent::PricesRefreshed]);
+        f.uc.ensure_prices(&standard).await.unwrap();
+        assert!(f.events.take().is_empty(), "already priced");
+    }
+
+    #[tokio::test]
     async fn short_queries_return_nothing() {
-        let (uc, _, _) = setup(FakePricing(Ok(vec![ext(
-            "divine",
-            "Divine Orb",
-            Some(1.0),
-        )])));
-        uc.refresh().await.unwrap();
-        assert!(uc.search("d").await.unwrap().is_empty());
-        assert!(uc.search("   ").await.unwrap().is_empty());
+        let f = setup(pricing(&[(
+            "Conquerors",
+            vec![ext("divine", "Divine Orb", Some(1.0))],
+        )]));
+        f.uc.refresh().await.unwrap();
+        let league = l("Conquerors");
+        assert!(f.uc.search(&league, "d").await.unwrap().is_empty());
+        assert!(f.uc.search(&league, "   ").await.unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn refresh_keeps_item_ids_stable() {
-        let (uc, repo, _) = setup(FakePricing(Ok(vec![ext(
-            "divine",
-            "Divine Orb",
-            Some(1.0),
-        )])));
-        uc.refresh().await.unwrap();
-        let first = repo.find_by_api_id("divine").await.unwrap().unwrap();
-        uc.refresh().await.unwrap();
-        let second = repo.find_by_api_id("divine").await.unwrap().unwrap();
+        let f = setup(pricing(&[(
+            "Conquerors",
+            vec![ext("divine", "Divine Orb", Some(1.0))],
+        )]));
+        let league = l("Conquerors");
+        f.uc.refresh().await.unwrap();
+        let first = f
+            .items
+            .find_by_api_id(&league, "divine")
+            .await
+            .unwrap()
+            .unwrap();
+        f.uc.refresh().await.unwrap();
+        let second = f
+            .items
+            .find_by_api_id(&league, "divine")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(first.id(), second.id());
     }
 
     #[tokio::test]
     async fn source_outage_is_reported_and_cache_untouched() {
-        let (uc, repo, events) = setup(FakePricing(Err(())));
+        let f = setup(FakePricing {
+            leagues: Err(()),
+            catalogues: HashMap::new(),
+        });
         assert!(matches!(
-            uc.refresh().await,
+            f.uc.refresh().await,
             Err(ItemServiceError::Pricing(PricingError::Unavailable(_)))
         ));
-        assert!(repo.last_price_update().await.unwrap().is_none());
-        assert!(events.take().is_empty());
+        assert!(f
+            .items
+            .last_price_update(&League::standard())
+            .await
+            .unwrap()
+            .is_none());
+        assert!(f.events.take().is_empty());
+    }
+
+    #[tokio::test]
+    async fn rows_from_before_leagues_get_the_current_league() {
+        let f = setup(pricing(&[]));
+        *f.leagues.unassigned.lock().unwrap() = true;
+        f.uc.prepare_leagues().await.unwrap();
+        assert_eq!(*f.leagues.assigned.lock().unwrap(), Some(l("Conquerors")));
+    }
+
+    #[tokio::test]
+    async fn rows_from_before_leagues_wait_until_the_league_is_known() {
+        let mut down = pricing(&[("Conquerors", vec![ext("chaos", "Chaos Orb", Some(1.0))])]);
+        down.leagues = Err(());
+        let f = setup(down);
+        *f.leagues.unassigned.lock().unwrap() = true;
+        f.uc.prepare_leagues().await.unwrap();
+        assert_eq!(*f.leagues.assigned.lock().unwrap(), None, "not guessed");
     }
 }
