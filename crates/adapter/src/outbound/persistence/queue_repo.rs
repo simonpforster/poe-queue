@@ -41,6 +41,16 @@ impl QueueRepository for SqliteQueueRepository {
             .collect())
     }
 
+    async fn open_trade_links(&self) -> Result<Vec<String>, RepoError> {
+        sqlx::query_scalar(
+            "SELECT DISTINCT trade_link FROM queue_items
+             WHERE trade_link IS NOT NULL AND status IN ('queued', 'staged')",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)
+    }
+
     async fn load(&self, group_id: &GroupId) -> Result<Vec<QueueItem>, RepoError> {
         let rows = sqlx::query_as::<_, QueueRow>(
             "SELECT id, group_id, poe_item_id, custom_name, trade_link, position, status,

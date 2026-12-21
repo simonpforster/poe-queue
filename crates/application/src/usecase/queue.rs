@@ -24,6 +24,7 @@ use crate::port::inbound::queue::{
     BoardView, EntryEdit, EntryValue, EntryView, ManageQueue, NewEntry, QueryQueue,
     QueueServiceError,
 };
+use crate::port::inbound::trade_link::{PriceTradeLinks, TradeLinkPrice};
 use crate::port::outbound::audit_repo::AuditRepository;
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::group_repo::GroupRepository;
@@ -50,6 +51,7 @@ pub struct QueueUseCase {
     events: Arc<dyn EventPublisher>,
     stale_after: Duration,
     gem_craft: Option<Arc<dyn CompareGemCraft>>,
+    trade_links: Option<Arc<dyn PriceTradeLinks>>,
     /// Serialises read-modify-write cycles per group within this process.
     locks: Mutex<HashMap<GroupId, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -73,6 +75,7 @@ impl QueueUseCase {
             events,
             stale_after,
             gem_craft: None,
+            trade_links: None,
             locks: Mutex::new(HashMap::new()),
         }
     }
@@ -81,6 +84,32 @@ impl QueueUseCase {
     pub fn with_gem_craft(mut self, gem_craft: Arc<dyn CompareGemCraft>) -> Self {
         self.gem_craft = Some(gem_craft);
         self
+    }
+
+    /// Price entries from their trade links.
+    pub fn with_trade_links(mut self, trade_links: Arc<dyn PriceTradeLinks>) -> Self {
+        self.trade_links = Some(trade_links);
+        self
+    }
+
+    /// Cached trade-link prices for open entries with a trade link.
+    async fn trade_prices(&self, entries: &[&QueueItem]) -> HashMap<QueueItemId, TradeLinkPrice> {
+        let mut prices = HashMap::new();
+        let Some(links) = &self.trade_links else {
+            return prices;
+        };
+        for e in entries {
+            let Some(link) = e.trade_link() else {
+                continue;
+            };
+            match links.cached(link).await {
+                Ok(p) => {
+                    prices.insert(e.id().clone(), p);
+                }
+                Err(err) => warn!(error = %err, "could not read a trade link price"),
+            }
+        }
+        prices
     }
 
     /// Craft-versus-buy views for open entries that name a 21/20 gem.
@@ -183,6 +212,7 @@ impl QueueUseCase {
         names: &HashMap<UserId, String>,
         rate: Option<f64>,
         crafts: &HashMap<QueueItemId, GemCraftView>,
+        trade_prices: &HashMap<QueueItemId, TradeLinkPrice>,
     ) -> EntryView {
         let item = entry
             .poe_item_id()
@@ -194,9 +224,16 @@ impl QueueUseCase {
             .or_else(|| item.as_ref().map(|i| i.name.clone()))
             .unwrap_or_else(|| UNKNOWN_ITEM.to_string());
         let gem_craft = crafts.get(entry.id()).cloned();
+        let trade_price = trade_prices.get(entry.id()).cloned();
         EntryView {
-            value: EntryValue::of(item.as_ref(), gem_craft.as_ref()),
+            value: EntryValue::of(
+                trade_price.as_ref(),
+                item.as_ref(),
+                gem_craft.as_ref(),
+                rate,
+            ),
             gem_craft,
+            trade_price,
             id: entry.id().clone(),
             status: *entry.status(),
             position: entry.position().map(|p| p.as_i32()),
@@ -251,11 +288,12 @@ impl QueryQueue for QueueUseCase {
         let rate = divine_rate(self.items.as_ref(), league).await?;
         let open: Vec<&QueueItem> = queue.queued().into_iter().chain(queue.staged()).collect();
         let crafts = self.gem_crafts(league, &open).await;
+        let trade_prices = self.trade_prices(&open).await;
 
         let view = |entries: Vec<&QueueItem>| -> Vec<EntryView> {
             entries
                 .into_iter()
-                .map(|e| self.entry_view(e, &items, &names, rate, &crafts))
+                .map(|e| self.entry_view(e, &items, &names, rate, &crafts, &trade_prices))
                 .collect()
         };
         let queued = view(queue.queued());
@@ -472,6 +510,9 @@ mod tests {
         async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError> {
             Ok(vec![])
         }
+        async fn open_trade_links(&self) -> Result<Vec<String>, RepoError> {
+            Ok(vec![])
+        }
     }
 
     /// Items with fixed prices, the same in every league.
@@ -574,6 +615,13 @@ mod tests {
     }
 
     async fn fixture_with(craft: Option<Arc<dyn CompareGemCraft>>) -> Fixture {
+        fixture_full(craft, None).await
+    }
+
+    async fn fixture_full(
+        craft: Option<Arc<dyn CompareGemCraft>>,
+        links: Option<Arc<dyn PriceTradeLinks>>,
+    ) -> Fixture {
         let owner = UserId::new();
         let group = Group::create("G", owner.clone(), League::standard()).unwrap();
         let groups = Arc::new(Groups::default());
@@ -594,6 +642,10 @@ mod tests {
         );
         let uc = match craft {
             Some(c) => uc.with_gem_craft(c),
+            None => uc,
+        };
+        let uc = match links {
+            Some(l) => uc.with_trade_links(l),
             None => uc,
         };
         Fixture {
@@ -964,6 +1016,91 @@ mod tests {
             "market first, then the craft estimate"
         );
         assert_eq!(board.queued_total_exalted, 240.0);
+        assert_eq!(board.queued_unpriced, 1);
+    }
+
+    /// Links ending in `/priced` are worth 600 exalted; others have no
+    /// listings. Records the links it was asked about.
+    #[derive(Default)]
+    struct FakeLinks(StdMutex<Vec<String>>);
+    #[async_trait]
+    impl PriceTradeLinks for FakeLinks {
+        async fn cached(
+            &self,
+            link: &str,
+        ) -> Result<TradeLinkPrice, crate::port::inbound::trade_link::TradeLinkServiceError>
+        {
+            use crate::port::inbound::trade_link::TradeLinkProblem;
+            self.0.lock().unwrap().push(link.to_string());
+            let priced = link.ends_with("/priced");
+            Ok(TradeLinkPrice {
+                league: Some(League::standard()),
+                exalted: priced.then_some(600.0),
+                listings: if priced { 9 } else { 0 },
+                fetched_at: None,
+                problem: (!priced).then_some(TradeLinkProblem::NoListings),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn trade_links_come_first_then_catalogue_then_gem_prices() {
+        use crate::port::inbound::queue::ValueSource;
+        let links = Arc::new(FakeLinks::default());
+        let f = fixture_full(Some(Arc::new(PricedCraft)), Some(links.clone())).await;
+        let link = |id: &str| {
+            Some(format!(
+                "https://www.pathofexile.com/trade2/search/poe2/Standard/{id}"
+            ))
+        };
+        let entries = [
+            (Some(f.hh.clone()), None, link("priced")),
+            (Some(f.hh.clone()), None, link("empty")),
+            (None, Some("Spark 21/20"), link("priced")),
+            (None, Some("Arc 21/20"), None),
+            (None, Some("Doom Visor"), link("empty")),
+            (None, Some("Bought"), link("bought")),
+        ];
+        for (item, name, trade_link) in entries {
+            let mut e = new_entry(item, name, Destination::Queue);
+            e.trade_link = trade_link;
+            f.uc.add(&f.owner, &f.group, e).await.unwrap();
+        }
+        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        let bought = board.queued[5].id.clone();
+        f.uc.mark_purchased(&f.owner, &f.group, &bought)
+            .await
+            .unwrap();
+        links.0.lock().unwrap().clear();
+
+        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        let asked = links.0.lock().unwrap().len();
+        assert_eq!(asked, 4, "open entries with a link only");
+        let values: Vec<_> = board
+            .queued
+            .iter()
+            .map(|e| e.value.map(|v| (v.exalted, v.source)))
+            .collect();
+        assert_eq!(
+            values,
+            [
+                Some((600.0, ValueSource::TradeLink)),
+                Some((120_000.0, ValueSource::Catalogue)),
+                Some((600.0, ValueSource::TradeLink)),
+                Some((90.0, ValueSource::Craft)),
+                None,
+            ],
+            "a priced link beats the catalogue and gem prices; an unpriced one falls back"
+        );
+        assert_eq!(board.queued[0].value.unwrap().divine, Some(2.0));
+        assert!(board.queued[4]
+            .trade_price
+            .as_ref()
+            .unwrap()
+            .problem
+            .is_some());
+        assert!(board.purchased[0].trade_price.is_none());
+        assert_eq!(board.queued_total_exalted, 121_290.0);
         assert_eq!(board.queued_unpriced, 1);
     }
 

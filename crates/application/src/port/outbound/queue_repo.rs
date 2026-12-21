@@ -16,4 +16,7 @@ pub trait QueueRepository: Send + Sync {
     /// Custom names of queued and staged entries in every group, each with
     /// its group's league; duplicates removed.
     async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError>;
+    /// Trade links of queued and staged entries in every group; duplicates
+    /// removed.
+    async fn open_trade_links(&self) -> Result<Vec<String>, RepoError>;
 }

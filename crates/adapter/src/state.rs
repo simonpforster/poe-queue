@@ -6,6 +6,7 @@ use poe_queue_application::usecase::group::GroupUseCase;
 use poe_queue_application::usecase::item::ItemUseCase;
 use poe_queue_application::usecase::league::LeagueUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
+use poe_queue_application::usecase::trade_link::TradeLinkPriceUseCase;
 
 use crate::inbound::http::rate_limit::AuthLimits;
 use crate::outbound::realtime::GroupBroadcaster;
@@ -16,6 +17,7 @@ pub struct AppState {
     pub groups: Arc<GroupUseCase>,
     pub items: Arc<ItemUseCase>,
     pub crafting: Arc<GemCraftUseCase>,
+    pub trade_links: Arc<TradeLinkPriceUseCase>,
     pub leagues: Arc<LeagueUseCase>,
     pub queue: Arc<QueueUseCase>,
     pub events: Arc<GroupBroadcaster>,

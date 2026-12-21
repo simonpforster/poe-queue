@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
 use poe_queue_domain::league::League;
+use poe_queue_domain::trade::TradeSearchLink;
 
 /// One listing's asking price, in the currency the seller chose.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,11 +28,24 @@ pub struct GemListings {
     pub search_url: String,
 }
 
+/// The cheapest instant buyout listings of a saved trade search.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchListings {
+    /// Listings matching the search, of which `listings` are the cheapest.
+    pub total: u32,
+    pub listings: Vec<TradeListing>,
+}
+
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum TradeError {
     /// The trade site has no gem by that name.
     #[error("no gem is called that")]
     UnknownGem,
+    /// The trade site can't run the linked search: its id can't be read,
+    /// or the site rejects the query it holds (e.g. a stat that no longer
+    /// exists).
+    #[error("the trade search has expired or can't be read")]
+    SearchExpired,
     /// We are at the trade site's rate limit; searching now would be refused.
     #[error("trade search is rate limited for {retry_after_secs}s")]
     RateLimited { retry_after_secs: u64 },
@@ -50,4 +64,7 @@ pub trait TradeSearch: Send + Sync {
         league: &League,
         target: &GemTarget,
     ) -> Result<GemListings, TradeError>;
+    /// Run a saved search again, instant buyout listings only, cheapest
+    /// first, in the league its link names.
+    async fn link_listings(&self, link: &TradeSearchLink) -> Result<SearchListings, TradeError>;
 }

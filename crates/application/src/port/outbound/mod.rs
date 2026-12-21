@@ -7,6 +7,7 @@ pub mod league_repo;
 pub mod pricing;
 pub mod queue_repo;
 pub mod trade;
+pub mod trade_link_price_repo;
 pub mod user_repo;
 
 pub use user_repo::RepoError;

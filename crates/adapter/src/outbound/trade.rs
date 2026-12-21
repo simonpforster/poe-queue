@@ -6,11 +6,17 @@
 //! window is full, further requests are refused here without being sent.
 //! Gem names are case-sensitive on the site; the list of gem names
 //! (`/api/trade2/data/items`) is loaded once a day to match names ignoring case.
+//!
+//! Queue entries' trade links (ADR 0012) name a saved search. Its id is the
+//! query itself, gzipped and base64url-encoded, so it is decoded here and
+//! searched again with instant buyout listings only, cheapest first.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use base64::Engine;
 use reqwest::header::HeaderMap;
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -18,10 +24,11 @@ use serde_json::json;
 use tokio::sync::Mutex;
 
 use poe_queue_application::port::outbound::trade::{
-    GemListings, TradeError, TradeListing, TradeSearch,
+    GemListings, SearchListings, TradeError, TradeListing, TradeSearch,
 };
 use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
 use poe_queue_domain::league::League;
+use poe_queue_domain::trade::TradeSearchLink;
 
 use super::pricing::poe2scout::encode_path_segment;
 
@@ -33,6 +40,8 @@ const GEM_NAMES_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 const FETCH_LISTINGS: usize = 10;
 /// Default wait after a 429 without `Retry-After`.
 const DEFAULT_RETRY: Duration = Duration::from_secs(60);
+/// A decoded search id larger than this is refused rather than inflated.
+const MAX_QUERY_BYTES: u64 = 64 * 1024;
 
 /// Each endpoint has its own rate-limit policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -141,6 +150,27 @@ impl PoeTradeClient {
             .as_ref()
             .and_then(|(_, names)| names.get(&name.to_lowercase()).cloned()))
     }
+
+    /// Fetch the first listings of a search, when it found any.
+    async fn fetch_first(&self, found: &SearchResult) -> Result<Option<FetchResult>, TradeError> {
+        let ids: Vec<&str> = found
+            .result
+            .iter()
+            .take(FETCH_LISTINGS)
+            .map(String::as_str)
+            .collect();
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        let url = format!(
+            "{}/api/trade2/fetch/{}?query={}",
+            self.base_url,
+            ids.join(","),
+            found.id
+        );
+        let response = self.send(Endpoint::Fetch, self.http.get(&url)).await?;
+        json_body(response).await.map(Some)
+    }
 }
 
 #[async_trait]
@@ -178,26 +208,62 @@ impl TradeSearch for PoeTradeClient {
             listings: vec![],
             search_url,
         };
-        let ids: Vec<&str> = found
-            .result
-            .iter()
-            .take(FETCH_LISTINGS)
-            .map(String::as_str)
-            .collect();
-        if ids.is_empty() {
-            return Ok(listings);
+        if let Some(fetched) = self.fetch_first(&found).await? {
+            (listings.kind, listings.listings) = fetched.into_listings();
         }
-        let url = format!(
-            "{}/api/trade2/fetch/{}?query={}",
-            self.base_url,
-            ids.join(","),
-            found.id
-        );
-        let response = self.send(Endpoint::Fetch, self.http.get(&url)).await?;
-        let fetched: FetchResult = json_body(response).await?;
-        (listings.kind, listings.listings) = fetched.into_listings();
         Ok(listings)
     }
+
+    async fn link_listings(&self, link: &TradeSearchLink) -> Result<SearchListings, TradeError> {
+        let query = decode_search_id(link.search_id()).ok_or(TradeError::SearchExpired)?;
+        let league_path = encode_path_segment(link.league().as_str());
+        let url = format!("{}/api/trade2/search/poe2/{league_path}", self.base_url);
+        let request = self.http.post(&url).json(&instant_buyout_query(query));
+        let response = self.send(Endpoint::Search, request).await?;
+        if response.status() == StatusCode::BAD_REQUEST {
+            // The site no longer accepts the query, e.g. an unknown stat.
+            let body = response.text().await.unwrap_or_default();
+            tracing::info!(search = link.search_id(), %body, "trade site rejected a linked search");
+            return Err(TradeError::SearchExpired);
+        }
+        let found: SearchResult = json_body(response).await?;
+        let listings = match self.fetch_first(&found).await? {
+            Some(fetched) => fetched.into_listings().1,
+            None => vec![],
+        };
+        Ok(SearchListings {
+            total: found.total,
+            listings,
+        })
+    }
+}
+
+/// The query a search id holds: current ids are the query JSON, gzipped and
+/// base64url-encoded (`H4sI…`). `None` for any other id, or one that doesn't
+/// decode to a JSON object.
+fn decode_search_id(id: &str) -> Option<serde_json::Value> {
+    let gzipped = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(id.trim_end_matches('='))
+        .ok()?;
+    let mut json = Vec::new();
+    flate2::read::GzDecoder::new(gzipped.as_slice())
+        .take(MAX_QUERY_BYTES + 1)
+        .read_to_end(&mut json)
+        .ok()?;
+    if json.len() as u64 > MAX_QUERY_BYTES {
+        return None;
+    }
+    serde_json::from_slice::<serde_json::Value>(&json)
+        .ok()
+        .filter(serde_json::Value::is_object)
+}
+
+/// A saved query, limited to instant buyout listings (`securable`; `online`
+/// would include in-person trades) whatever status it was saved with, and
+/// sorted cheapest first.
+fn instant_buyout_query(mut query: serde_json::Value) -> serde_json::Value {
+    query["status"] = json!({ "option": "securable" });
+    json!({ "query": query, "sort": { "price": "asc" } })
 }
 
 async fn json_body<T: serde::de::DeserializeOwned>(
@@ -464,6 +530,50 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// The id the site gave in December 2026 for
+    /// `{"query":{"status":{"option":"online"},"type":"Divine Orb"}}`.
+    const DIVINE_ORB_SEARCH: &str =
+        "H4sIAAAAAAAAA6tWKi5JLCktVrKqVsovKMnMz1OyUsrPy8nMS1Wq1VEqqSxIBQq4ZJYBBRT8i5KUagEn-4_fMgAAAA";
+
+    #[test]
+    fn search_ids_decode_to_their_query() {
+        assert_eq!(
+            decode_search_id(DIVINE_ORB_SEARCH),
+            Some(json!({ "status": { "option": "online" }, "type": "Divine Orb" }))
+        );
+        for unreadable in ["Ab3LSL5Fq", "", "H4sI", "!!"] {
+            assert_eq!(decode_search_id(unreadable), None, "{unreadable}");
+        }
+    }
+
+    #[test]
+    fn oversized_queries_are_refused() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        let big = format!("{{\"type\":\"{}\"}}", "a".repeat(MAX_QUERY_BYTES as usize));
+        gz.write_all(big.as_bytes()).unwrap();
+        let id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(gz.finish().unwrap());
+        assert_eq!(decode_search_id(&id), None);
+    }
+
+    #[test]
+    fn linked_searches_are_instant_buyout_cheapest_first() {
+        let q = instant_buyout_query(json!({
+            "status": { "option": "any" },
+            "type": "Sapphire Ring",
+            "filters": { "trade_filters": { "filters": { "price": { "max": 5 } } } }
+        }));
+        assert_eq!(q["query"]["status"]["option"], "securable");
+        assert_eq!(q["query"]["type"], "Sapphire Ring");
+        assert_eq!(
+            q["query"]["filters"]["trade_filters"]["filters"]["price"]["max"], 5,
+            "the saved filters are kept"
+        );
+        assert_eq!(q["sort"]["price"], "asc");
+        let no_status = instant_buyout_query(json!({ "type": "Ruby" }));
+        assert_eq!(no_status["query"]["status"]["option"], "securable");
     }
 
     #[test]

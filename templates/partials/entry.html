@@ -4,7 +4,7 @@
 <div class="entry-main">
   <strong class="entry-name">{{ e.display_name }}</strong>
   {%- if let Some(n) = e.item_name %} <span class="dim small">{{ n }}</span>{% else if let Some(b) = e.base_type %} <span class="dim small">{{ b }}</span>{% endif %}
-  {%- if let Some(link) = e.trade_link %} <a href="{{ link }}" class="small" target="_blank" rel="noopener noreferrer nofollow">trade &#8599;</a>{% endif %}
+  {%- if let Some(link) = e.trade_link %} <a href="{{ link }}" class="small" target="_blank" rel="noopener noreferrer nofollow">trade &#8599;</a>{% if let Some(n) = e.trade_note %} <span class="small dim trade-note">{{ n }}</span>{% endif %}{% endif %}
   {% if let Some(n) = e.notes %}<div class="small">{{ n }}</div>{% endif %}
   {% if let Some(g) = e.gem_craft %}<div class="small gem-craft">21/20: craft {% if let Some(p) = g.expected %}~{{ p.amount }} <img class="cur" src="{{ p.icon() }}" alt="{{ p.name() }}" width="16" height="16">{% else %}?{% endif %} &middot; buy {% if let Some(p) = g.buy %}{{ p.amount }} <img class="cur" src="{{ p.icon() }}" alt="{{ p.name() }}" width="16" height="16">{% else %}<span class="dim">{% if let Some(m) = g.problem %}{{ m }}{% else %}?{% endif %}</span>{% endif %}{% if let Some(v) = g.verdict %} &rarr; <strong>{% if v.craft %}craft{% else %}buy{% endif %}</strong>{% endif %} <a href="{{ g.details_url }}#craft">details</a></div>{% endif %}
   <div class="small dim">added by {{ e.added_by }}</div>

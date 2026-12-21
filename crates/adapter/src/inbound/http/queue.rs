@@ -19,6 +19,9 @@ use poe_queue_application::port::inbound::queue::{
     BoardView, EntryEdit, EntryView, ManageQueue, NewEntry, QueryQueue, QueueServiceError,
     ValueSource,
 };
+use poe_queue_application::port::inbound::trade_link::{
+    RefreshTradeLinkPrices, TradeLinkPrice, TradeLinkProblem,
+};
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;
@@ -66,6 +69,8 @@ pub struct EntryRow {
     /// The price is an expected craft cost, not a market price.
     pub estimated: bool,
     pub trade_link: Option<String>,
+    /// Why the trade link gives no price, e.g. "no instant buyout listings".
+    pub trade_note: Option<String>,
     pub notes: Option<String>,
     /// Craft versus buy, for entries named like `Spark 21/20`.
     pub gem_craft: Option<GemCraftNote>,
@@ -137,6 +142,14 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
         icon_url: item.map(|i| i.icon_url.clone()).unwrap_or_default(),
         price: e.value.map(|v| format_price(v.exalted, v.divine)),
         price_exact: e.value.map(|v| match v.source {
+            ValueSource::TradeLink => format!(
+                "{:.2} exalted, the median of the 5 cheapest instant buyout listings{}",
+                v.exalted,
+                e.trade_price
+                    .as_ref()
+                    .map(listings_on_link)
+                    .unwrap_or_default()
+            ),
             ValueSource::Catalogue => format!("{:.2} exalted", v.exalted),
             ValueSource::Market => format!("{:.2} exalted, from trade listings", v.exalted),
             ValueSource::Craft => format!(
@@ -151,12 +164,50 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
         custom_name: e.custom_name.unwrap_or_default(),
         display_name: e.display_name,
         trade_link: e.trade_link,
+        trade_note: e.trade_price.as_ref().and_then(trade_note),
         notes: e.notes,
         gem_craft: e.gem_craft.map(GemCraftNote::from),
         added_by: e.added_by_name,
         up_to: (queued && index > 0).then(|| index - 1),
         down_to: (queued && index + 1 < len).then_some(index + 1),
     }
+}
+
+/// " of the N on the trade link", for the price's hover text.
+fn listings_on_link(p: &TradeLinkPrice) -> String {
+    let league = p
+        .league
+        .as_ref()
+        .map(|l| format!(" in {l}"))
+        .unwrap_or_default();
+    format!(" of the {} on the trade link{league}", p.listings)
+}
+
+/// Why a trade link gives no price, shown next to the link.
+fn trade_note(p: &TradeLinkPrice) -> Option<String> {
+    Some(match p.problem.as_ref()? {
+        TradeLinkProblem::NotASearch => "not a trade site search, so not priced".to_string(),
+        TradeLinkProblem::NotSearched => "price pending".to_string(),
+        TradeLinkProblem::Expired => "search expired or unreadable: no price".to_string(),
+        TradeLinkProblem::NoListings => "no instant buyout listings".to_string(),
+        TradeLinkProblem::NoRates { league } => {
+            format!("no {league} currency prices to convert listings: no price")
+        }
+    })
+}
+
+/// Price an entry's trade link in the background once it is added or
+/// changed; a finished search updates open boards (`PricesRefreshed`).
+fn spawn_link_lookup(state: &AppState, link: Option<&str>) {
+    let Some(link) = link.map(str::trim).filter(|l| !l.is_empty()) else {
+        return;
+    };
+    let (links, link) = (state.trade_links.clone(), link.to_string());
+    tokio::spawn(async move {
+        if let Err(e) = links.refresh_one(&link).await {
+            tracing::warn!(error = %e, "trade link lookup failed");
+        }
+    });
 }
 
 #[derive(Template)]
@@ -433,10 +484,12 @@ pub async fn add_entry(
     };
     let custom_name = non_empty(form.custom_name);
     let lookup_name = custom_name.clone();
+    let trade_link = non_empty(form.trade_link);
+    let lookup_link = trade_link.clone();
     let entry = NewEntry {
         poe_item_id,
         custom_name,
-        trade_link: non_empty(form.trade_link),
+        trade_link,
         notes: non_empty(form.notes),
         destination,
     };
@@ -447,6 +500,7 @@ pub async fn add_entry(
         .map(|_| ());
     if result.is_ok() {
         spawn_lookup(&state, &user.user_id, &group_id, lookup_name.as_deref());
+        spawn_link_lookup(&state, lookup_link.as_deref());
     }
     respond(&state, &headers, user, group_id, anchor, result).await
 }
@@ -540,6 +594,7 @@ pub async fn edit_entry(
 ) -> Response {
     let group_id = GroupId::from_uuid(id);
     let lookup_name = form.custom_name.clone();
+    let lookup_link = form.trade_link.clone();
     let edit = EntryEdit {
         custom_name: form.custom_name,
         trade_link: form.trade_link,
@@ -556,6 +611,7 @@ pub async fn edit_entry(
         .await;
     if result.is_ok() {
         spawn_lookup(&state, &user.user_id, &group_id, lookup_name.as_deref());
+        spawn_link_lookup(&state, lookup_link.as_deref());
     }
     respond(&state, &headers, user, group_id, "queue", result).await
 }
