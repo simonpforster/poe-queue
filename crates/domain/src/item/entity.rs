@@ -106,6 +106,10 @@ impl PoeItem {
         self.current_price.as_ref()
     }
 
+    pub fn last_price_update(&self) -> Option<&DateTime<Utc>> {
+        self.last_price_update.as_ref()
+    }
+
     pub fn is_currency(&self) -> bool {
         self.is_currency
     }
