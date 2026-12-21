@@ -28,7 +28,7 @@ use poe_queue_application::port::outbound::trade::{
 };
 use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
 use poe_queue_domain::league::League;
-use poe_queue_domain::trade::TradeSearchLink;
+use poe_queue_domain::trade::{ListingIcon, TradeSearchLink};
 
 use super::pricing::poe2scout::encode_path_segment;
 
@@ -201,17 +201,19 @@ impl TradeSearch for PoeTradeClient {
             "{}/trade2/search/poe2/{league_path}/{}",
             self.base_url, found.id
         );
-        let mut listings = GemListings {
+        let fetched = self
+            .fetch_first(&found)
+            .await?
+            .map(FetchResult::into_listings)
+            .unwrap_or_default();
+        Ok(GemListings {
             name,
-            kind: None,
+            kind: fetched.kind,
             total: found.total,
-            listings: vec![],
+            listings: fetched.listings,
             search_url,
-        };
-        if let Some(fetched) = self.fetch_first(&found).await? {
-            (listings.kind, listings.listings) = fetched.into_listings();
-        }
-        Ok(listings)
+            icon: fetched.icon,
+        })
     }
 
     async fn link_listings(&self, link: &TradeSearchLink) -> Result<SearchListings, TradeError> {
@@ -227,13 +229,16 @@ impl TradeSearch for PoeTradeClient {
             return Err(TradeError::SearchExpired);
         }
         let found: SearchResult = json_body(response).await?;
-        let listings = match self.fetch_first(&found).await? {
-            Some(fetched) => fetched.into_listings().1,
-            None => vec![],
-        };
+        let fetched = self
+            .fetch_first(&found)
+            .await?
+            .map(FetchResult::into_listings)
+            .unwrap_or_default();
         Ok(SearchListings {
             total: found.total,
-            listings,
+            listings: fetched.listings,
+            icon: fetched.icon,
+            unique_name: fetched.unique_name,
         })
     }
 }
@@ -407,6 +412,13 @@ struct ListingPrice {
 struct Item {
     #[serde(default)]
     properties: Vec<Property>,
+    /// The item's image on the game's image server.
+    icon: Option<String>,
+    /// Uniques' and rares' own name; empty for other items.
+    #[serde(default)]
+    name: String,
+    /// `Normal`, `Magic`, `Rare`, `Unique` and so on.
+    rarity: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -414,26 +426,44 @@ struct Property {
     name: String,
 }
 
+/// What the fetched listings tell us, out of the site's API shape.
+#[derive(Default)]
+struct FetchedListings {
+    kind: Option<GemKind>,
+    listings: Vec<TradeListing>,
+    /// From the cheapest listing with an image on the game's image server.
+    icon: Option<ListingIcon>,
+    /// The cheapest listing's name, when it is a unique.
+    unique_name: Option<String>,
+}
+
 impl FetchResult {
-    /// Spirit gems show a `Reservation` property (`30 [Spirit]`); skill gems don't.
-    fn into_listings(self) -> (Option<GemKind>, Vec<TradeListing>) {
-        let mut kind = None;
-        let mut listings = vec![];
-        for f in self.result.into_iter().flatten() {
+    /// Listings come cheapest first. Spirit gems show a `Reservation`
+    /// property (`30 [Spirit]`); skill gems don't.
+    fn into_listings(self) -> FetchedListings {
+        let mut out = FetchedListings::default();
+        for (i, f) in self.result.into_iter().flatten().enumerate() {
             let spirit = f.item.properties.iter().any(|p| p.name == "Reservation");
-            kind = Some(if spirit {
+            out.kind = Some(if spirit {
                 GemKind::Spirit
             } else {
                 GemKind::Skill
             });
+            if out.icon.is_none() {
+                out.icon = f.item.icon.as_deref().and_then(ListingIcon::parse);
+            }
+            let unique = f.item.rarity.as_deref() == Some("Unique");
+            if i == 0 && unique && !f.item.name.trim().is_empty() {
+                out.unique_name = Some(f.item.name.trim().to_string());
+            }
             if let Some(p) = f.listing.price {
-                listings.push(TradeListing {
+                out.listings.push(TradeListing {
                     amount: p.amount,
                     currency: p.currency,
                 });
             }
         }
-        (kind, listings)
+        out
     }
 }
 
@@ -511,7 +541,14 @@ mod tests {
             ]}"#,
         )
         .unwrap();
-        let (kind, listings) = fetched.into_listings();
+        let FetchedListings {
+            kind,
+            listings,
+            icon,
+            unique_name,
+        } = fetched.into_listings();
+        assert_eq!(icon, None, "no listing has an image");
+        assert_eq!(unique_name, None);
         assert_eq!(
             kind,
             Some(GemKind::Skill),
@@ -530,6 +567,49 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn the_cheapest_listing_with_an_image_gives_the_icon() {
+        let fetched: FetchResult = serde_json::from_str(
+            r#"{"result":[
+              null,
+              {"id":"a","listing":{"price":{"amount":1,"currency":"divine"}},
+               "item":{"rarity":"Unique","name":"Headhunter","typeLine":"Heavy Belt",
+                 "icon":"https://evil.test/hh.png"}},
+              {"id":"b","listing":{"price":{"amount":2,"currency":"divine"}},
+               "item":{"rarity":"Unique","name":"Headhunter","typeLine":"Heavy Belt",
+                 "icon":"https://web.poecdn.com/gen/image/hh.png"}},
+              {"id":"c","listing":{"price":{"amount":3,"currency":"divine"}},
+               "item":{"icon":"https://web.poecdn.com/gen/image/other.png"}}
+            ]}"#,
+        )
+        .unwrap();
+        let out = fetched.into_listings();
+        assert_eq!(
+            out.icon.as_ref().map(ListingIcon::as_str),
+            Some("https://web.poecdn.com/gen/image/hh.png"),
+            "images off the game's image server are skipped"
+        );
+        assert_eq!(out.unique_name.as_deref(), Some("Headhunter"));
+        assert_eq!(out.listings.len(), 3);
+    }
+
+    #[test]
+    fn only_uniques_give_a_name() {
+        let fetched: FetchResult = serde_json::from_str(
+            r#"{"result":[
+              {"id":"a","listing":{"price":{"amount":1,"currency":"divine"}},
+               "item":{"rarity":"Rare","name":"Doom Loop","typeLine":"Sapphire Ring",
+                 "icon":"https://web.poecdn.com/gen/image/ring.png"}},
+              {"id":"b","listing":{"price":{"amount":2,"currency":"divine"}},
+               "item":{"rarity":"Unique","name":"Ventor's Gamble","typeLine":"Gold Ring"}}
+            ]}"#,
+        )
+        .unwrap();
+        let out = fetched.into_listings();
+        assert_eq!(out.unique_name, None, "rare names are random");
+        assert!(out.icon.is_some());
     }
 
     /// The id the site gave in December 2026 for

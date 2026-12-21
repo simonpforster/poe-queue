@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
 use poe_queue_domain::league::League;
+use poe_queue_domain::trade::ListingIcon;
 
 use super::RepoError;
 
@@ -20,6 +21,9 @@ pub struct GemPriceRecord {
     pub listings: u32,
     /// Empty when the gem is unknown.
     pub search_url: String,
+    /// The gem's image from the listings; `None` for searches stored before
+    /// images were kept.
+    pub icon: Option<ListingIcon>,
     pub fetched_at: DateTime<Utc>,
 }
 

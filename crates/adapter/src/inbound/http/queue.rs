@@ -137,9 +137,10 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
         url: format!("/groups/{group_id}/entries/{}", e.id.as_uuid()),
         item_name: item
             .filter(|_| e.custom_name.is_some())
-            .map(|i| i.name.clone()),
+            .map(|i| i.name.clone())
+            .or_else(|| listed_name(&e)),
         base_type: item.and_then(|i| i.base_type.clone()),
-        icon_url: item.map(|i| i.icon_url.clone()).unwrap_or_default(),
+        icon_url: e.icon_url,
         price: e.value.map(|v| format_price(v.exalted, v.divine)),
         price_exact: e.value.map(|v| match v.source {
             ValueSource::TradeLink => format!(
@@ -171,6 +172,14 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
         up_to: (queued && index > 0).then(|| index - 1),
         down_to: (queued && index + 1 < len).then_some(index + 1),
     }
+}
+
+/// The unique a custom entry's trade link lists, when its name doesn't
+/// already say so: e.g. "Headhunter" next to "chase belt".
+fn listed_name(e: &EntryView) -> Option<String> {
+    let listed = e.listed_name.as_deref()?;
+    let shown = e.display_name.to_lowercase();
+    (!shown.contains(&listed.to_lowercase())).then(|| listed.to_string())
 }
 
 /// " of the N on the trade link", for the price's hover text.

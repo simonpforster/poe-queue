@@ -225,7 +225,23 @@ impl QueueUseCase {
             .unwrap_or_else(|| UNKNOWN_ITEM.to_string());
         let gem_craft = crafts.get(entry.id()).cloned();
         let trade_price = trade_prices.get(entry.id()).cloned();
+        let icon_url = item
+            .as_ref()
+            .map(|i| i.icon_url.clone())
+            .filter(|u| !u.is_empty())
+            .or_else(|| {
+                let link = trade_price.as_ref().and_then(|p| p.icon.as_ref());
+                let gem = gem_craft.as_ref().and_then(|g| g.icon.as_ref());
+                link.or(gem).map(|i| i.as_str().to_string())
+            })
+            .unwrap_or_default();
+        let listed_name = trade_price
+            .as_ref()
+            .filter(|_| item.is_none())
+            .and_then(|p| p.unique_name.clone());
         EntryView {
+            icon_url,
+            listed_name,
             value: EntryValue::of(
                 trade_price.as_ref(),
                 item.as_ref(),
@@ -460,6 +476,7 @@ mod tests {
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
     use poe_queue_domain::league::League;
+    use poe_queue_domain::trade::ListingIcon;
 
     #[derive(Default)]
     struct Groups(StdMutex<HashMap<GroupId, Group>>);
@@ -594,7 +611,7 @@ mod tests {
             name.into(),
             None,
             "currency".into(),
-            String::new(),
+            format!("https://catalogue.test/{api_id}.png"),
             true,
         );
         i.update_price(Price::exalted(ex));
@@ -903,6 +920,7 @@ mod tests {
                 divine_rate: None,
                 buy: None,
                 search_url: None,
+                icon: None,
                 problem: None,
                 verdict: None,
             })
@@ -978,6 +996,7 @@ mod tests {
                     fetched_at: chrono::Utc::now(),
                 }),
                 search_url: None,
+                icon: ListingIcon::parse(&format!("https://web.poecdn.com/gem/{name}.png")),
                 problem: None,
                 verdict: None,
             })
@@ -1038,6 +1057,10 @@ mod tests {
                 exalted: priced.then_some(600.0),
                 listings: if priced { 9 } else { 0 },
                 fetched_at: None,
+                icon: priced
+                    .then(|| ListingIcon::parse("https://web.poecdn.com/link/item.png"))
+                    .flatten(),
+                unique_name: priced.then(|| "Headhunter".to_string()),
                 problem: (!priced).then_some(TradeLinkProblem::NoListings),
             })
         }
@@ -1101,6 +1124,30 @@ mod tests {
             .is_some());
         assert!(board.purchased[0].trade_price.is_none());
         assert_eq!(board.queued_total_exalted, 121_290.0);
+
+        let icons: Vec<_> = board.queued.iter().map(|e| e.icon_url.as_str()).collect();
+        let catalogue = "https://catalogue.test/unique/hh.png";
+        assert_eq!(
+            icons,
+            [
+                catalogue,
+                catalogue,
+                "https://web.poecdn.com/link/item.png",
+                "https://web.poecdn.com/gem/Arc.png",
+                "",
+            ],
+            "the catalogue's image first, then the trade link's, then the gem's"
+        );
+        let names: Vec<_> = board
+            .queued
+            .iter()
+            .map(|e| e.listed_name.as_deref())
+            .collect();
+        assert_eq!(
+            names,
+            [None, None, Some("Headhunter"), None, None],
+            "listed names only for custom entries"
+        );
         assert_eq!(board.queued_unpriced, 1);
     }
 

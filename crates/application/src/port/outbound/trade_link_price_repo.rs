@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use poe_queue_domain::trade::TradeSearchLink;
+use poe_queue_domain::trade::{ListingIcon, TradeSearchLink};
 
 use super::RepoError;
 
@@ -45,6 +45,11 @@ pub struct TradeLinkPriceRecord {
     pub price_exalted: Option<f64>,
     /// Instant buyout listings matching the search.
     pub listings: u32,
+    /// The item's image from the listings; `None` for searches stored before
+    /// images were kept.
+    pub icon: Option<ListingIcon>,
+    /// The unique's name, when the listings are of a unique item.
+    pub unique_name: Option<String>,
     pub fetched_at: DateTime<Utc>,
 }
 

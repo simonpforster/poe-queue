@@ -56,8 +56,9 @@ async fn seed_catalogue(app: &TestApp) {
 async fn seed_trade(app: &TestApp, name: &str, exalted: f64, listings: i64) {
     sqlx::query(
         "INSERT INTO gem_prices
-             (league, gem, name, known, kind, price_exalted, listings, search_url, fetched_at)
-         VALUES (?, ?, ?, 1, 'skill', ?, ?, ?, ?)",
+             (league, gem, name, known, kind, price_exalted, listings, search_url, icon_url,
+              fetched_at)
+         VALUES (?, ?, ?, 1, 'skill', ?, ?, ?, ?, ?)",
     )
     .bind(LEAGUE)
     .bind(name.to_lowercase())
@@ -65,6 +66,7 @@ async fn seed_trade(app: &TestApp, name: &str, exalted: f64, listings: i64) {
     .bind(exalted)
     .bind(listings)
     .bind(format!("https://trade.test/{name}"))
+    .bind(format!("https://web.poecdn.com/gen/image/{name}.png"))
     .bind(chrono::Utc::now().to_rfc3339())
     .execute(&app.db)
     .await
@@ -96,6 +98,10 @@ async fn price_check_compares_crafting_with_buying() {
     assert!(page.contains("7.85 <img"), "expected craft cost");
     assert!(page.contains("12 listed"));
     assert!(page.contains(r#"href="https://trade.test/Spark""#));
+    assert!(
+        page.contains(r#"<img class="item-icon" src="https://web.poecdn.com/gen/image/Spark.png" alt="" width="32" height="32" loading="lazy">"#),
+        "the gem's image from its cached search"
+    );
     assert!(page.contains("32 &times; Gemcutter&#39;s Prism"));
     assert!(page.contains("18 attempts"), "the unlucky case");
 
@@ -161,6 +167,10 @@ async fn queue_entries_for_21_20_gems_show_craft_versus_buy() {
     assert!(board.contains("21/20: craft ~7.85"), "{board}");
     assert!(board.contains("&rarr; <strong>buy</strong>"));
     assert!(board.contains(r#"href="/items?gem=Spark&#38;league=Standard#craft""#));
+    assert!(
+        board.contains(r#"src="https://web.poecdn.com/gen/image/Spark.png""#),
+        "the entry shows the gem's image"
+    );
 
     // An entry without a cached search says so, and never waits on trade.
     let board = app.add_entry(&alice, &group, "Arc 21/20", true).await;
