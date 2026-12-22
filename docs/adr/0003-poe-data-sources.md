@@ -34,8 +34,8 @@ External API responses are translated to domain types (`ExternalPricedItem`) at 
 
 - Item data cached in SQLite `poe_items` table
 - Price staleness tracked via `last_price_update` timestamp
-- Background refresh for items in active queues (not yet implemented)
-- Respects rate limits via `governor` rate limiter in the API client adapter
+- Prices refresh on a timer for the whole catalogue (see the update below)
+- Requests are spaced to respect the API's rate limit
 
 ## Update (Phase 3 implementation, December 2026)
 
@@ -55,7 +55,7 @@ Neither PoE2 Scout nor poe.ninja prices cut gems by level, quality, sockets or c
 
 ## Consequences
 
-- No dependency on official GGG trade API (stricter limits, authentication required, risk of access revocation)
+- Catalogue prices don't depend on the official GGG trade API (stricter limits, risk of access revocation). The app does call the trade site, sparingly and cached, for gem and trade-link prices (ADR 0011, ADR 0012)
 - Price accuracy depends on PoE2 Scout's data quality (community-driven)
 - If PoE2 Scout goes down, the app still works with cached prices — just won't update
 - Adding new data sources is an adapter-only change thanks to the `PricingService` port

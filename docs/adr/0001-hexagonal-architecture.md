@@ -23,4 +23,4 @@ Dependencies always point inward: `adapter` → `application` → `domain`.
 - Swapping SQLite for PostgreSQL requires only a new adapter implementation — no domain or use case changes.
 - Domain logic is testable without any infrastructure (mock the outbound ports).
 - Slightly more boilerplate (trait definitions, separate crates) but pays off as the system grows.
-- The composition root in `adapter/src/main.rs` wires everything together.
+- The composition root in `adapter/src/lib.rs` (`build_app`) wires everything together; `main.rs` runs it.
