@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
@@ -35,6 +37,12 @@ pub trait GemPriceRepository: Send + Sync {
         league: &League,
         target: &GemTarget,
     ) -> Result<Option<GemPriceRecord>, RepoError>;
+    /// Batch lookup, keyed by `GemTarget::key`; targets never searched are omitted.
+    async fn find_many(
+        &self,
+        league: &League,
+        targets: &[GemTarget],
+    ) -> Result<HashMap<String, GemPriceRecord>, RepoError>;
     /// Insert or replace the record for its league and gem; without an icon it
     /// keeps the stored one.
     async fn save(&self, record: &GemPriceRecord) -> Result<(), RepoError>;

@@ -12,6 +12,12 @@ use super::RepoError;
 pub trait QueueRepository: Send + Sync {
     /// Every queue, staging and purchased entry of the group.
     async fn load(&self, group_id: &GroupId) -> Result<Vec<QueueItem>, RepoError>;
+    /// One entry of the group.
+    async fn find_entry(
+        &self,
+        group_id: &GroupId,
+        entry: &QueueItemId,
+    ) -> Result<Option<QueueItem>, RepoError>;
     /// Persist all entries (batch upsert, including positions) and delete the
     /// aggregate's removed entries, in one transaction. Leaves stored icons
     /// alone: only `remember_icons` writes them, so a save can't undo one.
@@ -25,6 +31,13 @@ pub trait QueueRepository: Send + Sync {
     /// Every entry of every group, purchased ones too, with its group's
     /// league.
     async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError>;
+    /// Queued and staged entries without a catalogue item whose name or
+    /// trade link contains `needle`, ignoring case, each with its group's
+    /// league.
+    async fn open_custom_entries_containing(
+        &self,
+        needle: &str,
+    ) -> Result<Vec<(League, QueueItem)>, RepoError>;
     /// Replace the stored icons of these entries; entries removed meanwhile
     /// are skipped.
     async fn remember_icons(&self, icons: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError>;

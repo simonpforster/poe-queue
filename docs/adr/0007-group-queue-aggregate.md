@@ -39,7 +39,7 @@ Over HTTP, `POST /groups/{id}/entries/{entry}/move` takes `to` (the index, defau
 
 `QueueUseCase` serialises load → change → save per group with an in-process `tokio::sync::Mutex`. That's enough for a single server process with SQLite. Running several processes would need optimistic locking (a version column on the group) instead.
 
-`GroupUseCase` does the same, with its own locks, for changes to the group itself (members, settings, invite code, deletion). It loads the group inside the lock, so no change is based on an outdated copy. `GroupRepository::save` only updates existing groups, so it can't bring back a deleted one. The same single-process limit applies: with several instances, a kick could be undone by a change made on another one unless the database guards against it.
+`GroupUseCase` does the same, with its own locks, for changes to the group itself (members, settings, invite code, deletion). It loads the group inside the lock, so no change is based on an outdated copy. `GroupRepository::save` only updates existing groups, so it can't bring back a deleted one. The same single-process limit applies: with several instances, a kick could be undone by a change made on another one unless the database guards against it. The two use cases keep separate locks, so even within one process a kick can land between a kicked member's membership check and their queue write; this is small and accepted. Each lock exists only while someone holds or waits for it, so the maps don't grow with the groups seen.
 
 ### Custom entries
 

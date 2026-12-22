@@ -17,8 +17,7 @@ use poe_queue_application::port::outbound::pricing::{
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
 
-// trade.rs imports this name; drop the alias once it uses `crate::url` directly.
-pub(crate) use crate::url::encode_component as encode_path_segment;
+use crate::url::encode_component;
 
 const MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(500);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -94,10 +93,7 @@ impl PricingService for Poe2ScoutClient {
         &self,
         league: &League,
     ) -> Result<Vec<ExternalPricedItem>, PricingError> {
-        let path = format!(
-            "/poe2/Leagues/{}/Items",
-            encode_path_segment(league.as_str())
-        );
+        let path = format!("/poe2/Leagues/{}/Items", encode_component(league.as_str()));
         parse_items(self.get(&path).await?)
     }
 }
@@ -273,7 +269,7 @@ mod tests {
     #[test]
     fn encodes_league_names() {
         assert_eq!(
-            encode_path_segment("Conquerors of Wraeclast"),
+            encode_component("Conquerors of Wraeclast"),
             "Conquerors%20of%20Wraeclast"
         );
     }

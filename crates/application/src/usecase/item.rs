@@ -20,7 +20,7 @@ use crate::port::outbound::RepoError;
 
 const SEARCH_LIMIT: u32 = 20;
 /// `api_id` of the Divine Orb, used to show large prices in divines.
-const DIVINE_API_ID: &str = "divine";
+pub(crate) const DIVINE_API_ID: &str = "divine";
 
 impl From<RepoError> for ItemServiceError {
     fn from(e: RepoError) -> Self {

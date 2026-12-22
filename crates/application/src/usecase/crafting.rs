@@ -1,20 +1,22 @@
 //! Craft versus buy for 21/20 gems (ADR 0011): craft inputs from the price
 //! catalogue, the buy price from cached trade searches.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use poe_queue_domain::crafting::gem::{
-    typical_buy_price, CorruptionRecipe, CraftInputPrices, GemTarget, Verdict,
+    typical_buy_price, CorruptionRecipe, CraftInputPrices, GemKind, GemTarget, Verdict,
 };
 use poe_queue_domain::event::DomainEvent;
+use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::league::League;
 use tracing::{info, warn};
 
 use super::entry_icon::remember_found;
-use super::item::divine_rate;
+use super::item::DIVINE_API_ID;
+use super::trade_pricing::{self, asking_exalted, is_fresh, CachedSearch};
 use crate::port::inbound::crafting::{
     BuyPrice, CompareGemCraft, CraftInput, CraftServiceError, GemCraftView, RefreshGemPrices,
     TradeLookup, TradeProblem,
@@ -30,8 +32,6 @@ use crate::port::outbound::RepoError;
 const GEMCUTTERS_PRISM: &str = "gcp";
 const PERFECT_JEWELLERS_ORB: &str = "perfect-jewellers-orb";
 const VAAL_ORB: &str = "vaal";
-/// Trade prices in exalted need no conversion.
-const EXALTED: &str = "exalted";
 /// How long an unknown gem's record outlives its last search. Gems still
 /// queued are searched again long before this.
 const UNKNOWN_KEPT_FOR: Duration = Duration::days(1);
@@ -73,68 +73,16 @@ impl GemCraftUseCase {
         }
     }
 
-    fn is_fresh(&self, record: &GemPriceRecord) -> bool {
-        Utc::now() - record.fetched_at <= self.cache_for
-    }
-
-    async fn fresh_record(
-        &self,
-        league: &League,
-        target: &GemTarget,
-    ) -> Result<Option<GemPriceRecord>, RepoError> {
-        Ok(self
-            .gem_prices
-            .find(league, target)
-            .await?
-            .filter(|r| self.is_fresh(r)))
-    }
-
-    /// Exalted per unit of a trade currency, from the catalogue.
-    async fn exalted_per(&self, league: &League, currency: &str) -> Result<Option<f64>, RepoError> {
-        if currency == EXALTED {
-            return Ok(Some(1.0));
-        }
-        Ok(self
-            .items
-            .find_by_api_id(league, currency)
-            .await?
-            .and_then(|i| i.current_price().map(|p| p.amount))
-            .filter(|r| *r > 0.0))
-    }
-
-    async fn unit_price(
-        &self,
-        league: &League,
-        api_id: &str,
-    ) -> Result<Option<(String, f64)>, RepoError> {
-        Ok(self
-            .items
-            .find_by_api_id(league, api_id)
-            .await?
-            .and_then(|i| {
-                let price = i.current_price().map(|p| p.amount).filter(|p| *p > 0.0)?;
-                Some((i.name().to_string(), price))
-            }))
-    }
-
     /// Search trade without storing the result. An unknown gem gives a record
     /// that says so.
     async fn search(
         &self,
         league: &League,
         target: &GemTarget,
-    ) -> Result<Result<GemPriceRecord, TradeError>, CraftServiceError> {
+    ) -> Result<Result<GemPriceRecord, TradeError>, RepoError> {
         let record = match self.trade.gem_listings(league, target).await {
             Ok(found) => {
-                let mut asking = Vec::with_capacity(found.listings.len());
-                for l in &found.listings {
-                    match self.exalted_per(league, &l.currency).await? {
-                        Some(rate) => asking.push(l.amount * rate),
-                        None => {
-                            warn!(currency = %l.currency, "skipping a listing in an unpriced currency")
-                        }
-                    }
-                }
+                let asking = asking_exalted(self.items.as_ref(), league, &found.listings).await?;
                 GemPriceRecord {
                     league: league.clone(),
                     target: GemTarget::new(&found.name).unwrap_or_else(|_| target.clone()),
@@ -164,14 +112,12 @@ impl GemCraftUseCase {
     }
 
     /// Store a search for `target`, and its image on the entries for it.
-    async fn store(
-        &self,
-        target: &GemTarget,
-        record: &GemPriceRecord,
-    ) -> Result<(), CraftServiceError> {
+    async fn store(&self, target: &GemTarget, record: &GemPriceRecord) -> Result<(), RepoError> {
         self.gem_prices.save(record).await?;
         if let Some(icon) = &record.icon {
-            remember_found(self.queues.as_ref(), icon, |in_league, e| {
+            // Entries may space a name differently, so look for its first word.
+            let word = target.name().split(' ').next().unwrap_or_default();
+            remember_found(self.queues.as_ref(), word, icon, |in_league, e| {
                 *in_league == record.league
                     && e.custom_name()
                         .and_then(GemTarget::from_entry_name)
@@ -183,24 +129,29 @@ impl GemCraftUseCase {
         Ok(())
     }
 
-    /// Search for a gem in someone's queue and store the outcome, unknown
-    /// gems included, so the queue can say so.
-    async fn search_and_store(
-        &self,
-        league: &League,
-        target: &GemTarget,
-    ) -> Result<Result<(), TradeError>, CraftServiceError> {
-        match self.search(league, target).await? {
-            Ok(record) => Ok(Ok(self.store(target, &record).await?)),
-            Err(e) => Ok(Err(e)),
+    /// The catalogue prices a craft needs, in one query.
+    async fn load_prices(&self, league: &League) -> Result<CraftPrices, RepoError> {
+        let r = self.recipe;
+        let mut wanted = vec![
+            DIVINE_API_ID.to_string(),
+            GEMCUTTERS_PRISM.to_string(),
+            PERFECT_JEWELLERS_ORB.to_string(),
+            VAAL_ORB.to_string(),
+        ];
+        for kind in [GemKind::Skill, GemKind::Spirit] {
+            wanted.push(kind.uncut_api_id(r.base_level));
+            wanted.push(kind.uncut_api_id(r.final_level));
         }
+        Ok(CraftPrices(
+            self.items.find_by_api_ids(league, &wanted).await?,
+        ))
     }
 
-    async fn inputs(
+    fn inputs(
         &self,
-        league: &League,
+        prices: &CraftPrices,
         record: Option<&GemPriceRecord>,
-    ) -> Result<(Vec<CraftInput>, Option<CraftInputPrices>), RepoError> {
+    ) -> (Vec<CraftInput>, Option<CraftInputPrices>) {
         let kind = record.and_then(|r| r.kind).unwrap_or_default();
         let r = self.recipe;
         let attempts = 1.0 / r.success_chance;
@@ -213,7 +164,7 @@ impl GemCraftUseCase {
         ];
         let mut inputs = Vec::with_capacity(wanted.len());
         for (api_id, quantity) in wanted {
-            let found = self.unit_price(league, &api_id).await?;
+            let found = prices.unit(&api_id);
             inputs.push(CraftInput {
                 name: found.as_ref().map(|(n, _)| n.clone()).unwrap_or(api_id),
                 quantity,
@@ -230,7 +181,76 @@ impl GemCraftUseCase {
                 final_gem: unit(4)?,
             })
         })();
-        Ok((inputs, prices))
+        (inputs, prices)
+    }
+
+    /// `search_problem` is why a search just now failed, if one did.
+    fn view(
+        &self,
+        league: &League,
+        target: &GemTarget,
+        record: Option<&GemPriceRecord>,
+        search_problem: Option<TradeProblem>,
+        prices: &CraftPrices,
+    ) -> GemCraftView {
+        let problem = search_problem.or(match record {
+            None => Some(TradeProblem::NotSearched),
+            Some(r) if !r.known => Some(TradeProblem::UnknownGem),
+            Some(r) if r.price_exalted.is_none() => Some(TradeProblem::NoListings),
+            Some(_) => None,
+        });
+        let rate = prices.divine_rate();
+        let (inputs, input_prices) = self.inputs(prices, record);
+        let estimate = input_prices.map(|p| self.recipe.estimate(&p));
+        let buy = record.and_then(|r| {
+            r.price_exalted.map(|exalted| BuyPrice {
+                exalted,
+                divine: rate.map(|d| exalted / d),
+                listings: r.listings,
+                fetched_at: r.fetched_at,
+            })
+        });
+        let verdict = estimate
+            .zip(buy.as_ref())
+            .map(|(e, b)| Verdict::compare(e.expected_cost, b.exalted));
+        GemCraftView {
+            league: league.clone(),
+            target: record
+                .filter(|r| r.known)
+                .map(|r| r.target.clone())
+                .unwrap_or_else(|| target.clone()),
+            kind: record.and_then(|r| r.kind).unwrap_or_default(),
+            recipe: self.recipe,
+            inputs,
+            estimate,
+            divine_rate: rate,
+            buy,
+            search_url: record
+                .map(|r| r.search_url.clone())
+                .filter(|u| !u.is_empty()),
+            icon: record.and_then(|r| r.icon.clone()),
+            problem,
+            verdict,
+        }
+    }
+}
+
+/// Catalogue items by `api_id` in one league.
+struct CraftPrices(HashMap<String, PoeItem>);
+
+impl CraftPrices {
+    fn price(item: &PoeItem) -> Option<f64> {
+        item.current_price().map(|p| p.amount).filter(|p| *p > 0.0)
+    }
+
+    /// Exalted per divine.
+    fn divine_rate(&self) -> Option<f64> {
+        self.0.get(DIVINE_API_ID).and_then(Self::price)
+    }
+
+    fn unit(&self, api_id: &str) -> Option<(String, f64)> {
+        let item = self.0.get(api_id)?;
+        Some((item.name().to_string(), Self::price(item)?))
     }
 }
 
@@ -244,7 +264,9 @@ impl CompareGemCraft for GemCraftUseCase {
     ) -> Result<GemCraftView, CraftServiceError> {
         let mut record = self.gem_prices.find(league, target).await?;
         let mut problem = None;
-        let stale = record.as_ref().is_none_or(|r| !self.is_fresh(r));
+        let stale = record
+            .as_ref()
+            .is_none_or(|r| !is_fresh(r.fetched_at, self.cache_for));
         if stale && lookup == TradeLookup::IfStale {
             match self.search(league, target).await? {
                 Ok(mut r) => {
@@ -266,48 +288,60 @@ impl CompareGemCraft for GemCraftUseCase {
                 }
             }
         }
-        let problem = problem.or(match &record {
-            None => Some(TradeProblem::NotSearched),
-            Some(r) if !r.known => Some(TradeProblem::UnknownGem),
-            Some(r) if r.price_exalted.is_none() => Some(TradeProblem::NoListings),
-            Some(_) => None,
-        });
+        let prices = self.load_prices(league).await?;
+        Ok(self.view(league, target, record.as_ref(), problem, &prices))
+    }
 
-        let rate = divine_rate(self.items.as_ref(), league).await?;
-        let (inputs, prices) = self.inputs(league, record.as_ref()).await?;
-        let estimate = prices.map(|p| self.recipe.estimate(&p));
-        let buy = record.as_ref().and_then(|r| {
-            r.price_exalted.map(|exalted| BuyPrice {
-                exalted,
-                divine: rate.map(|d| exalted / d),
-                listings: r.listings,
-                fetched_at: r.fetched_at,
+    async fn compare_cached(
+        &self,
+        league: &League,
+        targets: &[GemTarget],
+    ) -> Result<HashMap<String, GemCraftView>, CraftServiceError> {
+        if targets.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let records = self.gem_prices.find_many(league, targets).await?;
+        let prices = self.load_prices(league).await?;
+        Ok(targets
+            .iter()
+            .map(|t| {
+                let view = self.view(league, t, records.get(&t.key()), None, &prices);
+                (t.key(), view)
             })
-        });
-        let verdict = estimate
-            .zip(buy.as_ref())
-            .map(|(e, b)| Verdict::compare(e.expected_cost, b.exalted));
-        Ok(GemCraftView {
-            league: league.clone(),
-            target: record
-                .as_ref()
-                .filter(|r| r.known)
-                .map(|r| r.target.clone())
-                .unwrap_or_else(|| target.clone()),
-            kind: record.as_ref().and_then(|r| r.kind).unwrap_or_default(),
-            recipe: self.recipe,
-            inputs,
-            estimate,
-            divine_rate: rate,
-            buy,
-            search_url: record
-                .as_ref()
-                .map(|r| r.search_url.clone())
-                .filter(|u| !u.is_empty()),
-            icon: record.as_ref().and_then(|r| r.icon.clone()),
-            problem,
-            verdict,
-        })
+            .collect())
+    }
+}
+
+#[async_trait]
+impl CachedSearch for GemCraftUseCase {
+    type Key = (League, GemTarget);
+    type Id = (League, String);
+
+    fn id((league, target): &Self::Key) -> Self::Id {
+        (league.clone(), target.key())
+    }
+
+    fn describe((league, target): &Self::Key) -> impl std::fmt::Display {
+        format!("{league} {target}")
+    }
+
+    async fn is_fresh(&self, (league, target): &Self::Key) -> Result<bool, RepoError> {
+        Ok(self
+            .gem_prices
+            .find(league, target)
+            .await?
+            .is_some_and(|r| is_fresh(r.fetched_at, self.cache_for)))
+    }
+
+    /// Store the outcome, unknown gems included, so the queue can say so.
+    async fn search_and_store(
+        &self,
+        (league, target): &Self::Key,
+    ) -> Result<Result<(), TradeError>, RepoError> {
+        match self.search(league, target).await? {
+            Ok(record) => Ok(Ok(self.store(target, &record).await?)),
+            Err(e) => Ok(Err(e)),
+        }
     }
 }
 
@@ -318,48 +352,24 @@ impl RefreshGemPrices for GemCraftUseCase {
         league: &League,
         target: &GemTarget,
     ) -> Result<bool, CraftServiceError> {
-        if self.fresh_record(league, target).await?.is_some() {
-            return Ok(false);
+        let searched = trade_pricing::refresh_one(self, &(league.clone(), target.clone())).await?;
+        if searched {
+            self.events.publish(DomainEvent::PricesRefreshed);
         }
-        match self.search_and_store(league, target).await? {
-            Ok(()) => {
-                self.events.publish(DomainEvent::PricesRefreshed);
-                Ok(true)
-            }
-            Err(e) => {
-                warn!(%league, gem = %target, error = %e, "trade search failed");
-                Ok(false)
-            }
-        }
+        Ok(searched)
     }
 
     async fn refresh_queued(&self) -> Result<usize, CraftServiceError> {
         self.gem_prices
             .delete_unknown_before(Utc::now() - UNKNOWN_KEPT_FOR)
             .await?;
-        let mut seen = HashSet::new();
-        let mut searched = 0;
-        for (league, name) in self.queues.open_custom_names().await? {
-            let Some(target) = GemTarget::from_entry_name(&name) else {
-                continue;
-            };
-            if !seen.insert((league.clone(), target.key()))
-                || self.fresh_record(&league, &target).await?.is_some()
-            {
-                continue;
-            }
-            match self.search_and_store(&league, &target).await? {
-                Ok(()) => searched += 1,
-                Err(TradeError::RateLimited { retry_after_secs }) => {
-                    info!(
-                        retry_after_secs,
-                        "trade rate limit reached; the rest wait for the next refresh"
-                    );
-                    break;
-                }
-                Err(e) => warn!(%league, gem = %target, error = %e, "trade search failed"),
-            }
-        }
+        let wanted = self
+            .queues
+            .open_custom_names()
+            .await?
+            .into_iter()
+            .filter_map(|(league, name)| Some((league, GemTarget::from_entry_name(&name)?)));
+        let searched = trade_pricing::refresh_stale(self, wanted).await?;
         if searched > 0 {
             self.events.publish(DomainEvent::PricesRefreshed);
         }
@@ -369,23 +379,17 @@ impl RefreshGemPrices for GemCraftUseCase {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::sync::Mutex;
 
-    use chrono::DateTime;
     use poe_queue_domain::crafting::gem::GemKind;
-    use poe_queue_domain::group::value::GroupId;
     use poe_queue_domain::item::category::ItemCategory;
     use poe_queue_domain::item::entity::PoeItem;
     use poe_queue_domain::item::value::Price;
-    use poe_queue_domain::queue::aggregate::GroupQueue;
-    use poe_queue_domain::queue::entity::QueueItem;
-    use poe_queue_domain::queue::value::QueueItemId;
 
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
     use crate::port::outbound::trade::{GemListings, TradeListing};
-    use crate::testing::MemItems;
+    use crate::testing::{MemGemPrices, MemItems, MemQueues};
     use poe_queue_domain::item::icon::ItemIcon;
 
     fn l() -> League {
@@ -394,38 +398,6 @@ mod tests {
 
     fn gem(name: &str) -> GemTarget {
         GemTarget::new(name).unwrap()
-    }
-
-    #[derive(Default)]
-    struct MemGemPrices(Mutex<HashMap<(League, String), GemPriceRecord>>);
-    #[async_trait]
-    impl GemPriceRepository for MemGemPrices {
-        async fn find(
-            &self,
-            league: &League,
-            target: &GemTarget,
-        ) -> Result<Option<GemPriceRecord>, RepoError> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .get(&(league.clone(), target.key()))
-                .cloned())
-        }
-        async fn save(&self, r: &GemPriceRecord) -> Result<(), RepoError> {
-            self.0
-                .lock()
-                .unwrap()
-                .insert((r.league.clone(), r.target.key()), r.clone());
-            Ok(())
-        }
-        async fn delete_unknown_before(&self, cutoff: DateTime<Utc>) -> Result<(), RepoError> {
-            self.0
-                .lock()
-                .unwrap()
-                .retain(|_, r| r.known || r.fetched_at >= cutoff);
-            Ok(())
-        }
     }
 
     /// Answers from a fixed table and counts searches. Names match ignoring case.
@@ -467,29 +439,6 @@ mod tests {
         }
     }
 
-    struct OpenNames(Vec<(League, String)>);
-    #[async_trait]
-    impl QueueRepository for OpenNames {
-        async fn load(&self, _: &GroupId) -> Result<Vec<QueueItem>, RepoError> {
-            Ok(vec![])
-        }
-        async fn save(&self, _: &GroupQueue) -> Result<(), RepoError> {
-            Ok(())
-        }
-        async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError> {
-            Ok(self.0.clone())
-        }
-        async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError> {
-            Ok(vec![])
-        }
-        async fn remember_icons(&self, _: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError> {
-            Ok(())
-        }
-        async fn open_trade_links(&self) -> Result<Vec<String>, RepoError> {
-            Ok(vec![])
-        }
-    }
-
     fn listings(name: &str, kind: GemKind, prices: &[(f64, &str)]) -> GemListings {
         GemListings {
             name: name.into(),
@@ -511,6 +460,7 @@ mod tests {
         uc: GemCraftUseCase,
         trade: Arc<FakeTrade>,
         gem_prices: Arc<MemGemPrices>,
+        queues: Arc<MemQueues>,
         events: Arc<RecordedEvents>,
     }
 
@@ -557,12 +507,16 @@ mod tests {
             searches: Mutex::new(0),
         });
         let gem_prices = Arc::new(MemGemPrices::default());
+        let queues = Arc::new(MemQueues::default());
+        for (league, name) in &open {
+            queues.add_open(league, Some(name), None);
+        }
         let events = Arc::new(RecordedEvents::default());
         let uc = GemCraftUseCase::new(
             items,
             gem_prices.clone(),
             trade.clone(),
-            Arc::new(OpenNames(open)),
+            queues.clone(),
             events.clone(),
             Duration::minutes(15),
         );
@@ -570,6 +524,7 @@ mod tests {
             uc,
             trade,
             gem_prices,
+            queues,
             events,
         }
     }
@@ -659,7 +614,7 @@ mod tests {
         // Once stale, it searches again.
         let key = (l(), "spark".to_string());
         f.gem_prices
-            .0
+            .records
             .lock()
             .unwrap()
             .get_mut(&key)
@@ -669,6 +624,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(f.searches(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_found_image_goes_on_the_open_entries_naming_the_gem() {
+        let f = fixture(
+            false,
+            vec![(l(), "Spark  21/20".into()), (l(), "Doom Visor".into())],
+        )
+        .await;
+        f.uc.compare(&l(), &gem("Spark"), TradeLookup::IfStale)
+            .await
+            .unwrap();
+        let icons: Vec<_> = f
+            .queues
+            .all_entries()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, e)| (e.custom_name().unwrap().to_string(), e.icon().cloned()))
+            .collect();
+        assert_eq!(icons.len(), 2);
+        for (name, icon) in icons {
+            assert_eq!(icon.is_some(), name.starts_with("Spark"), "{name}");
+        }
     }
 
     #[tokio::test]
@@ -695,7 +674,7 @@ mod tests {
         assert_eq!(v.problem, Some(TradeProblem::UnknownGem));
         assert_eq!(v.search_url, None);
         assert!(
-            f.gem_prices.0.lock().unwrap().is_empty(),
+            f.gem_prices.records.lock().unwrap().is_empty(),
             "a name anyone can type isn't stored"
         );
 
@@ -772,13 +751,13 @@ mod tests {
         assert_eq!(cached().await, Some(TradeProblem::UnknownGem));
 
         f.uc.refresh_one(&l(), &gem("Spark")).await.unwrap();
-        for r in f.gem_prices.0.lock().unwrap().values_mut() {
+        for r in f.gem_prices.records.lock().unwrap().values_mut() {
             r.fetched_at -= Duration::days(2);
         }
         f.uc.refresh_queued().await.unwrap();
         assert_eq!(cached().await, Some(TradeProblem::NotSearched));
         assert_eq!(
-            f.gem_prices.0.lock().unwrap().len(),
+            f.gem_prices.records.lock().unwrap().len(),
             1,
             "old prices of real gems stay"
         );

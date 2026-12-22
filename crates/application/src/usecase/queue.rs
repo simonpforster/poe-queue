@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::Duration;
@@ -15,17 +15,19 @@ use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;
 use poe_queue_domain::queue::aggregate::{GroupQueue, MoveOutcome};
 use poe_queue_domain::queue::entity::QueueItem;
+use poe_queue_domain::queue::error::QueueError;
 use poe_queue_domain::queue::value::{Destination, EntryDetails, QueueItemId, QueueStatus};
 use poe_queue_domain::user::value::UserId;
 use tokio::sync::OwnedMutexGuard;
 use tracing::warn;
 
 use super::item::{divine_rate, item_view};
-use crate::port::inbound::crafting::{CompareGemCraft, GemCraftView, TradeLookup};
+use super::keyed_locks::KeyedLocks;
+use crate::port::inbound::crafting::{CompareGemCraft, GemCraftView};
 use crate::port::inbound::entry_icon::{EntryIconError, KeepEntryIcons};
 use crate::port::inbound::queue::{
-    BoardView, EntryEdit, EntryValue, EntryView, ManageQueue, NewEntry, QueryQueue,
-    QueueServiceError,
+    BoardAccess, BoardView, EntryEdit, EntryValue, EntryView, ManageQueue, NewEntry,
+    PurchasedShown, QueryQueue, QueueServiceError,
 };
 use crate::port::inbound::trade_link::{PriceTradeLinks, TradeLinkPrice};
 use crate::port::outbound::audit_repo::AuditRepository;
@@ -57,7 +59,7 @@ pub struct QueueUseCase {
     trade_links: Option<Arc<dyn PriceTradeLinks>>,
     icons: Option<Arc<dyn KeepEntryIcons>>,
     /// Serialises read-modify-write cycles per group within this process.
-    locks: Mutex<HashMap<GroupId, Arc<tokio::sync::Mutex<()>>>>,
+    locks: KeyedLocks<GroupId>,
 }
 
 impl QueueUseCase {
@@ -81,7 +83,7 @@ impl QueueUseCase {
             gem_craft: None,
             trade_links: None,
             icons: None,
-            locks: Mutex::new(HashMap::new()),
+            locks: KeyedLocks::new(),
         }
     }
 
@@ -130,51 +132,96 @@ impl QueueUseCase {
             .flatten()
     }
 
-    /// Cached trade-link prices for entries with a trade link.
+    /// Cached trade-link prices for entries with a trade link, in one query.
     async fn trade_prices(&self, entries: &[&QueueItem]) -> HashMap<QueueItemId, TradeLinkPrice> {
-        let mut prices = HashMap::new();
         let Some(links) = &self.trade_links else {
-            return prices;
+            return HashMap::new();
         };
-        for e in entries {
-            let Some(link) = e.trade_link() else {
-                continue;
-            };
-            match links.cached(link).await {
-                Ok(p) => {
-                    prices.insert(e.id().clone(), p);
-                }
-                Err(err) => warn!(error = %err, "could not read a trade link price"),
+        let linked: Vec<(&QueueItemId, &str)> = entries
+            .iter()
+            .filter_map(|e| Some((e.id(), e.trade_link()?)))
+            .collect();
+        if linked.is_empty() {
+            return HashMap::new();
+        }
+        let urls: Vec<&str> = linked.iter().map(|(_, url)| *url).collect();
+        match links.cached_many(&urls).await {
+            Ok(prices) => linked
+                .into_iter()
+                .zip(prices)
+                .map(|((id, _), price)| (id.clone(), price))
+                .collect(),
+            Err(err) => {
+                warn!(error = %err, "could not read trade link prices");
+                HashMap::new()
             }
         }
-        prices
     }
 
-    /// Craft-versus-buy views for entries that name a 21/20 gem.
+    /// Craft-versus-buy views for entries that name a 21/20 gem, in a few
+    /// queries however many there are.
     async fn gem_crafts(
         &self,
         league: &League,
         entries: &[&QueueItem],
     ) -> HashMap<QueueItemId, GemCraftView> {
-        let mut views = HashMap::new();
         let Some(craft) = &self.gem_craft else {
-            return views;
+            return HashMap::new();
         };
-        for e in entries {
-            let Some(target) = e.custom_name().and_then(GemTarget::from_entry_name) else {
-                continue;
-            };
-            match craft
-                .compare(league, &target, TradeLookup::CachedOnly)
-                .await
-            {
-                Ok(v) => {
-                    views.insert(e.id().clone(), v);
-                }
-                Err(err) => warn!(gem = %target, error = %err, "could not compare craft and buy"),
+        let named: Vec<(&QueueItemId, GemTarget)> = entries
+            .iter()
+            .filter_map(|e| Some((e.id(), GemTarget::from_entry_name(e.custom_name()?)?)))
+            .collect();
+        if named.is_empty() {
+            return HashMap::new();
+        }
+        let mut targets: Vec<GemTarget> = named.iter().map(|(_, t)| t.clone()).collect();
+        targets.sort_by_key(GemTarget::key);
+        targets.dedup_by_key(|t| t.key());
+        match craft.compare_cached(league, &targets).await {
+            Ok(views) => named
+                .into_iter()
+                .filter_map(|(id, t)| Some((id.clone(), views.get(&t.key())?.clone())))
+                .collect(),
+            Err(err) => {
+                warn!(error = %err, "could not compare craft and buy");
+                HashMap::new()
             }
         }
-        views
+    }
+
+    /// Views of `entries`, in order, with the divine rate they were priced
+    /// with. Costs the same few queries however many entries there are.
+    async fn views(
+        &self,
+        league: &League,
+        entries: &[&QueueItem],
+    ) -> Result<(Vec<EntryView>, Option<f64>), QueueServiceError> {
+        let item_ids: Vec<PoeItemId> = entries
+            .iter()
+            .filter_map(|e| e.poe_item_id().cloned())
+            .collect();
+        let items = if item_ids.is_empty() {
+            HashMap::new()
+        } else {
+            self.items.find_by_ids(league, &item_ids).await?
+        };
+        let mut user_ids: Vec<UserId> = entries.iter().map(|e| e.added_by().clone()).collect();
+        user_ids.sort_by_key(|id| *id.as_uuid());
+        user_ids.dedup();
+        let names = if user_ids.is_empty() {
+            HashMap::new()
+        } else {
+            self.users.display_names(&user_ids).await?
+        };
+        let rate = divine_rate(self.items.as_ref(), league).await?;
+        let crafts = self.gem_crafts(league, entries).await;
+        let trade_prices = self.trade_prices(entries).await;
+        let views = entries
+            .iter()
+            .map(|e| self.entry_view(e, &items, &names, rate, &crafts, &trade_prices))
+            .collect();
+        Ok((views, rate))
     }
 
     /// Lock the group's queue and load it, checking the actor is a member.
@@ -195,14 +242,7 @@ impl QueueUseCase {
         if !access.can_modify() {
             return Err(QueueServiceError::NotAMember);
         }
-        let lock = self
-            .locks
-            .lock()
-            .expect("queue lock map poisoned")
-            .entry(group_id.clone())
-            .or_default()
-            .clone();
-        let guard = lock.lock_owned().await;
+        let guard = self.locks.lock(group_id).await;
         let entries = self.queues.load(group_id).await?;
         Ok((guard, GroupQueue::load(group_id.clone(), entries)))
     }
@@ -343,6 +383,7 @@ impl QueryQueue for QueueUseCase {
         &self,
         group_id: &GroupId,
         viewer: Option<&UserId>,
+        purchased: PurchasedShown,
     ) -> Result<BoardView, QueueServiceError> {
         let group = self
             .groups
@@ -355,48 +396,83 @@ impl QueryQueue for QueueUseCase {
         }
 
         let queue = GroupQueue::load(group_id.clone(), self.queues.load(group_id).await?);
-        let item_ids: Vec<PoeItemId> = queue
-            .entries()
-            .iter()
-            .filter_map(|e| e.poe_item_id().cloned())
-            .collect();
-        // Prices in the group's league.
-        let league = group.league();
-        let items = self.items.find_by_ids(league, &item_ids).await?;
-        let mut user_ids: Vec<UserId> = queue
-            .entries()
-            .iter()
-            .map(|e| e.added_by().clone())
-            .collect();
-        user_ids.sort_by_key(|id| *id.as_uuid());
-        user_ids.dedup();
-        let names = self.users.display_names(&user_ids).await?;
-        let rate = divine_rate(self.items.as_ref(), league).await?;
-        let all: Vec<&QueueItem> = queue.entries().iter().collect();
-        let crafts = self.gem_crafts(league, &all).await;
-        let trade_prices = self.trade_prices(&all).await;
-
-        let view = |entries: Vec<&QueueItem>| -> Vec<EntryView> {
-            entries
-                .into_iter()
-                .map(|e| self.entry_view(e, &items, &names, rate, &crafts, &trade_prices))
-                .collect()
+        let (queued, staged, all_purchased) = (queue.queued(), queue.staged(), queue.purchased());
+        let purchased_count = all_purchased.len();
+        let shown = match purchased {
+            PurchasedShown::Latest(n) => n.min(purchased_count),
+            PurchasedShown::All => purchased_count,
         };
-        let queued = view(queue.queued());
-        let prices: Vec<Option<f64>> = queued.iter().map(|e| e.value.map(|v| v.exalted)).collect();
+        let league = group.league();
+        let wanted: Vec<&QueueItem> = queued
+            .iter()
+            .chain(&staged)
+            .chain(&all_purchased[..shown])
+            .copied()
+            .collect();
+        let (mut views, rate) = self.views(league, &wanted).await?;
+        let purchased_views = views.split_off(queued.len() + staged.len());
+        let staged_views = views.split_off(queued.len());
+        let queued_views = views;
+        let prices: Vec<Option<f64>> = queued_views
+            .iter()
+            .map(|e| e.value.map(|v| v.exalted))
+            .collect();
         let queued_total_exalted: f64 = prices.iter().flatten().sum();
 
         Ok(BoardView {
             group_id: group_id.clone(),
             league: league.clone(),
-            staged: view(queue.staged()),
-            purchased: view(queue.purchased()),
+            staged: staged_views,
+            purchased: purchased_views,
+            purchased_count,
             queued_total_divine: rate.map(|r| queued_total_exalted / r),
             queued_unpriced: prices.iter().filter(|p| p.is_none()).count(),
             queued_total_exalted,
-            queued,
+            queued: queued_views,
             can_modify: access.can_modify(),
         })
+    }
+
+    async fn access(
+        &self,
+        group_id: &GroupId,
+        viewer: Option<&UserId>,
+    ) -> Result<BoardAccess, QueueServiceError> {
+        let group = self
+            .groups
+            .find_by_id(group_id)
+            .await?
+            .ok_or(QueueServiceError::GroupNotFound)?;
+        let access = group.access_for(viewer);
+        if !access.can_view() {
+            return Err(QueueServiceError::GroupNotFound);
+        }
+        Ok(BoardAccess {
+            league: group.league().clone(),
+            can_modify: access.can_modify(),
+        })
+    }
+
+    async fn editable_entry(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        entry: &QueueItemId,
+    ) -> Result<EntryView, QueueServiceError> {
+        let access = self.access(group_id, Some(actor)).await?;
+        if !access.can_modify {
+            return Err(QueueServiceError::NotAMember);
+        }
+        let entry = self
+            .queues
+            .find_entry(group_id, entry)
+            .await?
+            .ok_or(QueueError::NotFound)?;
+        if *entry.status() == QueueStatus::Purchased {
+            return Err(QueueError::EditPurchased.into());
+        }
+        let (mut views, _) = self.views(&access.league, &[&entry]).await?;
+        Ok(views.remove(0))
     }
 }
 
@@ -548,153 +624,19 @@ impl ManageQueue for QueueUseCase {
 mod tests {
     use std::sync::Mutex as StdMutex;
 
-    use chrono::{DateTime, Utc};
     use poe_queue_domain::group::entity::Group;
     use poe_queue_domain::group::value::Visibility;
     use poe_queue_domain::item::value::Price;
     use poe_queue_domain::queue::error::QueueError;
-    use poe_queue_domain::user::entity::User;
 
     use super::*;
+    use crate::port::inbound::crafting::TradeLookup;
     use crate::port::outbound::events::RecordedEvents;
+    use crate::testing::{
+        display_name_of, Calls, MemAudit, MemDisplayNames, MemGroups, MemItems, MemQueues,
+    };
     use poe_queue_domain::item::icon::ItemIcon;
     use poe_queue_domain::league::League;
-
-    #[derive(Default)]
-    struct Groups(StdMutex<HashMap<GroupId, Group>>);
-    #[async_trait]
-    impl GroupRepository for Groups {
-        async fn create(&self, g: &Group) -> Result<(), RepoError> {
-            self.save(g).await
-        }
-        async fn save(&self, g: &Group) -> Result<(), RepoError> {
-            self.0.lock().unwrap().insert(g.id().clone(), g.clone());
-            Ok(())
-        }
-        async fn find_by_id(&self, id: &GroupId) -> Result<Option<Group>, RepoError> {
-            Ok(self.0.lock().unwrap().get(id).cloned())
-        }
-        async fn find_by_invite_code(&self, _: &str) -> Result<Option<Group>, RepoError> {
-            Ok(None)
-        }
-        async fn list_for_user(&self, _: &UserId) -> Result<Vec<Group>, RepoError> {
-            Ok(vec![])
-        }
-        async fn delete(&self, _: &GroupId) -> Result<(), RepoError> {
-            Ok(())
-        }
-    }
-
-    #[derive(Default)]
-    struct Queues(StdMutex<HashMap<QueueItemId, QueueItem>>);
-    #[async_trait]
-    impl QueueRepository for Queues {
-        async fn load(&self, group_id: &GroupId) -> Result<Vec<QueueItem>, RepoError> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .values()
-                .filter(|e| e.group_id() == group_id)
-                .cloned()
-                .collect())
-        }
-        async fn save(&self, queue: &GroupQueue) -> Result<(), RepoError> {
-            let mut map = self.0.lock().unwrap();
-            for id in queue.removed() {
-                map.remove(id);
-            }
-            for e in queue.entries() {
-                map.insert(e.id().clone(), e.clone());
-            }
-            Ok(())
-        }
-        async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError> {
-            Ok(vec![])
-        }
-        async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError> {
-            Ok(vec![])
-        }
-        async fn remember_icons(&self, _: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError> {
-            Ok(())
-        }
-        async fn open_trade_links(&self) -> Result<Vec<String>, RepoError> {
-            Ok(vec![])
-        }
-    }
-
-    /// Items with fixed prices, the same in every league.
-    struct Items(Vec<PoeItem>);
-    #[async_trait]
-    impl ItemRepository for Items {
-        async fn upsert_catalogue(&self, _: &League, _: &[PoeItem]) -> Result<usize, RepoError> {
-            Ok(0)
-        }
-        async fn search(&self, _: &League, _: &str, _: u32) -> Result<Vec<PoeItem>, RepoError> {
-            Ok(vec![])
-        }
-        async fn find_by_id(&self, id: &PoeItemId) -> Result<Option<PoeItem>, RepoError> {
-            Ok(self.0.iter().find(|i| i.id() == id).cloned())
-        }
-        async fn all(&self) -> Result<Vec<PoeItem>, RepoError> {
-            Ok(self.0.clone())
-        }
-        async fn find_by_ids(
-            &self,
-            _: &League,
-            ids: &[PoeItemId],
-        ) -> Result<HashMap<PoeItemId, PoeItem>, RepoError> {
-            Ok(self
-                .0
-                .iter()
-                .filter(|i| ids.contains(i.id()))
-                .map(|i| (i.id().clone(), i.clone()))
-                .collect())
-        }
-        async fn find_by_api_id(
-            &self,
-            _: &League,
-            api_id: &str,
-        ) -> Result<Option<PoeItem>, RepoError> {
-            Ok(self.0.iter().find(|i| i.api_id() == api_id).cloned())
-        }
-        async fn last_price_update(&self, _: &League) -> Result<Option<DateTime<Utc>>, RepoError> {
-            Ok(None)
-        }
-    }
-
-    struct Users;
-    #[async_trait]
-    impl UserRepository for Users {
-        async fn save(&self, _: &User) -> Result<(), RepoError> {
-            Ok(())
-        }
-        async fn find_by_email(&self, _: &str) -> Result<Option<User>, RepoError> {
-            Ok(None)
-        }
-        async fn display_names(
-            &self,
-            ids: &[UserId],
-        ) -> Result<HashMap<UserId, String>, RepoError> {
-            Ok(ids
-                .iter()
-                .map(|id| (id.clone(), "Alice".to_string()))
-                .collect())
-        }
-    }
-
-    #[derive(Default)]
-    struct Audit(StdMutex<Vec<AuditEntry>>);
-    #[async_trait]
-    impl AuditRepository for Audit {
-        async fn append(&self, e: &AuditEntry) -> Result<(), RepoError> {
-            self.0.lock().unwrap().push(e.clone());
-            Ok(())
-        }
-        async fn list_for_group(&self, _: &GroupId, _: u32) -> Result<Vec<AuditEntry>, RepoError> {
-            Ok(self.0.lock().unwrap().clone())
-        }
-    }
 
     fn priced(api_id: &str, name: &str, ex: f64) -> PoeItem {
         let mut i = PoeItem::new(
@@ -711,7 +653,7 @@ mod tests {
 
     struct Fixture {
         uc: QueueUseCase,
-        audit: Arc<Audit>,
+        audit: Arc<MemAudit>,
         events: Arc<RecordedEvents>,
         group: GroupId,
         owner: UserId,
@@ -732,18 +674,23 @@ mod tests {
     ) -> Fixture {
         let owner = UserId::new();
         let group = Group::create("G", owner.clone(), League::standard()).unwrap();
-        let groups = Arc::new(Groups::default());
-        groups.save(&group).await.unwrap();
+        let groups = Arc::new(MemGroups::default());
+        groups.create(&group).await.unwrap();
         let divine = priced("divine", "Divine Orb", 300.0);
         let hh = priced("unique/hh", "Headhunter", 120_000.0);
         let hh_id = hh.id().clone();
-        let audit = Arc::new(Audit::default());
+        let audit = Arc::new(MemAudit::default());
+        let items = Arc::new(MemItems::default());
+        items
+            .upsert_catalogue(&League::standard(), &[divine, hh])
+            .await
+            .unwrap();
         let events = Arc::new(RecordedEvents::default());
         let uc = QueueUseCase::new(
             groups,
-            Arc::new(Queues::default()),
-            Arc::new(Items(vec![divine, hh])),
-            Arc::new(Users),
+            Arc::new(MemQueues::default()),
+            items,
+            Arc::new(MemDisplayNames::default()),
             audit.clone(),
             events.clone(),
             Duration::minutes(60),
@@ -801,7 +748,10 @@ mod tests {
         .await
         .unwrap();
 
-        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        let board =
+            f.uc.board(&f.group, Some(&f.owner), PurchasedShown::All)
+                .await
+                .unwrap();
         assert!(board.can_modify);
         let names: Vec<_> = board
             .queued
@@ -813,20 +763,13 @@ mod tests {
             board.queued[0].item.as_ref().unwrap().price_divine,
             Some(400.0)
         );
-        assert_eq!(board.queued[1].added_by_name, "Alice");
+        assert_eq!(board.queued[1].added_by_name, display_name_of(&f.owner));
         assert_eq!(board.staged[0].display_name, "Maybe");
         assert_eq!(board.queued_total_exalted, 120_000.0);
         assert_eq!(board.queued_total_divine, Some(400.0));
         assert_eq!(board.queued_unpriced, 1);
 
-        let actions: Vec<_> = f
-            .audit
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|a| *a.action())
-            .collect();
+        let actions: Vec<_> = f.audit.entries().iter().map(|a| *a.action()).collect();
         assert_eq!(
             actions,
             [
@@ -860,22 +803,25 @@ mod tests {
         f.uc.move_entry(&f.owner, &f.group, &b, QueueStatus::Queued, 0)
             .await
             .unwrap();
-        let last = f.audit.0.lock().unwrap().last().unwrap().clone();
+        let last = f.audit.entries().last().unwrap().clone();
         assert_eq!(*last.action(), AuditAction::QueueReordered);
         assert_eq!(last.details(), Some("B: #2 \u{2192} #1"));
 
         // A no-op move writes and publishes nothing.
-        let before = f.audit.0.lock().unwrap().len();
+        let before = f.audit.entries().len();
         f.events.take();
         f.uc.move_entry(&f.owner, &f.group, &b, QueueStatus::Queued, 0)
             .await
             .unwrap();
-        assert_eq!(f.audit.0.lock().unwrap().len(), before);
+        assert_eq!(f.audit.entries().len(), before);
         assert!(f.events.take().is_empty());
 
         f.uc.mark_purchased(&f.owner, &f.group, &b).await.unwrap();
         f.uc.demote(&f.owner, &f.group, &a).await.unwrap();
-        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        let board =
+            f.uc.board(&f.group, Some(&f.owner), PurchasedShown::All)
+                .await
+                .unwrap();
         assert!(board.queued.is_empty());
         assert_eq!(board.purchased[0].display_name, "B");
         assert_eq!(board.staged[0].display_name, "A");
@@ -886,7 +832,10 @@ mod tests {
             group_id: f.group.clone(),
         };
         assert_eq!(f.events.take(), vec![changed; 4]);
-        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        let board =
+            f.uc.board(&f.group, Some(&f.owner), PurchasedShown::All)
+                .await
+                .unwrap();
         assert_eq!(board.queued.len(), 1);
         assert!(board.purchased.is_empty());
     }
@@ -946,7 +895,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        let board =
+            f.uc.board(&f.group, Some(&f.owner), PurchasedShown::All)
+                .await
+                .unwrap();
         assert_eq!(board.queued[0].display_name, "Y");
         assert_eq!(board.queued[0].notes.as_deref(), Some("buy at 5 div"));
     }
@@ -956,7 +908,8 @@ mod tests {
         let f = fixture().await;
         let stranger = UserId::new();
         assert!(matches!(
-            f.uc.board(&f.group, Some(&stranger)).await,
+            f.uc.board(&f.group, Some(&stranger), PurchasedShown::All)
+                .await,
             Err(QueueServiceError::GroupNotFound)
         ));
         assert!(matches!(
@@ -973,7 +926,10 @@ mod tests {
         let mut group = f.uc.groups.find_by_id(&f.group).await.unwrap().unwrap();
         group.set_visibility(&f.owner, Visibility::Public).unwrap();
         f.uc.groups.save(&group).await.unwrap();
-        let board = f.uc.board(&f.group, None).await.unwrap();
+        let board =
+            f.uc.board(&f.group, None, PurchasedShown::All)
+                .await
+                .unwrap();
         assert!(!board.can_modify);
         assert!(matches!(
             f.uc.add(
@@ -988,33 +944,45 @@ mod tests {
 
     /// Records what it was asked and answers with an empty comparison.
     #[derive(Default)]
-    struct AskedCraft(StdMutex<Vec<(String, TradeLookup)>>);
+    struct AskedCraft(StdMutex<Vec<String>>);
     #[async_trait]
     impl CompareGemCraft for AskedCraft {
         async fn compare(
             &self,
-            league: &League,
-            target: &GemTarget,
-            lookup: TradeLookup,
+            _: &League,
+            _: &GemTarget,
+            _: TradeLookup,
         ) -> Result<GemCraftView, crate::port::inbound::crafting::CraftServiceError> {
-            self.0
-                .lock()
-                .unwrap()
-                .push((target.name().to_string(), lookup));
-            Ok(GemCraftView {
-                league: league.clone(),
-                target: target.clone(),
-                kind: Default::default(),
-                recipe: poe_queue_domain::crafting::gem::CorruptionRecipe::LEVEL_21,
-                inputs: vec![],
-                estimate: None,
-                divine_rate: None,
-                buy: None,
-                search_url: None,
-                icon: None,
-                problem: None,
-                verdict: None,
-            })
+            unreachable!("boards compare in batches")
+        }
+        async fn compare_cached(
+            &self,
+            league: &League,
+            targets: &[GemTarget],
+        ) -> Result<HashMap<String, GemCraftView>, crate::port::inbound::crafting::CraftServiceError>
+        {
+            let mut asked = self.0.lock().unwrap();
+            Ok(targets
+                .iter()
+                .map(|t| {
+                    asked.push(t.name().to_string());
+                    let view = GemCraftView {
+                        league: league.clone(),
+                        target: t.clone(),
+                        kind: Default::default(),
+                        recipe: poe_queue_domain::crafting::gem::CorruptionRecipe::LEVEL_21,
+                        inputs: vec![],
+                        estimate: None,
+                        divine_rate: None,
+                        buy: None,
+                        search_url: None,
+                        icon: None,
+                        problem: None,
+                        verdict: None,
+                    };
+                    (t.key(), view)
+                })
+                .collect())
         }
     }
 
@@ -1032,23 +1000,26 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let arc = f.uc.board(&f.group, Some(&f.owner)).await.unwrap().queued[2]
-            .id
-            .clone();
+        let arc =
+            f.uc.board(&f.group, Some(&f.owner), PurchasedShown::All)
+                .await
+                .unwrap()
+                .queued[2]
+                .id
+                .clone();
         f.uc.mark_purchased(&f.owner, &f.group, &arc).await.unwrap();
         craft.0.lock().unwrap().clear();
 
-        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        let board =
+            f.uc.board(&f.group, Some(&f.owner), PurchasedShown::All)
+                .await
+                .unwrap();
         let mut asked = craft.0.lock().unwrap().clone();
-        asked.sort_by(|a, b| a.0.cmp(&b.0));
+        asked.sort();
         assert_eq!(
             asked,
-            [
-                ("Arc".to_string(), TradeLookup::CachedOnly),
-                ("Herald of Ice".to_string(), TradeLookup::CachedOnly),
-                ("Spark".to_string(), TradeLookup::CachedOnly),
-            ],
-            "every 21/20 gem entry, purchased too, and never a trade search"
+            ["Arc", "Herald of Ice", "Spark"],
+            "every 21/20 gem entry, purchased too, once, and never a trade search"
         );
         assert!(board.queued[0].gem_craft.is_some());
         assert!(board.queued[1].gem_craft.is_none(), "not a 21/20 gem");
@@ -1062,10 +1033,26 @@ mod tests {
     impl CompareGemCraft for PricedCraft {
         async fn compare(
             &self,
-            league: &League,
-            target: &GemTarget,
+            _: &League,
+            _: &GemTarget,
             _: TradeLookup,
         ) -> Result<GemCraftView, crate::port::inbound::crafting::CraftServiceError> {
+            unreachable!("boards compare in batches")
+        }
+        async fn compare_cached(
+            &self,
+            league: &League,
+            targets: &[GemTarget],
+        ) -> Result<HashMap<String, GemCraftView>, crate::port::inbound::crafting::CraftServiceError>
+        {
+            Ok(targets
+                .iter()
+                .map(|t| (t.key(), Self::view(league, t)))
+                .collect())
+        }
+    }
+    impl PricedCraft {
+        fn view(league: &League, target: &GemTarget) -> GemCraftView {
             let estimate = poe_queue_domain::crafting::gem::CraftEstimate {
                 attempt_cost: 1.0,
                 expected_attempts: 8.0,
@@ -1074,7 +1061,7 @@ mod tests {
                 unlucky_cost: 190.0,
             };
             let name = target.name();
-            Ok(GemCraftView {
+            GemCraftView {
                 league: league.clone(),
                 target: target.clone(),
                 kind: Default::default(),
@@ -1092,7 +1079,7 @@ mod tests {
                 icon: ItemIcon::parse(&format!("https://web.poecdn.com/gem/{name}.png")),
                 problem: None,
                 verdict: None,
-            })
+            }
         }
     }
 
@@ -1108,7 +1095,10 @@ mod tests {
             .await
             .unwrap();
         }
-        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        let board =
+            f.uc.board(&f.group, Some(&f.owner), PurchasedShown::All)
+                .await
+                .unwrap();
         let values: Vec<_> = board.queued.iter().map(|e| e.value).collect();
         assert_eq!(
             values,
@@ -1137,26 +1127,34 @@ mod tests {
     struct FakeLinks(StdMutex<Vec<String>>);
     #[async_trait]
     impl PriceTradeLinks for FakeLinks {
-        async fn cached(
+        async fn cached_many(
             &self,
-            link: &str,
-        ) -> Result<TradeLinkPrice, crate::port::inbound::trade_link::TradeLinkServiceError>
+            links: &[&str],
+        ) -> Result<Vec<TradeLinkPrice>, crate::port::inbound::trade_link::TradeLinkServiceError>
         {
             use crate::port::inbound::trade_link::TradeLinkProblem;
-            self.0.lock().unwrap().push(link.to_string());
-            let priced = link.ends_with("/priced");
-            Ok(TradeLinkPrice {
-                league: Some(League::standard()),
-                exalted: priced.then_some(600.0),
-                listings: if priced { 9 } else { 0 },
-                fetched_at: None,
-                icon: priced
-                    .then(|| ItemIcon::parse("https://web.poecdn.com/link/item.png"))
-                    .flatten(),
-                category: None,
-                unique_name: priced.then(|| "Headhunter".to_string()),
-                problem: (!priced).then_some(TradeLinkProblem::NoListings),
-            })
+            self.0
+                .lock()
+                .unwrap()
+                .extend(links.iter().map(|l| l.to_string()));
+            Ok(links
+                .iter()
+                .map(|link| {
+                    let priced = link.ends_with("/priced");
+                    TradeLinkPrice {
+                        league: Some(League::standard()),
+                        exalted: priced.then_some(600.0),
+                        listings: if priced { 9 } else { 0 },
+                        fetched_at: None,
+                        icon: priced
+                            .then(|| ItemIcon::parse("https://web.poecdn.com/link/item.png"))
+                            .flatten(),
+                        category: None,
+                        unique_name: priced.then(|| "Headhunter".to_string()),
+                        problem: (!priced).then_some(TradeLinkProblem::NoListings),
+                    }
+                })
+                .collect())
         }
     }
 
@@ -1183,14 +1181,20 @@ mod tests {
             e.trade_link = trade_link;
             f.uc.add(&f.owner, &f.group, e).await.unwrap();
         }
-        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        let board =
+            f.uc.board(&f.group, Some(&f.owner), PurchasedShown::All)
+                .await
+                .unwrap();
         let bought = board.queued[5].id.clone();
         f.uc.mark_purchased(&f.owner, &f.group, &bought)
             .await
             .unwrap();
         links.0.lock().unwrap().clear();
 
-        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        let board =
+            f.uc.board(&f.group, Some(&f.owner), PurchasedShown::All)
+                .await
+                .unwrap();
         let asked = links.0.lock().unwrap().len();
         assert_eq!(asked, 5, "every entry with a link, purchased too");
         let values: Vec<_> = board
@@ -1263,7 +1267,7 @@ mod tests {
         add("B", Destination::Queue).await.unwrap();
         let s = add("S", Destination::Staging).await.unwrap();
         f.events.take();
-        let last = || f.audit.0.lock().unwrap().last().unwrap().clone();
+        let last = || f.audit.entries().last().unwrap().clone();
 
         // Staging → queue at index 0.
         f.uc.move_entry(&f.owner, &f.group, &s, QueueStatus::Queued, 0)
@@ -1271,7 +1275,10 @@ mod tests {
             .unwrap();
         assert_eq!(*last().action(), AuditAction::ItemPromotedToQueue);
         assert_eq!(last().details(), Some("S"));
-        let board = f.uc.board(&f.group, Some(&f.owner)).await.unwrap();
+        let board =
+            f.uc.board(&f.group, Some(&f.owner), PurchasedShown::All)
+                .await
+                .unwrap();
         let names: Vec<_> = board
             .queued
             .iter()
@@ -1291,7 +1298,7 @@ mod tests {
         assert_eq!(f.events.take().len(), 3);
 
         // Rejected and no-op moves write and publish nothing.
-        let before = f.audit.0.lock().unwrap().len();
+        let before = f.audit.entries().len();
         assert!(matches!(
             f.uc.move_entry(&f.owner, &f.group, &a, QueueStatus::Purchased, 0)
                 .await,
@@ -1302,7 +1309,179 @@ mod tests {
         f.uc.move_entry(&f.owner, &f.group, &a, QueueStatus::Staged, 3)
             .await
             .unwrap();
-        assert_eq!(f.audit.0.lock().unwrap().len(), before);
+        assert_eq!(f.audit.entries().len(), before);
         assert!(f.events.take().is_empty());
+    }
+
+    /// Never searches: boards read cached prices only.
+    struct NoTrade;
+    #[async_trait]
+    impl crate::port::outbound::trade::TradeSearch for NoTrade {
+        async fn gem_listings(
+            &self,
+            _: &League,
+            _: &GemTarget,
+        ) -> Result<
+            crate::port::outbound::trade::GemListings,
+            crate::port::outbound::trade::TradeError,
+        > {
+            unreachable!("boards don't search")
+        }
+        async fn link_listings(
+            &self,
+            _: &poe_queue_domain::trade::TradeSearchLink,
+        ) -> Result<
+            crate::port::outbound::trade::SearchListings,
+            crate::port::outbound::trade::TradeError,
+        > {
+            unreachable!("boards don't search")
+        }
+        fn link_category(
+            &self,
+            _: &poe_queue_domain::trade::TradeSearchLink,
+        ) -> Option<ItemCategory> {
+            None
+        }
+    }
+
+    /// Repository calls to render a board with `n` priced 21/20 gems, `n`
+    /// priced trade links and `n` purchased gems.
+    async fn board_calls(n: usize) -> usize {
+        use crate::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
+        use crate::port::outbound::trade_link_price_repo::{
+            LinkSearchOutcome, TradeLinkPriceRecord, TradeLinkPriceRepository,
+        };
+        use crate::testing::{MemGemPrices, MemLinkPrices};
+        use crate::usecase::crafting::GemCraftUseCase;
+        use crate::usecase::trade_link::TradeLinkPriceUseCase;
+        use poe_queue_domain::trade::TradeSearchLink;
+
+        let league = League::standard();
+        let owner = UserId::new();
+        let group = Group::create("G", owner.clone(), league.clone()).unwrap();
+        let groups = Arc::new(MemGroups::default());
+        groups.create(&group).await.unwrap();
+        let items = Arc::new(MemItems::default());
+        let catalogue: Vec<PoeItem> = [
+            ("divine", 300.0),
+            ("gcp", 3.0),
+            ("perfect-jewellers-orb", 150.0),
+            ("vaal", 5.0),
+            ("uncut-skill-gem-18", 1.0),
+            ("uncut-skill-gem-20", 900.0),
+            ("uncut-spirit-gem-18", 10.0),
+            ("uncut-spirit-gem-20", 900.0),
+        ]
+        .iter()
+        .map(|(api, ex)| priced(api, api, *ex))
+        .collect();
+        items.upsert_catalogue(&league, &catalogue).await.unwrap();
+        let queues = Arc::new(MemQueues::default());
+        let users = Arc::new(MemDisplayNames::default());
+        let gem_prices = Arc::new(MemGemPrices::default());
+        let link_prices = Arc::new(MemLinkPrices::default());
+        let events = Arc::new(RecordedEvents::default());
+        let craft = GemCraftUseCase::new(
+            items.clone(),
+            gem_prices.clone(),
+            Arc::new(NoTrade),
+            queues.clone(),
+            events.clone(),
+            Duration::minutes(15),
+        );
+        let links = TradeLinkPriceUseCase::new(
+            items.clone(),
+            link_prices.clone(),
+            Arc::new(NoTrade),
+            queues.clone(),
+            events.clone(),
+            Duration::minutes(15),
+        );
+        let uc = QueueUseCase::new(
+            groups.clone(),
+            queues.clone(),
+            items.clone(),
+            users.clone(),
+            Arc::new(MemAudit::default()),
+            events,
+            Duration::minutes(60),
+        )
+        .with_gem_craft(Arc::new(craft))
+        .with_trade_links(Arc::new(links));
+
+        for i in 0..n {
+            let name = format!("Gem{i}");
+            let target = GemTarget::new(&name).unwrap();
+            gem_prices
+                .save(&GemPriceRecord {
+                    league: league.clone(),
+                    target: target.clone(),
+                    known: true,
+                    kind: None,
+                    price_exalted: Some(100.0),
+                    listings: 3,
+                    search_url: String::new(),
+                    icon: None,
+                    fetched_at: chrono::Utc::now(),
+                })
+                .await
+                .unwrap();
+            let link = format!("https://www.pathofexile.com/trade2/search/poe2/Standard/id{i}");
+            link_prices
+                .save(&TradeLinkPriceRecord {
+                    link: TradeSearchLink::parse(&link).unwrap(),
+                    outcome: LinkSearchOutcome::Priced,
+                    price_exalted: Some(50.0),
+                    listings: 5,
+                    icon: None,
+                    unique_name: None,
+                    fetched_at: chrono::Utc::now(),
+                })
+                .await
+                .unwrap();
+            let gem = new_entry(None, Some(&format!("{name} 21/20")), Destination::Queue);
+            uc.add(&owner, group.id(), gem).await.unwrap();
+            let mut linked = new_entry(None, Some(&format!("Linked{i}")), Destination::Queue);
+            linked.trade_link = Some(link);
+            uc.add(&owner, group.id(), linked).await.unwrap();
+            let bought = new_entry(None, Some(&format!("Gem{i} 21/20")), Destination::Queue);
+            let id = uc.add(&owner, group.id(), bought).await.unwrap();
+            uc.mark_purchased(&owner, group.id(), &id).await.unwrap();
+        }
+        let before = [
+            &groups.calls,
+            &items.calls,
+            &queues.calls,
+            &users.calls,
+            &gem_prices.calls,
+            &link_prices.calls,
+        ]
+        .map(Calls::count)
+        .iter()
+        .sum::<usize>();
+        let board = uc
+            .board(group.id(), Some(&owner), PurchasedShown::Latest(5))
+            .await
+            .unwrap();
+        assert!(board.queued.iter().all(|e| e.value.is_some()));
+        let after = [
+            &groups.calls,
+            &items.calls,
+            &queues.calls,
+            &users.calls,
+            &gem_prices.calls,
+            &link_prices.calls,
+        ]
+        .map(Calls::count)
+        .iter()
+        .sum::<usize>();
+        after - before
+    }
+
+    #[tokio::test]
+    async fn rendering_a_board_costs_the_same_however_many_entries_it_has() {
+        let (few, many) = (board_calls(1).await, board_calls(10).await);
+        eprintln!("board render repository calls: 1 -> {few}, 10 -> {many}");
+        assert_eq!(few, many);
     }
 }

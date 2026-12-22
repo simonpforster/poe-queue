@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use poe_queue_application::port::inbound::auth::AuthenticatedUser;
 use poe_queue_application::port::inbound::group::QueryGroups;
-use poe_queue_application::port::inbound::queue::{QueryQueue, QueueServiceError};
+use poe_queue_application::port::inbound::queue::{PurchasedShown, QueryQueue, QueueServiceError};
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::queue::error::QueueError;
 use poe_queue_domain::queue::value::QueueItemId;
@@ -72,9 +72,12 @@ pub async fn purchased_page(
     let viewer = user.as_ref().map(|u| &u.user_id);
     let group_id = GroupId::from_uuid(id);
     let view = state.groups.view(&group_id, viewer).await?;
-    let board = state.queue.board(&group_id, viewer).await?;
+    let board = state
+        .queue
+        .board(&group_id, viewer, PurchasedShown::All)
+        .await?;
     let gid = id.to_string();
-    let len = board.purchased.len();
+    let len = board.purchased_count;
     let purchased = board
         .purchased
         .into_iter()
@@ -98,25 +101,18 @@ pub async fn edit_form(
     Path((id, entry)): Path<(Uuid, Uuid)>,
 ) -> Result<Response, AppError> {
     let group_id = GroupId::from_uuid(id);
-    let board = state.queue.board(&group_id, Some(&user.user_id)).await?;
-    if !board.can_modify {
-        return Err(AppError(
-            StatusCode::FORBIDDEN,
-            "only members can edit entries".into(),
-        ));
-    }
     let gid = id.to_string();
-    let entry = QueueItemId::from_uuid(entry);
-    if board.purchased.iter().any(|e| e.id == entry) {
-        return Err(QueueServiceError::from(QueueError::EditPurchased).into());
-    }
-    let e = board
-        .queued
-        .into_iter()
-        .chain(board.staged)
-        .find(|e| e.id == entry)
-        .map(|e| entry_row(&gid, e, 0, 1))
-        .ok_or_else(|| AppError(StatusCode::NOT_FOUND, "entry not found".into()))?;
+    let e = state
+        .queue
+        .editable_entry(&user.user_id, &group_id, &QueueItemId::from_uuid(entry))
+        .await
+        .map_err(|e| match e {
+            QueueServiceError::Queue(QueueError::NotFound) => {
+                AppError(StatusCode::NOT_FOUND, "entry not found".into())
+            }
+            e => e.into(),
+        })?;
+    let e = entry_row(&gid, e, 0, 1);
     if is_fixi(&headers) {
         return Ok(render_template(&EditFormFragment { e }));
     }

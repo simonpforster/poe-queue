@@ -90,20 +90,21 @@ fn icon_of(item: &PoeItem) -> Option<ItemIcon> {
     ItemIcon::parse(item.icon_url())
 }
 
-/// Store an image a trade search just found on the custom entries it is of.
-/// Entries with a catalogue item keep that item's image.
+/// Store an image a trade search just found on the open custom entries it is
+/// of. `needle` is text such entries' names or links contain, to narrow the
+/// query; `is_of` decides. Entries with a catalogue item keep that item's
+/// image.
 pub(crate) async fn remember_found(
     queues: &dyn QueueRepository,
+    needle: &str,
     icon: &ItemIcon,
     is_of: impl Fn(&League, &QueueItem) -> bool + Send,
 ) -> Result<(), RepoError> {
     let found: Vec<_> = queues
-        .all_entries()
+        .open_custom_entries_containing(needle)
         .await?
         .into_iter()
-        .filter(|(league, e)| {
-            e.poe_item_id().is_none() && e.icon() != Some(icon) && is_of(league, e)
-        })
+        .filter(|(league, e)| e.icon() != Some(icon) && is_of(league, e))
         .map(|(_, e)| (e.id().clone(), icon.clone()))
         .collect();
     if found.is_empty() {

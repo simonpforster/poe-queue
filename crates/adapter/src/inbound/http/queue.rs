@@ -17,8 +17,8 @@ use poe_queue_application::port::inbound::group::{GroupServiceError, QueryGroups
 use poe_queue_application::port::inbound::item::{ItemView, SearchItems, MIN_QUERY_LEN};
 use poe_queue_application::port::inbound::league::QueryLeagues;
 use poe_queue_application::port::inbound::queue::{
-    BoardView, EntryEdit, EntryView, ManageQueue, NewEntry, QueryQueue, QueueServiceError,
-    ValueSource,
+    BoardView, EntryEdit, EntryView, ManageQueue, NewEntry, PurchasedShown, QueryQueue,
+    QueueServiceError, ValueSource,
 };
 use poe_queue_application::port::inbound::trade_link::{
     RefreshTradeLinkPrices, TradeLinkPrice, TradeLinkProblem,
@@ -56,7 +56,7 @@ pub struct BoardRows {
 
 /// Purchased entries shown on the group page; older ones have their own page,
 /// keeping the page (and its first round trip) small as history grows.
-pub const RECENT_PURCHASED: usize = 5;
+pub const RECENT_PURCHASED: PurchasedShown = PurchasedShown::Latest(5);
 
 pub struct EntryRow {
     /// Base URL for this entry's actions: `/groups/{g}/entries/{e}`.
@@ -129,9 +129,9 @@ impl BoardRows {
             unpriced: view.queued_unpriced,
             queued: rows(view.queued),
             staged: rows(view.staged),
-            purchased_count: view.purchased.len(),
+            purchased_count: view.purchased_count,
             purchased_url: format!("/groups/{group_id}/purchased"),
-            purchased: rows(view.purchased.into_iter().take(RECENT_PURCHASED).collect()),
+            purchased: rows(view.purchased),
             can_modify: view.can_modify,
             error,
         }
@@ -284,7 +284,11 @@ pub async fn render_group_page(
         Ok(v) => v,
         Err(e) => return AppError::from(e).into_response(),
     };
-    let board = match state.queue.board(group_id, viewer.as_ref()).await {
+    let board = match state
+        .queue
+        .board(group_id, viewer.as_ref(), RECENT_PURCHASED)
+        .await
+    {
         Ok(b) => BoardRows::from_view(b, errors.queue),
         Err(e) => return AppError::from(e).into_response(),
     };
@@ -326,12 +330,12 @@ pub async fn view_group(
     if is_fixi(&headers) {
         // Search results carry add buttons, so they're for members only.
         let viewer = user.as_ref().map(|u| u.user_id.clone());
-        let board = match state.queue.board(&group_id, viewer.as_ref()).await {
-            Ok(b) => b,
+        let access = match state.queue.access(&group_id, viewer.as_ref()).await {
+            Ok(a) => a,
             Err(e) => return AppError::from(e).into_response(),
         };
-        let results = if board.can_modify {
-            match add_results(&state, &board.league, &query).await {
+        let results = if access.can_modify {
+            match add_results(&state, &access.league, &query).await {
                 Ok(r) => r,
                 Err(e) => return e.into_response(),
             }
@@ -442,7 +446,11 @@ async fn respond(
             .await;
     }
 
-    match state.queue.board(&group_id, Some(&user.user_id)).await {
+    match state
+        .queue
+        .board(&group_id, Some(&user.user_id), RECENT_PURCHASED)
+        .await
+    {
         Ok(board) => (
             status,
             render_template(&BoardFragment {
