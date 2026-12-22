@@ -19,7 +19,7 @@ The full requirements and roadmap are in [`docs/PRD.md`](docs/PRD.md).
 
 ## Quick start
 
-You need a stable Rust toolchain. [`rust-toolchain.toml`](rust-toolchain.toml) pins it, so `rustup` installs the right one on first build.
+You need [`rustup`](https://rustup.rs). [`rust-toolchain.toml`](rust-toolchain.toml) pins an exact stable Rust version, which `rustup` installs on first build. CI and the Docker build use the same file.
 
 ```bash
 git clone git@github.com:simonpforster/poe-queue.git
@@ -125,7 +125,13 @@ Checks run cheapest first, both in the git hooks and in CI ([`.github/workflows/
 | 2 | `pre-push` | `cargo test` |
 | 3 | `pre-push` | Browser tests, once `e2e/` dependencies are installed |
 
-In CI each job waits for the one before it, so a cheap failure stops the slower jobs. CI also checks the PR title, and finally runs the browser tests and builds the Docker image.
+In CI each job waits for the one before it, so a cheap failure stops the slower jobs. CI also checks the PR title and the dependency policy, and finally runs the browser tests and builds the Docker image.
+
+### Dependencies
+
+[`deny.toml`](deny.toml) holds the dependency policy: security advisories, licences and allowed sources. CI checks it with [cargo-deny](https://embarkstudios.github.io/cargo-deny/); run it locally with `cargo deny check` (`cargo install --locked cargo-deny`). A new licence in the tree has to be added to the allow-list there.
+
+[Dependabot](.github/dependabot.yml) opens weekly update pull requests for crates, npm packages, GitHub Actions, Docker images and the Rust toolchain. Raise `rust-version` in `Cargo.toml` by hand when merging a toolchain update.
 
 Integration tests in [`crates/adapter/tests/`](crates/adapter/tests/) start the real app on a random port with a fresh SQLite file per test and drive it over HTTP and WebSocket.
 

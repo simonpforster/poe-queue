@@ -6,6 +6,10 @@ members = [
     "crates/adapter",
 ]
 
+[workspace.package]
+rust-version = "1.100.1"
+publish = false
+
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
@@ -15,3 +19,10 @@ thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 async-trait = "0.1"
+
+# Password hashing dominates test time when unoptimised.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
