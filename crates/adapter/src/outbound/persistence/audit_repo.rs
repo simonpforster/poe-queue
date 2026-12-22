@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use sqlx::SqlitePool;
 
-use poe_queue_application::port::outbound::audit_repo::AuditRepository;
 use poe_queue_application::port::outbound::RepoError;
+use poe_queue_application::port::outbound::audit_repo::AuditRepository;
 use poe_queue_domain::audit::entity::AuditEntry;
 use poe_queue_domain::audit::value::{AuditAction, AuditEntryId};
 use poe_queue_domain::group::value::GroupId;

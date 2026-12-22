@@ -9,14 +9,14 @@ use poe_queue_domain::league::League;
 use tracing::{info, warn};
 
 use crate::port::inbound::item::{
-    ItemServiceError, ItemView, RefreshPrices, RefreshReport, SearchItems, MIN_QUERY_LEN,
+    ItemServiceError, ItemView, MIN_QUERY_LEN, RefreshPrices, RefreshReport, SearchItems,
 };
 use crate::port::inbound::league::QueryLeagues;
+use crate::port::outbound::RepoError;
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::league_repo::{KnownLeague, LeagueRepository};
 use crate::port::outbound::pricing::PricingService;
-use crate::port::outbound::RepoError;
 
 const SEARCH_LIMIT: u32 = 20;
 /// `api_id` of the Divine Orb, used to show large prices in divines.
@@ -131,10 +131,10 @@ impl ItemUseCase {
     /// were in the default league of the time, so give them it.
     pub async fn prepare_leagues(&self) -> Result<(), ItemServiceError> {
         let unassigned = self.league_store.has_unassigned().await?;
-        if unassigned || self.league_store.list().await?.is_empty() {
-            if let Err(e) = self.sync_leagues().await {
-                warn!(error = %e, "could not fetch leagues; using the configured or fallback league");
-            }
+        if (unassigned || self.league_store.list().await?.is_empty())
+            && let Err(e) = self.sync_leagues().await
+        {
+            warn!(error = %e, "could not fetch leagues; using the configured or fallback league");
         }
         if unassigned {
             self.assign_unassigned().await?;
@@ -241,10 +241,10 @@ impl RefreshPrices for ItemUseCase {
                 }
             }
         }
-        if items == 0 {
-            if let Some(e) = last_error {
-                return Err(e);
-            }
+        if items == 0
+            && let Some(e) = last_error
+        {
+            return Err(e);
         }
         self.events.publish(DomainEvent::PricesRefreshed);
         Ok(RefreshReport { items })
@@ -267,7 +267,7 @@ mod tests {
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
     use crate::port::outbound::pricing::{ExternalLeague, PricingError};
-    use crate::testing::{external as ext, FakePricing, MemItems, MemLeagues};
+    use crate::testing::{FakePricing, MemItems, MemLeagues, external as ext};
     use crate::usecase::league::LeagueUseCase;
 
     fn l(name: &str) -> League {
@@ -382,12 +382,13 @@ mod tests {
         )]));
         let standard = l("Standard");
         f.uc.ensure_prices(&standard).await.unwrap();
-        assert!(f
-            .items
-            .last_price_update(&standard)
-            .await
-            .unwrap()
-            .is_some());
+        assert!(
+            f.items
+                .last_price_update(&standard)
+                .await
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(f.events.take(), [DomainEvent::PricesRefreshed]);
         f.uc.ensure_prices(&standard).await.unwrap();
         assert!(f.events.take().is_empty(), "already priced");
@@ -439,12 +440,13 @@ mod tests {
             f.uc.refresh().await,
             Err(ItemServiceError::Pricing(PricingError::Unavailable(_)))
         ));
-        assert!(f
-            .items
-            .last_price_update(&League::standard())
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            f.items
+                .last_price_update(&League::standard())
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(f.events.take().is_empty());
     }
 

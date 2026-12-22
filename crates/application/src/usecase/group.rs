@@ -18,11 +18,11 @@ use crate::port::inbound::group::{
     ManageGroups, MemberView, QueryGroups,
 };
 use crate::port::inbound::league::QueryLeagues;
+use crate::port::outbound::RepoError;
 use crate::port::outbound::audit_repo::AuditRepository;
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::group_repo::GroupRepository;
 use crate::port::outbound::user_repo::UserRepository;
-use crate::port::outbound::RepoError;
 
 const AUDIT_PAGE_SIZE: u32 = 50;
 const UNKNOWN_USER: &str = "(unknown user)";
@@ -534,11 +534,12 @@ mod tests {
         ));
         let view = uc.view(&id, Some(&owner)).await.unwrap();
         assert_eq!(view.league.as_str(), "Standard");
-        assert!(view
-            .audit
-            .iter()
-            .any(|a| a.action == AuditAction::GroupLeagueChanged
-                && a.details.as_deref() == Some("Conquerors \u{2192} Standard")));
+        assert!(
+            view.audit
+                .iter()
+                .any(|a| a.action == AuditAction::GroupLeagueChanged
+                    && a.details.as_deref() == Some("Conquerors \u{2192} Standard"))
+        );
     }
 
     #[tokio::test]

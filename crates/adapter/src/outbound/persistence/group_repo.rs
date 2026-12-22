@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use sqlx::{AssertSqlSafe, SqliteConnection, SqlitePool};
 
-use poe_queue_application::port::outbound::group_repo::GroupRepository;
 use poe_queue_application::port::outbound::RepoError;
+use poe_queue_application::port::outbound::group_repo::GroupRepository;
 use poe_queue_domain::group::entity::Group;
 use poe_queue_domain::group::member::Membership;
 use poe_queue_domain::group::value::{GroupId, Role, Visibility};

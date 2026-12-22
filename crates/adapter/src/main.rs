@@ -36,10 +36,10 @@ async fn main() {
         }
     };
 
-    if let Some(dir) = config.database_dir() {
-        if let Err(e) = std::fs::create_dir_all(dir) {
-            tracing::warn!("could not create {}: {e}", dir.display());
-        }
+    if let Some(dir) = config.database_dir()
+        && let Err(e) = std::fs::create_dir_all(dir)
+    {
+        tracing::warn!("could not create {}: {e}", dir.display());
     }
 
     let pool = connect_database(&config.database_url)

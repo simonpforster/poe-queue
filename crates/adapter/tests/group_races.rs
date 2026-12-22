@@ -4,9 +4,9 @@ mod support;
 
 use std::sync::Arc;
 
-use reqwest::header::HeaderMap;
 use reqwest::StatusCode;
-use support::{location, session_cookie, spawn, spawn_with, TestApp, User, Via};
+use reqwest::header::HeaderMap;
+use support::{TestApp, User, Via, location, session_cookie, spawn, spawn_with};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_joins_all_count() {

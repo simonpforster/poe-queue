@@ -60,7 +60,7 @@ pub struct TradeLinkPriceRecord {
 #[async_trait]
 pub trait TradeLinkPriceRepository: Send + Sync {
     async fn find(&self, link: &TradeSearchLink)
-        -> Result<Option<TradeLinkPriceRecord>, RepoError>;
+    -> Result<Option<TradeLinkPriceRecord>, RepoError>;
     /// Batch lookup; links never searched are omitted.
     async fn find_many(
         &self,

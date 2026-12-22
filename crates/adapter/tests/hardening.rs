@@ -4,12 +4,12 @@ mod support;
 
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use reqwest::header::{HeaderMap, CACHE_CONTROL};
+use base64::engine::general_purpose::STANDARD;
 use reqwest::StatusCode;
+use reqwest::header::{CACHE_CONTROL, HeaderMap};
 use sha2::{Digest, Sha256};
-use support::{between, content_type, spawn, TestApp, Via, PASSWORD};
+use support::{PASSWORD, TestApp, Via, between, content_type, spawn};
 use tokio::sync::watch;
 use tower_sessions_sqlx_store::SqliteStore;
 
@@ -194,11 +194,12 @@ async fn login_fails_when_the_session_cannot_be_stored() {
         )
         .await;
     assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(res
-        .text()
-        .await
-        .unwrap()
-        .contains("Please try logging in again"));
+    assert!(
+        res.text()
+            .await
+            .unwrap()
+            .contains("Please try logging in again")
+    );
 }
 
 #[tokio::test]

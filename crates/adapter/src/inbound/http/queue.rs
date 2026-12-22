@@ -6,15 +6,15 @@
 
 use super::is_fixi;
 use askama::Template;
+use axum::Form;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::Form;
 use uuid::Uuid;
 
 use poe_queue_application::port::inbound::auth::AuthenticatedUser;
 use poe_queue_application::port::inbound::group::{GroupServiceError, QueryGroups};
-use poe_queue_application::port::inbound::item::{ItemView, SearchItems, MIN_QUERY_LEN};
+use poe_queue_application::port::inbound::item::{ItemView, MIN_QUERY_LEN, SearchItems};
 use poe_queue_application::port::inbound::league::QueryLeagues;
 use poe_queue_application::port::inbound::queue::{
     BoardView, EntryEdit, EntryView, ManageQueue, NewEntry, PurchasedShown, QueryQueue,
@@ -29,11 +29,11 @@ use poe_queue_domain::league::League;
 use poe_queue_domain::queue::error::QueueError;
 use poe_queue_domain::queue::value::{Destination, QueueItemId, QueueStatus};
 
-use super::crafting::{spawn_lookup, GemCraftNote};
-use super::error::{group_error_status, AppError};
+use super::crafting::{GemCraftNote, spawn_lookup};
+use super::error::{AppError, group_error_status};
 use super::item_icons::icon_ref;
-use super::items::{catalogue_icon_ref, exact_price, format_price, PriceTag};
-use super::pages::{render_template, GroupPage};
+use super::items::{PriceTag, catalogue_icon_ref, exact_price, format_price};
+use super::pages::{GroupPage, render_template};
 use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
@@ -428,7 +428,7 @@ async fn respond(
     let (status, error) = match result {
         Ok(()) => (StatusCode::OK, None),
         Err(e @ (QueueServiceError::GroupNotFound | QueueServiceError::Internal(_))) => {
-            return AppError::from(e).into_response()
+            return AppError::from(e).into_response();
         }
         Err(e) => (queue_error_status(&e), Some(e.to_string())),
     };
@@ -496,7 +496,7 @@ pub async fn add_entry(
                 "queue",
                 Err(QueueServiceError::ItemNotFound),
             )
-            .await
+            .await;
         }
     };
     let destination = match form.destination.as_str() {

@@ -1,14 +1,14 @@
 use std::time::Duration;
 
-use axum::extract::State;
-use axum::http::{header, StatusCode};
-use axum::response::{IntoResponse, Redirect, Response};
 use axum::Form;
+use axum::extract::State;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Redirect, Response};
 use tower_sessions::Session;
 
 use super::middleware::{clear_session, set_session_user};
-use super::pages::{safe_next, LoginPage, RegisterPage};
-use super::rate_limit::{rate_key, retry_message, ClientIp};
+use super::pages::{LoginPage, RegisterPage, safe_next};
+use super::rate_limit::{ClientIp, rate_key, retry_message};
 use crate::state::AppState;
 use poe_queue_application::port::inbound::auth::{
     AuthError, AuthenticateUser, LoginRequest, RegisterRequest, RegisterUser,

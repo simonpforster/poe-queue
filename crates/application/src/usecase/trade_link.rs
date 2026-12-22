@@ -13,11 +13,12 @@ use poe_queue_domain::trade::TradeSearchLink;
 use tracing::info;
 
 use super::entry_icon::remember_found;
-use super::trade_pricing::{self, asking_exalted, is_fresh, CachedSearch};
+use super::trade_pricing::{self, CachedSearch, asking_exalted, is_fresh};
 use crate::port::inbound::trade_link::{
     PriceTradeLinks, RefreshTradeLinkPrices, TradeLinkPrice, TradeLinkProblem,
     TradeLinkServiceError,
 };
+use crate::port::outbound::RepoError;
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
@@ -25,7 +26,6 @@ use crate::port::outbound::trade::{TradeError, TradeSearch};
 use crate::port::outbound::trade_link_price_repo::{
     LinkSearchOutcome, TradeLinkPriceRecord, TradeLinkPriceRepository,
 };
-use crate::port::outbound::RepoError;
 
 impl From<RepoError> for TradeLinkServiceError {
     fn from(e: RepoError) -> Self {

@@ -3,10 +3,10 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use sqlx::SqlitePool;
 
+use poe_queue_application::port::outbound::RepoError;
 use poe_queue_application::port::outbound::trade_link_price_repo::{
     LinkSearchOutcome, TradeLinkPriceRecord, TradeLinkPriceRepository,
 };
-use poe_queue_application::port::outbound::RepoError;
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::trade::TradeSearchLink;
 

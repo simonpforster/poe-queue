@@ -5,7 +5,7 @@ mod support;
 
 use poe_queue_adapter::build_app;
 use reqwest::StatusCode;
-use support::{between, config, spawn, TestApp, Via};
+use support::{TestApp, Via, between, config, spawn};
 
 /// What the price source would report: a running challenge league pair plus
 /// the permanent leagues.

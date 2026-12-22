@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use sqlx::SqlitePool;
 
-use poe_queue_application::port::outbound::league_repo::{KnownLeague, LeagueRepository};
 use poe_queue_application::port::outbound::RepoError;
+use poe_queue_application::port::outbound::league_repo::{KnownLeague, LeagueRepository};
 use poe_queue_domain::league::League;
 
 use super::db_err;

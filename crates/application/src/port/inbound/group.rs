@@ -81,7 +81,7 @@ pub enum LeaveOutcome {
 #[async_trait]
 pub trait QueryGroups: Send + Sync {
     async fn list_for_user(&self, user_id: &UserId)
-        -> Result<Vec<GroupSummary>, GroupServiceError>;
+    -> Result<Vec<GroupSummary>, GroupServiceError>;
     async fn view(
         &self,
         group_id: &GroupId,

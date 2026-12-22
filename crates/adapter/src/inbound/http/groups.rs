@@ -1,7 +1,7 @@
 use super::group_url;
+use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::Form;
 use uuid::Uuid;
 
 use poe_queue_application::port::inbound::auth::AuthenticatedUser;
@@ -11,7 +11,7 @@ use poe_queue_domain::group::value::{GroupId, Visibility};
 use poe_queue_domain::league::League;
 use poe_queue_domain::user::value::UserId;
 
-use super::error::{group_error_status, AppError};
+use super::error::{AppError, group_error_status};
 use super::pages::build_dashboard;
 use super::queue::group_error_page;
 use crate::state::AppState;

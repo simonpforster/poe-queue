@@ -9,11 +9,11 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, FromRequestParts};
-use axum::http::request::Parts;
 use axum::http::HeaderMap;
+use axum::http::request::Parts;
 
 use crate::state::AppState;
-use poe_queue_domain::user::value::{normalize_email, MAX_EMAIL_LEN};
+use poe_queue_domain::user::value::{MAX_EMAIL_LEN, normalize_email};
 
 /// Allows `limit` hits per key within any `window`.
 pub struct RateLimiter {

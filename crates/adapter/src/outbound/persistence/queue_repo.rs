@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use sqlx::SqlitePool;
 
-use poe_queue_application::port::outbound::queue_repo::QueueRepository;
 use poe_queue_application::port::outbound::RepoError;
+use poe_queue_application::port::outbound::queue_repo::QueueRepository;
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::item::value::PoeItemId;

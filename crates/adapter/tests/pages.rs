@@ -4,7 +4,7 @@
 mod support;
 
 use reqwest::StatusCode;
-use support::{spawn, Via};
+use support::{Via, spawn};
 
 /// The page's `<script>` tags that carry code, not a `src`.
 fn inline_scripts(html: &str) -> Vec<&str> {

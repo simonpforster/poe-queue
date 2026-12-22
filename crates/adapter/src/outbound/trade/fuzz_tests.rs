@@ -5,7 +5,7 @@ use std::io::Write;
 use base64::Engine;
 use proptest::prelude::*;
 use reqwest::header::HeaderMap;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use poe_queue_domain::item::icon::ItemIcon;
 

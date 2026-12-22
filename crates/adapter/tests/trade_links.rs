@@ -5,7 +5,7 @@
 mod support;
 
 use reqwest::StatusCode;
-use support::{spawn, TestApp, Via};
+use support::{TestApp, Via, spawn};
 
 const LEAGUE: &str = "Standard";
 /// A readable search id (a gzipped, base64url-encoded query). Searching it

@@ -116,7 +116,9 @@ mod tests {
             Ok(("Standard".into(), "H4sIAAAA_b-9".into()))
         );
         assert_eq!(
-            parse("https://www.pathofexile.com/trade2/search/poe2/HC%20Rise%20of%20the%20Abyssal/Ab3LSL5Fq"),
+            parse(
+                "https://www.pathofexile.com/trade2/search/poe2/HC%20Rise%20of%20the%20Abyssal/Ab3LSL5Fq"
+            ),
             Ok(("HC Rise of the Abyssal".into(), "Ab3LSL5Fq".into())),
             "the league is percent-decoded"
         );

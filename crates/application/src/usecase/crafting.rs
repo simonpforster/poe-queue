@@ -7,7 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use poe_queue_domain::crafting::gem::{
-    typical_buy_price, CorruptionRecipe, CraftInputPrices, GemKind, GemTarget, Verdict,
+    CorruptionRecipe, CraftInputPrices, GemKind, GemTarget, Verdict, typical_buy_price,
 };
 use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::item::entity::PoeItem;
@@ -16,17 +16,17 @@ use tracing::{info, warn};
 
 use super::entry_icon::remember_found;
 use super::item::DIVINE_API_ID;
-use super::trade_pricing::{self, asking_exalted, is_fresh, CachedSearch};
+use super::trade_pricing::{self, CachedSearch, asking_exalted, is_fresh};
 use crate::port::inbound::crafting::{
     BuyPrice, CompareGemCraft, CraftInput, CraftServiceError, GemCraftView, RefreshGemPrices,
     TradeLookup, TradeProblem,
 };
+use crate::port::outbound::RepoError;
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
 use crate::port::outbound::trade::{TradeError, TradeSearch};
-use crate::port::outbound::RepoError;
 
 /// Catalogue keys of the currency the recipe uses.
 const GEMCUTTERS_PRISM: &str = "gcp";

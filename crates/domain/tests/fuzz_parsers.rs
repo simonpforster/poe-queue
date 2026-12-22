@@ -3,8 +3,8 @@
 
 use poe_queue_domain::audit::value::AuditAction;
 use poe_queue_domain::crafting::gem::{
-    attempts_for_confidence, typical_buy_price, CorruptionRecipe, CraftInputPrices, GemTarget,
-    Verdict,
+    CorruptionRecipe, CraftInputPrices, GemTarget, Verdict, attempts_for_confidence,
+    typical_buy_price,
 };
 use poe_queue_domain::group::value::{Role, Visibility};
 use poe_queue_domain::item::category::ItemCategory;

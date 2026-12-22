@@ -16,12 +16,12 @@ use poe_queue_domain::queue::entity::QueueItem;
 use poe_queue_domain::trade::TradeSearchLink;
 
 use crate::port::inbound::entry_icon::{EntryIconError, KeepEntryIcons};
+use crate::port::outbound::RepoError;
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::gem_price_repo::GemPriceRepository;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
 use crate::port::outbound::trade_link_price_repo::TradeLinkPriceRepository;
-use crate::port::outbound::RepoError;
 
 impl From<RepoError> for EntryIconError {
     fn from(e: RepoError) -> Self {
@@ -63,10 +63,10 @@ impl EntryIconUseCase {
         let link = entry
             .trade_link()
             .and_then(|l| TradeSearchLink::parse(l).ok());
-        if let Some(link) = link {
-            if let Some(icon) = self.link_prices.find(&link).await?.and_then(|r| r.icon) {
-                return Ok(Some(icon));
-            }
+        if let Some(link) = link
+            && let Some(icon) = self.link_prices.find(&link).await?.and_then(|r| r.icon)
+        {
+            return Ok(Some(icon));
         }
         match entry.custom_name().and_then(GemTarget::from_entry_name) {
             Some(gem) => Ok(self
