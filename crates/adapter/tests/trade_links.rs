@@ -151,7 +151,7 @@ async fn entries_show_the_listed_items_image_and_unique_name() {
     let board = add_linked(&app, &alice, &group, "Chase belt", &link("belt")).await;
     assert!(
         board.contains(&format!(
-            r#"<img class="item-icon" src="{BELT_ICON}" alt="" width="32" height="32" loading="lazy">"#
+            r#"<img class="item-icon" src="{BELT_ICON}" alt="" width="64" height="64" loading="lazy">"#
         )),
         "{board}"
     );
