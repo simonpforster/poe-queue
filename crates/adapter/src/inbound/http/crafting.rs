@@ -1,6 +1,7 @@
 //! Craft versus buy for 21/20 gems (ADR 0011): the panel on the price check
 //! page, and the note on queue entries named like `Spark 21/20`.
 
+use crate::url::encode_component;
 use askama::Template;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
@@ -16,9 +17,9 @@ use poe_queue_domain::league::League;
 use poe_queue_domain::user::value::UserId;
 
 use super::error::AppError;
+use super::is_fixi;
 use super::items::{format_price, pick_league, PriceTag};
 use super::pages::render_template;
-use super::queue::is_fixi;
 use crate::state::AppState;
 
 pub struct InputRow {
@@ -107,21 +108,9 @@ fn verdict_row(v: &GemCraftView) -> Option<VerdictRow> {
 pub(crate) fn details_url(league: &League, target: &GemTarget) -> String {
     format!(
         "/items?gem={}&league={}",
-        encode_query(target.name()),
-        encode_query(league.as_str())
+        encode_component(target.name()),
+        encode_component(league.as_str())
     )
-}
-
-fn encode_query(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 impl From<GemCraftView> for GemCraftRow {
@@ -249,8 +238,8 @@ pub async fn gem_craft(
     if !is_fixi(&headers) {
         let url = format!(
             "/items?gem={}&league={}",
-            encode_query(params.gem.trim()),
-            encode_query(params.league.trim())
+            encode_component(params.gem.trim()),
+            encode_component(params.league.trim())
         );
         return Ok(Redirect::to(&url).into_response());
     }

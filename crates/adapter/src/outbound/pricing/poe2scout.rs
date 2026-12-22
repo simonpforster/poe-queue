@@ -17,6 +17,9 @@ use poe_queue_application::port::outbound::pricing::{
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
 
+// trade.rs imports this name; drop the alias once it uses `crate::url` directly.
+pub(crate) use crate::url::encode_component as encode_path_segment;
+
 const MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(500);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const USER_AGENT: &str = concat!("poe-queue/", env!("CARGO_PKG_VERSION"));
@@ -122,19 +125,6 @@ fn parse_items(raw: Vec<serde_json::Value>) -> Result<Vec<ExternalPricedItem>, P
         tracing::warn!(skipped, total, %error, "skipped malformed catalogue items");
     }
     Ok(items)
-}
-
-/// Percent-encode a URL path segment (league names contain spaces).
-pub(crate) fn encode_path_segment(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 #[derive(Deserialize)]

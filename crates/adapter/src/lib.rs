@@ -8,6 +8,7 @@ pub mod inbound;
 pub mod outbound;
 pub mod password;
 pub mod state;
+pub mod url;
 
 use std::str::FromStr;
 use std::sync::Arc;
