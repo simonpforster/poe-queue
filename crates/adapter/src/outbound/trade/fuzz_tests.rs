@@ -2,8 +2,12 @@
 
 use std::io::Write;
 
+use base64::Engine;
 use proptest::prelude::*;
-use serde_json::Value;
+use reqwest::header::HeaderMap;
+use serde_json::{json, Value};
+
+use poe_queue_domain::item::icon::ItemIcon;
 
 use super::*;
 
