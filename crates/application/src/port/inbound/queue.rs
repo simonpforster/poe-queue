@@ -88,6 +88,7 @@ impl EntryValue {
     /// The trade link's price; else the catalogue price; else, for a 21/20
     /// gem, the market price, then the expected craft cost (ADR 0011, 0012).
     /// `divine_rate` converts the trade link's price.
+    #[must_use]
     pub fn of(
         trade: Option<&TradeLinkPrice>,
         item: Option<&ItemView>,

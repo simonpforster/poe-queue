@@ -22,6 +22,7 @@ pub enum LinkSearchOutcome {
 }
 
 impl LinkSearchOutcome {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Priced => "priced",
@@ -31,6 +32,7 @@ impl LinkSearchOutcome {
         }
     }
 
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         [Self::Priced, Self::NoListings, Self::Expired, Self::NoRates]
             .into_iter()

@@ -76,18 +76,21 @@ impl QueueUseCase {
     }
 
     /// Show craft versus buy on entries named like `Spark 21/20`.
+    #[must_use]
     pub fn with_gem_craft(mut self, gem_craft: Arc<dyn CompareGemCraft>) -> Self {
         self.gem_craft = Some(gem_craft);
         self
     }
 
     /// Price entries from their trade links.
+    #[must_use]
     pub fn with_trade_links(mut self, trade_links: Arc<dyn PriceTradeLinks>) -> Self {
         self.trade_links = Some(trade_links);
         self
     }
 
     /// Keep the last known image on each entry.
+    #[must_use]
     pub fn with_icons(mut self, icons: Arc<dyn KeepEntryIcons>) -> Self {
         self.icons = Some(icons);
         self
@@ -188,8 +191,7 @@ impl QueueUseCase {
                 .await
                 .ok()
                 .flatten()
-                .map(|i| i.name().to_string())
-                .unwrap_or_else(|| UNKNOWN_ITEM.to_string()),
+                .map_or_else(|| UNKNOWN_ITEM.to_string(), |i| i.name().to_string()),
             None => UNKNOWN_ITEM.to_string(),
         }
     }

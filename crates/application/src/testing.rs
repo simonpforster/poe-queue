@@ -98,8 +98,7 @@ impl ItemRepository for MemItems {
         for item in items {
             let id = map
                 .get(item.api_id())
-                .map(|existing| existing.id().clone())
-                .unwrap_or_else(|| item.id().clone());
+                .map_or_else(|| item.id().clone(), |existing| existing.id().clone());
             let icon = match map.get(item.api_id()) {
                 Some(old) if item.icon_url().is_empty() => old.icon_url().to_string(),
                 _ => item.icon_url().to_string(),
@@ -251,7 +250,7 @@ impl PricingService for FakePricing {
     async fn fetch_leagues(&self) -> Result<Vec<ExternalLeague>, PricingError> {
         self.leagues
             .clone()
-            .map_err(|_| PricingError::Unavailable("down".into()))
+            .map_err(|()| PricingError::Unavailable("down".into()))
     }
     async fn fetch_catalogue(
         &self,

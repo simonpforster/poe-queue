@@ -129,6 +129,10 @@ impl ItemUseCase {
     /// the first groups get the right default league. Then, once after
     /// upgrading to per-league prices: groups and prices stored before then
     /// were in the default league of the time, so give them it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ItemServiceError`] when the league store fails.
     pub async fn prepare_leagues(&self) -> Result<(), ItemServiceError> {
         let unassigned = self.league_store.has_unassigned().await?;
         if (unassigned || self.league_store.list().await?.is_empty())
@@ -402,8 +406,8 @@ mod tests {
         )]));
         f.uc.refresh().await.unwrap();
         let league = l("Conquerors");
-        assert!(f.uc.search(&league, "d").await.unwrap().is_empty());
-        assert!(f.uc.search(&league, "   ").await.unwrap().is_empty());
+        assert_eq!(f.uc.search(&league, "d").await.unwrap(), Vec::new());
+        assert_eq!(f.uc.search(&league, "   ").await.unwrap(), Vec::new());
     }
 
     #[tokio::test]
@@ -447,7 +451,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(f.events.take().is_empty());
+        assert_eq!(f.events.take(), Vec::new());
     }
 
     #[tokio::test]
