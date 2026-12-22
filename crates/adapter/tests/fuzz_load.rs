@@ -36,7 +36,7 @@ async fn logins_do_not_stall_other_requests() {
         })
         .collect();
     let mut worst = Duration::ZERO;
-    while !logins.iter().all(|l| l.is_finished()) {
+    while !logins.iter().all(tokio::task::JoinHandle::is_finished) {
         let start = Instant::now();
         app.page("/healthz", None).await;
         worst = worst.max(start.elapsed());

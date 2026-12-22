@@ -10,7 +10,7 @@ pub mod user_repo;
 use poe_queue_application::port::outbound::RepoError;
 use poe_queue_domain::time::Timestamp;
 
-pub(crate) fn db_err(e: sqlx::Error) -> RepoError {
+pub(crate) fn db_err(e: &sqlx::Error) -> RepoError {
     RepoError::Database(e.to_string())
 }
 

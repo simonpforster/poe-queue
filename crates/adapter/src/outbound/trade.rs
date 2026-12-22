@@ -1,4 +1,4 @@
-//! Official PoE2 trade site client (ADR 0011): `POST /api/trade2/search`
+//! Official `PoE2` trade site client (ADR 0011): `POST /api/trade2/search`
 //! finds listings, `GET /api/trade2/fetch` reads the cheapest ones.
 //!
 //! The site's rate limits are strict and it locks out clients that exceed
@@ -12,6 +12,7 @@
 //! searched again with instant buyout listings only, cheapest first.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -40,7 +41,7 @@ use listings::{FetchResult, ItemData, SearchResult};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// The default pause between requests, whatever the limits allow.
 pub const DEFAULT_MIN_REQUEST_INTERVAL: Duration = Duration::from_secs(1);
-const GEM_NAMES_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+const GEM_NAMES_FOR: Duration = Duration::from_hours(24);
 /// How long a failure to load the gem names is remembered.
 const GEM_NAMES_RETRY: Duration = Duration::from_secs(30);
 /// The fetch endpoint takes at most 10 ids.
@@ -83,14 +84,18 @@ struct GemNames {
 
 impl PoeTradeClient {
     /// `contact` is added to the User-Agent, as GGG asks of API clients.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TradeError::Unavailable`] when the HTTP client can't be built.
     pub fn new(
-        base_url: String,
+        base_url: &str,
         contact: Option<&str>,
         min_interval: Duration,
     ) -> Result<Self, TradeError> {
         let mut agent = concat!("poe-queue/", env!("CARGO_PKG_VERSION")).to_string();
         if let Some(c) = contact {
-            agent.push_str(&format!(" (contact: {c})"));
+            let _ = write!(agent, " (contact: {c})");
         }
         let http = reqwest::Client::builder()
             .user_agent(agent)
@@ -252,8 +257,7 @@ impl TradeSearch for PoeTradeClient {
         let fetched = self
             .fetch_first(&found)
             .await?
-            .map(FetchResult::into_listings)
-            .unwrap_or_default();
+            .map_or_default(FetchResult::into_listings);
         Ok(GemListings {
             name,
             kind: fetched.kind,
@@ -280,8 +284,7 @@ impl TradeSearch for PoeTradeClient {
         let fetched = self
             .fetch_first(&found)
             .await?
-            .map(FetchResult::into_listings)
-            .unwrap_or_default();
+            .map_or_default(FetchResult::into_listings);
         Ok(SearchListings {
             total: found.total,
             listings: fetched.listings,
@@ -340,7 +343,7 @@ mod tests {
             }
         });
         let gap = Duration::from_millis(300);
-        let client = PoeTradeClient::new(base.clone(), None, gap).unwrap();
+        let client = PoeTradeClient::new(&base, None, gap).unwrap();
         let started = Instant::now();
         for _ in 0..3 {
             client
@@ -353,12 +356,8 @@ mod tests {
 
     #[test]
     fn link_categories_are_decoded_once_and_the_cache_stays_small() {
-        let client = PoeTradeClient::new(
-            "http://trade.test".into(),
-            None,
-            DEFAULT_MIN_REQUEST_INTERVAL,
-        )
-        .unwrap();
+        let client =
+            PoeTradeClient::new("http://trade.test", None, DEFAULT_MIN_REQUEST_INTERVAL).unwrap();
         let url =
             format!("https://www.pathofexile.com/trade2/search/poe2/Standard/{DIVINE_ORB_SEARCH}");
         let link = TradeSearchLink::parse(&url).unwrap();

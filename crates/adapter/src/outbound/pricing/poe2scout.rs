@@ -1,4 +1,4 @@
-//! PoE2 Scout client (https://api.poe2scout.com, spec at `/openapi/v1.json`).
+//! `PoE2` Scout client (<https://api.poe2scout.com>, spec at `/openapi/v1.json`).
 //!
 //! One request to `/poe2/Leagues/{league}/Items` returns every priced item in
 //! the league, with prices in Exalted Orbs. Requests are spaced at least
@@ -32,7 +32,10 @@ pub struct Poe2ScoutClient {
 }
 
 impl Poe2ScoutClient {
-    pub fn new(base_url: String) -> Result<Self, PricingError> {
+    /// # Errors
+    ///
+    /// Returns [`PricingError::Unavailable`] when the HTTP client can't be built.
+    pub fn new(base_url: &str) -> Result<Self, PricingError> {
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .timeout(REQUEST_TIMEOUT)
@@ -263,7 +266,10 @@ mod tests {
             parse_items(bad.to_vec()),
             Err(PricingError::InvalidResponse(_))
         ));
-        assert!(parse_items(vec![]).unwrap().is_empty());
+        assert_eq!(
+            parse_items(vec![]).unwrap(),
+            [] as [poe_queue_application::port::outbound::pricing::ExternalPricedItem; 0]
+        );
     }
 
     #[test]

@@ -35,7 +35,7 @@ pub fn spawn_price_refresh(
                     links.as_ref(),
                     icons.as_ref(),
                 )
-                .await
+                .await;
             }
             Ok(false) => {
                 tracing::info!("cached prices are fresh; skipping startup refresh");

@@ -207,7 +207,10 @@ async fn entries_move_between_lists() {
     assert_eq!(res.status(), StatusCode::OK);
     let board = res.text().await.unwrap();
     assert_eq!(list_names(&board, "queue-list"), ["Spare", "Alpha", "Beta"]);
-    assert!(list_names(&board, "staging-list").is_empty());
+    assert_eq!(
+        list_names(&board, "staging-list"),
+        [] as [std::string::String; 0]
+    );
 
     // Queue → purchased without JS: a redirect to that section.
     let res = app

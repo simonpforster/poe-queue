@@ -71,11 +71,9 @@ pub async fn error_pages(req: Request, next: Next) -> Response {
 
 fn title(status: StatusCode) -> &'static str {
     match status {
-        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => "That didn't work",
         StatusCode::UNAUTHORIZED => "Please log in",
-        StatusCode::FORBIDDEN => "Not allowed",
+        StatusCode::FORBIDDEN | StatusCode::METHOD_NOT_ALLOWED => "Not allowed",
         StatusCode::NOT_FOUND => "Page not found",
-        StatusCode::METHOD_NOT_ALLOWED => "Not allowed",
         StatusCode::CONFLICT => "That conflicts with something",
         StatusCode::TOO_MANY_REQUESTS => "Slow down",
         s if s.is_server_error() => "Something went wrong",

@@ -5,7 +5,7 @@ use std::time::Duration;
 use reqwest::header::HeaderMap;
 
 /// The longest pause taken from a response's headers, whatever they say.
-pub(super) const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+pub(super) const MAX_WAIT: Duration = Duration::from_hours(24);
 
 /// How long to pause an endpoint, from its rate-limit headers: e.g. rules
 /// `Ip`, limits `5:10:60,15:60:300` (max hits : window secs : penalty) and

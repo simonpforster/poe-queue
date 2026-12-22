@@ -48,7 +48,7 @@ impl IntoResponse for InvitePage {
 fn invite_path(code: &str) -> String {
     let code: String = code
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
+        .filter(char::is_ascii_alphanumeric)
         .take(32)
         .collect();
     format!("/invite/{}", code.to_ascii_lowercase())

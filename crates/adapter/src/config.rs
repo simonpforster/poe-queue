@@ -10,7 +10,7 @@ pub struct AppConfig {
     pub host: String,
     pub port: u16,
     pub poe2scout_url: String,
-    /// `None` uses the current softcore league reported by PoE2 Scout.
+    /// `None` uses the current softcore league reported by `PoE2` Scout.
     pub poe_league: Option<String>,
     pub price_refresh_minutes: u64,
     /// Mark the session cookie `Secure`. Browsers then only send it over HTTPS
@@ -35,6 +35,7 @@ pub struct AppConfig {
 impl AppConfig {
     /// The directory the SQLite file lives in, for a `sqlite:` URL that names
     /// a file in one.
+    #[must_use]
     pub fn database_dir(&self) -> Option<&std::path::Path> {
         let path = self.database_url.strip_prefix("sqlite:")?;
         let path = path.strip_prefix("//").unwrap_or(path);
@@ -47,6 +48,11 @@ impl AppConfig {
             .filter(|dir| !dir.as_os_str().is_empty())
     }
 
+    /// Reads settings from the environment.
+    ///
+    /// # Errors
+    ///
+    /// Returns the message for a setting that must not be guessed, see [`Self::from_lookup`].
     pub fn from_env() -> Result<Self, String> {
         Self::from_lookup(|key| std::env::var(key).ok())
     }
@@ -55,6 +61,10 @@ impl AppConfig {
     /// Invalid values fall back to their defaults with a warning, except those
     /// that must not be guessed: the port, and the security settings
     /// `COOKIE_SECURE` and `TRUSTED_PROXY_HOPS`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the message for an invalid port, `COOKIE_SECURE` or `TRUSTED_PROXY_HOPS`.
     pub fn from_lookup(var: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let set = |key: &str| {
             var(key)
@@ -112,6 +122,7 @@ impl AppConfig {
         })
     }
 
+    #[must_use]
     pub fn bind_addr(&self) -> String {
         format!("{}:{}", self.host, self.port)
     }

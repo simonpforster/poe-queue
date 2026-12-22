@@ -12,6 +12,7 @@ pub struct SqliteLeagueRepository {
 }
 
 impl SqliteLeagueRepository {
+    #[must_use]
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
@@ -24,11 +25,11 @@ fn league(name: &str) -> Result<League, RepoError> {
 #[async_trait]
 impl LeagueRepository for SqliteLeagueRepository {
     async fn replace_all(&self, leagues: &[KnownLeague]) -> Result<(), RepoError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let mut tx = self.pool.begin().await.map_err(|e| db_err(&e))?;
         sqlx::query("DELETE FROM leagues")
             .execute(&mut *tx)
             .await
-            .map_err(db_err)?;
+            .map_err(|e| db_err(&e))?;
         for (position, k) in leagues.iter().enumerate() {
             sqlx::query(
                 "INSERT INTO leagues (name, is_current, is_hardcore, position) VALUES (?, ?, ?, ?)
@@ -37,12 +38,12 @@ impl LeagueRepository for SqliteLeagueRepository {
             .bind(k.league.as_str())
             .bind(k.is_current)
             .bind(k.league.is_hardcore())
-            .bind(position as i64)
+            .bind(i64::try_from(position).unwrap_or(i64::MAX))
             .execute(&mut *tx)
             .await
-            .map_err(db_err)?;
+            .map_err(|e| db_err(&e))?;
         }
-        tx.commit().await.map_err(db_err)
+        tx.commit().await.map_err(|e| db_err(&e))
     }
 
     async fn list(&self) -> Result<Vec<KnownLeague>, RepoError> {
@@ -50,7 +51,7 @@ impl LeagueRepository for SqliteLeagueRepository {
             sqlx::query_as("SELECT name, is_current FROM leagues ORDER BY position")
                 .fetch_all(&self.pool)
                 .await
-                .map_err(db_err)?;
+                .map_err(|e| db_err(&e))?;
         rows.into_iter()
             .map(|(name, is_current)| {
                 Ok(KnownLeague {
@@ -67,7 +68,7 @@ impl LeagueRepository for SqliteLeagueRepository {
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| db_err(&e))?;
         names.iter().map(|n| league(n)).collect()
     }
 
@@ -78,29 +79,29 @@ impl LeagueRepository for SqliteLeagueRepository {
         )
         .fetch_one(&self.pool)
         .await
-        .map_err(db_err)
+        .map_err(|e| db_err(&e))
     }
 
     async fn assign_unassigned(&self, league: &League) -> Result<u64, RepoError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let mut tx = self.pool.begin().await.map_err(|e| db_err(&e))?;
         let groups = sqlx::query("UPDATE groups SET league = ? WHERE league = ''")
             .bind(league.as_str())
             .execute(&mut *tx)
             .await
-            .map_err(db_err)?
+            .map_err(|e| db_err(&e))?
             .rows_affected();
         // A price already stored for that league wins over the old one.
         let prices = sqlx::query("UPDATE OR IGNORE item_prices SET league = ? WHERE league = ''")
             .bind(league.as_str())
             .execute(&mut *tx)
             .await
-            .map_err(db_err)?
+            .map_err(|e| db_err(&e))?
             .rows_affected();
         sqlx::query("DELETE FROM item_prices WHERE league = ''")
             .execute(&mut *tx)
             .await
-            .map_err(db_err)?;
-        tx.commit().await.map_err(db_err)?;
+            .map_err(|e| db_err(&e))?;
+        tx.commit().await.map_err(|e| db_err(&e))?;
         Ok(groups + prices)
     }
 }

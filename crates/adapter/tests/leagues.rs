@@ -26,7 +26,7 @@ async fn seed_leagues(app: &TestApp) {
         .bind(name)
         .bind(current)
         .bind(hc)
-        .bind(i as i64)
+        .bind(i64::try_from(i).unwrap())
         .execute(&app.db)
         .await
         .unwrap();
@@ -236,7 +236,10 @@ async fn groups_from_before_leagues_get_the_default_league_once_known() {
     build_app(&config("sqlite::memory:"), app.db.clone())
         .await
         .unwrap();
-    assert_eq!(leagues(app.db.clone()).await, ("".into(), ("".into(), 7.0)));
+    assert_eq!(
+        leagues(app.db.clone()).await,
+        (String::new(), (String::new(), 7.0))
+    );
     let page = app.page(&format!("/groups/{group}"), Some(&alice)).await;
     assert!(page.contains(r#"title="Prices are from this league">Standard<"#));
 

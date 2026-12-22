@@ -9,7 +9,7 @@ use poe_queue_adapter::config::AppConfig;
 use poe_queue_adapter::inbound::jobs;
 use poe_queue_adapter::{build_app, connect_database};
 
-const SESSION_CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const SESSION_CLEANUP_INTERVAL: Duration = Duration::from_hours(1);
 
 /// Cloud Run allows 10 seconds between SIGTERM and SIGKILL; leave time to
 /// close the database after open requests finish.

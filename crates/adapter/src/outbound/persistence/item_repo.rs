@@ -25,6 +25,7 @@ pub struct SqliteItemRepository {
 }
 
 impl SqliteItemRepository {
+    #[must_use]
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
@@ -58,7 +59,7 @@ impl ItemRepository for SqliteItemRepository {
         league: &League,
         items: &[PoeItem],
     ) -> Result<usize, RepoError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let mut tx = self.pool.begin().await.map_err(|e| db_err(&e))?;
         for item in items {
             // Existing items keep their id; RETURNING gives whichever id is stored.
             let id: String = sqlx::query_scalar(
@@ -84,7 +85,7 @@ impl ItemRepository for SqliteItemRepository {
             .bind(to_db_string(*item.cached_at()))
             .fetch_one(&mut *tx)
             .await
-            .map_err(db_err)?;
+            .map_err(|e| db_err(&e))?;
 
             match (item.current_price(), item.last_price_update()) {
                 (Some(price), Some(at)) => {
@@ -101,7 +102,7 @@ impl ItemRepository for SqliteItemRepository {
                     .bind(to_db_string(*at))
                     .execute(&mut *tx)
                     .await
-                    .map_err(db_err)?;
+                    .map_err(|e| db_err(&e))?;
                 }
                 // No longer priced in this league: drop the old price.
                 _ => {
@@ -110,11 +111,11 @@ impl ItemRepository for SqliteItemRepository {
                         .bind(league.as_str())
                         .execute(&mut *tx)
                         .await
-                        .map_err(db_err)?;
+                        .map_err(|e| db_err(&e))?;
                 }
             }
         }
-        tx.commit().await.map_err(db_err)?;
+        tx.commit().await.map_err(|e| db_err(&e))?;
         Ok(items.len())
     }
 
@@ -140,7 +141,7 @@ impl ItemRepository for SqliteItemRepository {
         .bind(limit)
         .fetch_all(&self.pool)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| db_err(&e))?;
         rows.into_iter().map(ItemRow::into_entity).collect()
     }
 
@@ -151,7 +152,7 @@ impl ItemRepository for SqliteItemRepository {
             .bind(id.as_uuid().to_string())
             .fetch_optional(&self.pool)
             .await
-            .map_err(db_err)?
+            .map_err(|e| db_err(&e))?
             .map(ItemRow::into_entity)
             .transpose()
     }
@@ -161,7 +162,7 @@ impl ItemRepository for SqliteItemRepository {
             .bind("")
             .fetch_all(&self.pool)
             .await
-            .map_err(db_err)?
+            .map_err(|e| db_err(&e))?
             .into_iter()
             .map(ItemRow::into_entity)
             .collect()
@@ -187,7 +188,7 @@ impl ItemRepository for SqliteItemRepository {
         for id in ids {
             query = query.bind(id.as_uuid().to_string());
         }
-        let rows = query.fetch_all(&self.pool).await.map_err(db_err)?;
+        let rows = query.fetch_all(&self.pool).await.map_err(|e| db_err(&e))?;
         rows.into_iter()
             .map(|r| r.into_entity().map(|i| (i.id().clone(), i)))
             .collect()
@@ -203,7 +204,7 @@ impl ItemRepository for SqliteItemRepository {
             .bind(api_id)
             .fetch_optional(&self.pool)
             .await
-            .map_err(db_err)?
+            .map_err(|e| db_err(&e))?
             .map(ItemRow::into_entity)
             .transpose()
     }
@@ -228,7 +229,7 @@ impl ItemRepository for SqliteItemRepository {
         for id in api_ids {
             query = query.bind(id);
         }
-        let rows = query.fetch_all(&self.pool).await.map_err(db_err)?;
+        let rows = query.fetch_all(&self.pool).await.map_err(|e| db_err(&e))?;
         rows.into_iter()
             .map(|r| r.into_entity().map(|i| (i.api_id().to_string(), i)))
             .collect()
@@ -240,7 +241,7 @@ impl ItemRepository for SqliteItemRepository {
                 .bind(league.as_str())
                 .fetch_one(&self.pool)
                 .await
-                .map_err(db_err)?;
+                .map_err(|e| db_err(&e))?;
         latest.as_deref().map(parse_db_string).transpose()
     }
 }
@@ -268,9 +269,7 @@ impl ItemRow {
             self.base_type,
             self.category,
             // Rows from before icons were checked on the way in.
-            ItemIcon::parse(&self.icon_url)
-                .map(|_| self.icon_url)
-                .unwrap_or_default(),
+            ItemIcon::parse(&self.icon_url).map_or_default(|_| self.icon_url),
             self.price_exalted.map(Price::exalted),
             self.is_currency,
             self.price_updated_at

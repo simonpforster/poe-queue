@@ -46,7 +46,7 @@ async fn odd_searches_match_nothing() {
         "__".into(),
     ] {
         let page = app.page(&format!("/items?q={q}"), None).await;
-        assert!(!page.contains("<strong>Divine Orb</strong>"), "{:.20}", q);
+        assert!(!page.contains("<strong>Divine Orb</strong>"), "{q:.20}");
     }
 }
 

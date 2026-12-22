@@ -22,6 +22,7 @@ pub struct GroupBroadcaster {
 }
 
 impl GroupBroadcaster {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -29,7 +30,7 @@ impl GroupBroadcaster {
     pub fn subscribe(&self, group_id: &GroupId) -> broadcast::Receiver<DomainEvent> {
         self.channels
             .lock()
-            .expect("broadcaster lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(group_id.clone())
             .or_insert_with(|| broadcast::channel(CHANNEL_CAPACITY).0)
             .subscribe()
@@ -43,7 +44,10 @@ impl GroupBroadcaster {
 
 impl EventPublisher for GroupBroadcaster {
     fn publish(&self, event: DomainEvent) {
-        let mut channels = self.channels.lock().expect("broadcaster lock poisoned");
+        let mut channels = self
+            .channels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match event.group_id() {
             Some(group_id) => {
                 let Some(tx) = channels.get(group_id) else {

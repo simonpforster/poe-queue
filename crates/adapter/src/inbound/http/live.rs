@@ -149,7 +149,7 @@ async fn run(
                 break;
             }
             _ = ping.tick() => {
-                if socket.send(Message::Ping(Default::default())).await.is_err() {
+                if socket.send(Message::Ping(axum::body::Bytes::default())).await.is_err() {
                     break;
                 }
             }
@@ -187,7 +187,7 @@ async fn render(
         league: view.league.clone(),
     };
     let mut live = GroupLive::from_view(view, viewer, BoardRows::from_view(board, None));
-    live.invite_base = state.invite_base.clone();
+    live.invite_base.clone_from(&state.invite_base);
     let html = live.render().map_err(|e| {
         tracing::error!("template render error: {e}");
         AppError(StatusCode::INTERNAL_SERVER_ERROR, "render error".into())

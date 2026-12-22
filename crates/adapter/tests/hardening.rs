@@ -157,7 +157,10 @@ async fn versioned_static_files_are_cached_for_good() {
             "public, max-age=31536000, immutable",
             "{url}"
         );
-        let expected = if name.ends_with(".svg") {
+        let expected = if std::path::Path::new(&name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+        {
             "image/svg+xml"
         } else {
             "text/javascript"

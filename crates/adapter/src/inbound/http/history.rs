@@ -63,6 +63,10 @@ pub struct ActivityFragment {
 }
 
 /// `GET /groups/{id}/purchased`: every purchased entry, newest first.
+///
+/// # Errors
+///
+/// Returns an [`AppError`] when the viewer can't see the group or rendering fails.
 pub async fn purchased_page(
     State(state): State<AppState>,
     user: Option<Extension<AuthenticatedUser>>,
@@ -94,6 +98,10 @@ pub async fn purchased_page(
 
 /// `GET /groups/{id}/entries/{entry}/edit`: the edit form, loaded when a
 /// member opens Edit (a fragment for JS, its own page without).
+///
+/// # Errors
+///
+/// Returns an [`AppError`] when the entry isn't found, can't be edited by the viewer, or rendering fails.
 pub async fn edit_form(
     State(state): State<AppState>,
     Extension(user): Extension<AuthenticatedUser>,
@@ -127,6 +135,10 @@ pub async fn edit_form(
 
 /// `GET /groups/{id}/activity`: the activity card for fixi (the group page
 /// loads it after first paint), or a page of its own without JavaScript.
+///
+/// # Errors
+///
+/// Returns an [`AppError`] when the viewer can't see the group or rendering fails.
 pub async fn activity(
     State(state): State<AppState>,
     user: Option<Extension<AuthenticatedUser>>,

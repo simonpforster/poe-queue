@@ -234,8 +234,8 @@ async fn an_image_survives_a_league_change_and_a_new_name() {
             "INSERT INTO leagues (name, is_current, is_hardcore, position) VALUES (?, 0, ?, ?)",
         )
         .bind(league)
-        .bind(i as i64)
-        .bind(i as i64)
+        .bind(i64::try_from(i).unwrap())
+        .bind(i64::try_from(i).unwrap())
         .execute(&app.db)
         .await
         .unwrap();

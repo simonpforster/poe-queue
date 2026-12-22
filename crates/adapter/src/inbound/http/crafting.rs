@@ -119,11 +119,7 @@ impl From<GemCraftView> for GemCraftRow {
         let e = v.estimate;
         Self {
             target: v.target.to_string(),
-            icon_url: v
-                .icon
-                .as_ref()
-                .map(|i| i.as_str().to_string())
-                .unwrap_or_default(),
+            icon_url: v.icon.as_ref().map_or_default(|i| i.as_str().to_string()),
             kind: v.kind.as_str(),
             chance: format!("1 in {}", count(1.0 / v.recipe.success_chance)),
             inputs: v
@@ -192,9 +188,7 @@ pub(crate) async fn panel(
         });
     }
     // Accept "Spark 21/20" as well as "Spark".
-    let target = GemTarget::from_entry_name(&gem)
-        .map(Ok)
-        .unwrap_or_else(|| GemTarget::new(&gem));
+    let target = GemTarget::from_entry_name(&gem).map_or_else(|| GemTarget::new(&gem), Ok);
     let Ok(target) = target else {
         return Ok(GemCraftPanel {
             gem,
@@ -230,6 +224,10 @@ pub struct GemCraftParams {
 
 /// `GET /items/gem-craft?gem=&league=`: the panel fragment for fixi; plain
 /// requests go to the price check page, which renders the panel open.
+///
+/// # Errors
+///
+/// Returns an [`AppError`] when the price lookup or rendering fails.
 pub async fn gem_craft(
     State(state): State<AppState>,
     headers: HeaderMap,

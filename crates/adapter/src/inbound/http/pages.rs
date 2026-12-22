@@ -88,6 +88,7 @@ pub struct NextParam {
 
 /// Accept `next` only as an invite path (`/invite/<letters and digits>`), so
 /// it can never send anyone to another site or anywhere unexpected.
+#[must_use]
 pub fn safe_next(next: Option<&str>) -> Option<String> {
     let code = next?.strip_prefix("/invite/")?;
     let valid =
@@ -109,6 +110,11 @@ pub async fn register_page(Query(q): Query<NextParam>) -> RegisterPage {
     }
 }
 
+/// Gathers the dashboard for `user`.
+///
+/// # Errors
+///
+/// Returns an [`AppError`] when the group list can't be loaded.
 pub async fn build_dashboard(
     state: &AppState,
     user: AuthenticatedUser,
@@ -137,6 +143,11 @@ pub async fn build_dashboard(
     })
 }
 
+/// Renders the dashboard.
+///
+/// # Errors
+///
+/// Returns an [`AppError`] when it can't be built or rendered.
 pub async fn dashboard_page(
     State(state): State<AppState>,
     Extension(user): Extension<AuthenticatedUser>,
@@ -196,6 +207,7 @@ pub struct AuditRow {
 }
 
 impl GroupPage {
+    #[must_use]
     pub fn from_view(
         view: GroupView,
         user: Option<AuthenticatedUser>,
@@ -248,6 +260,7 @@ pub struct GroupLive {
 }
 
 impl GroupLive {
+    #[must_use]
     pub fn from_view(view: GroupView, viewer: Option<&UserId>, board: BoardRows) -> Self {
         Self {
             id: view.id.as_uuid().to_string(),

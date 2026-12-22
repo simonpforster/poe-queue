@@ -19,6 +19,7 @@ pub struct SqliteGroupRepository {
 }
 
 impl SqliteGroupRepository {
+    #[must_use]
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
@@ -28,7 +29,7 @@ impl SqliteGroupRepository {
             .bind(value)
             .fetch_optional(&self.pool)
             .await
-            .map_err(db_err)?;
+            .map_err(|e| db_err(&e))?;
         match row {
             Some(row) => Ok(self.hydrate(vec![row]).await?.pop()),
             None => Ok(None),
@@ -50,7 +51,7 @@ impl SqliteGroupRepository {
         for row in &rows {
             query = query.bind(&row.id);
         }
-        let member_rows = query.fetch_all(&self.pool).await.map_err(db_err)?;
+        let member_rows = query.fetch_all(&self.pool).await.map_err(|e| db_err(&e))?;
 
         let mut members: HashMap<String, Vec<Membership>> = HashMap::new();
         for m in member_rows {
@@ -84,7 +85,7 @@ impl SqliteGroupRepository {
 impl GroupRepository for SqliteGroupRepository {
     async fn create(&self, group: &Group) -> Result<(), RepoError> {
         let id = group.id().as_uuid().to_string();
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let mut tx = self.pool.begin().await.map_err(|e| db_err(&e))?;
 
         sqlx::query(
             "INSERT INTO groups (id, name, invite_code, visibility, league, created_at)
@@ -98,15 +99,15 @@ impl GroupRepository for SqliteGroupRepository {
         .bind(to_db_string(*group.created_at()))
         .execute(&mut *tx)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| db_err(&e))?;
         insert_members(&mut tx, group).await?;
 
-        tx.commit().await.map_err(db_err)
+        tx.commit().await.map_err(|e| db_err(&e))
     }
 
     async fn save(&self, group: &Group) -> Result<(), RepoError> {
         let id = group.id().as_uuid().to_string();
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let mut tx = self.pool.begin().await.map_err(|e| db_err(&e))?;
 
         let updated = sqlx::query(
             "UPDATE groups SET name = ?, invite_code = ?, visibility = ?, league = ?
@@ -119,7 +120,7 @@ impl GroupRepository for SqliteGroupRepository {
         .bind(&id)
         .execute(&mut *tx)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| db_err(&e))?;
         if updated.rows_affected() == 0 {
             return Err(RepoError::NotFound);
         }
@@ -129,11 +130,11 @@ impl GroupRepository for SqliteGroupRepository {
             .bind(&id)
             .execute(&mut *tx)
             .await
-            .map_err(db_err)?;
+            .map_err(|e| db_err(&e))?;
 
         insert_members(&mut tx, group).await?;
 
-        tx.commit().await.map_err(db_err)
+        tx.commit().await.map_err(|e| db_err(&e))
     }
 
     async fn find_by_id(&self, id: &GroupId) -> Result<Option<Group>, RepoError> {
@@ -162,7 +163,7 @@ impl GroupRepository for SqliteGroupRepository {
         .bind(user_id.as_uuid().to_string())
         .fetch_all(&self.pool)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| db_err(&e))?;
         self.hydrate(rows).await
     }
 
@@ -171,7 +172,7 @@ impl GroupRepository for SqliteGroupRepository {
             .bind(id.as_uuid().to_string())
             .execute(&self.pool)
             .await
-            .map_err(db_err)?;
+            .map_err(|e| db_err(&e))?;
         Ok(())
     }
 }
@@ -188,7 +189,7 @@ async fn insert_members(conn: &mut SqliteConnection, group: &Group) -> Result<()
         .bind(to_db_string(*m.joined_at()))
         .execute(&mut *conn)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| db_err(&e))?;
     }
     Ok(())
 }

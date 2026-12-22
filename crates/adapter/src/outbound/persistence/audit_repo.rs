@@ -16,6 +16,7 @@ pub struct SqliteAuditRepository {
 }
 
 impl SqliteAuditRepository {
+    #[must_use]
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
@@ -36,7 +37,7 @@ impl AuditRepository for SqliteAuditRepository {
         .bind(to_db_string(*entry.created_at()))
         .execute(&self.pool)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| db_err(&e))?;
         Ok(())
     }
 
@@ -55,7 +56,7 @@ impl AuditRepository for SqliteAuditRepository {
         .bind(limit)
         .fetch_all(&self.pool)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| db_err(&e))?;
 
         rows.into_iter()
             .map(|r| {
