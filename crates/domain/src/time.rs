@@ -39,6 +39,19 @@ pub fn to_db_string(ts: Timestamp) -> String {
     out
 }
 
+/// Whole seconds since the Unix epoch, for compact storage.
+#[must_use]
+pub fn to_unix_seconds(ts: Timestamp) -> i64 {
+    ts.unix_timestamp()
+}
+
+/// # Errors
+///
+/// Returns [`ParseTimestampError`] when `secs` is out of range.
+pub fn from_unix_seconds(secs: i64) -> Result<Timestamp, ParseTimestampError> {
+    OffsetDateTime::from_unix_timestamp(secs).map_err(|e| ParseTimestampError(e.to_string()))
+}
+
 /// The audit log's human-readable form, in UTC.
 #[must_use]
 pub fn to_display_string(ts: Timestamp) -> String {
@@ -127,6 +140,13 @@ mod tests {
         let written = strings.clone();
         strings.sort();
         assert_eq!(strings, written);
+    }
+
+    #[test]
+    fn unix_seconds_round_trip() {
+        assert_eq!(from_unix_seconds(T).unwrap(), at(T, 0));
+        assert_eq!(to_unix_seconds(at(T, 999_000_000)), T);
+        assert!(from_unix_seconds(i64::MAX).is_err());
     }
 
     #[test]

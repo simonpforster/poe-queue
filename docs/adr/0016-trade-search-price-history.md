@@ -52,7 +52,7 @@ The recording sits in `TradeLinkPriceUseCase::search`, right after the outcome i
 | `divine_exalted` | the league's divine rate in exalted at that moment, so a chart can show either unit |
 | `asks` | the 5 asking prices the median came from, as amount and currency as listed |
 
-`asks` lets any point be converted again later, including `no_rates` points once rates exist. They are the 5 cheapest after conversion, the same set `typical_buy_price` uses. To get them, `asking_exalted` returns each converted price together with its listing, and the use case takes the 5 cheapest of those; the median is unchanged.
+`asks` (a list of amount and currency, the same `TradeListing` the trade client returns) lets any point be converted again later, including `no_rates` points once rates exist. They are the 5 cheapest after conversion, the same set `typical_buy_price` uses. To get them, `asking_exalted` returns each converted price together with its listing, and the use case takes the 5 cheapest of those; the median is unchanged.
 
 ### By outcome
 
@@ -68,7 +68,7 @@ Transient errors already return before anything is saved in `search`, and keep d
 
 ### Expired searches
 
-When the site no longer knows a search id, the point marking the end is recorded once. Then the sweep skips that search: it filters out links whose cached row is `expired`. An interactive lookup of the link (an entry added or edited with it) still searches once, once its cache window has passed, which is what "re-resolving" means here. If it is still expired no new point is recorded; if not, the series continues from there.
+When the site no longer knows a search id, the point marking the end is recorded once, with no prices and no divine rate. Whether a search was already expired is read from the series' newest point, not the cache row, so a link that expired before the history existed still gets its end point; if that lookup fails, the search is taken as not expired. The sweep skips searches whose cached row is `expired`. An interactive lookup of the link (an entry added or edited with it) still searches once, once its cache window has passed, which is what "re-resolving" means here. If it is still expired no new point is recorded; if not, the series continues from there.
 
 ### Untracked searches
 
@@ -114,10 +114,10 @@ About 95 bytes a point with `asks`, about 50 without. At the default 15 minute c
 A new outbound port in the application crate, `PriceHistoryRepository`, kept apart from `TradeLinkPriceRepository` because it is generic over the source:
 
 - `record(&PricePoint)`: finds or creates the series and inserts the point.
-- `series(&SeriesKey, since: Timestamp) -> Vec<PricePoint>`, in time order.
-- `series_many(&[SeriesKey], since)`, so a board of entries makes one query, as `find_many` does for prices.
+- `latest(&SeriesKey) -> Option<PricePoint>`: the newest point, used to tell whether a search already ended.
+- `series(&SeriesKey, since: Timestamp) -> Vec<PricePoint>`, in time order, for the chart.
 
-`PricePoint`, `PricedAsk` and `SeriesKey` are plain types in the domain crate; the SQLite adapter lives beside `trade_link_price_repo.rs`. The use case holds the port and records after `prices.save`.
+`PricePoint`, `SeriesKey` and `PriceSource` live in the port's module (`price_history_repo.rs`), beside `LinkSearchOutcome` which they use, not in the domain crate. There is no separate ask type: the asks are the trade client's `TradeListing`. A batch `series_many`, one query for a board of entries, is left to the display PR, which needs it. The SQLite adapter lives beside `trade_link_price_repo.rs`. The use case takes the port in its constructor, and records after `prices.save`; a failed write is logged and doesn't undo the price.
 
 ### Display
 

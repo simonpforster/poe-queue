@@ -6,14 +6,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use poe_queue_domain::crafting::market::typical_buy_price;
+use poe_queue_domain::crafting::market::{BUY_PRICE_LISTINGS, typical_buy_price};
 use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::time::{Duration, Timestamp, now};
 use poe_queue_domain::trade::TradeSearchLink;
-use tracing::info;
+use tracing::{info, warn};
 
 use super::entry_icon::remember_found;
-use super::trade_pricing::{self, CachedSearch, asking_exalted};
+use super::trade_pricing::{self, CachedSearch, divine_rate, priced_listings};
 use crate::port::inbound::trade_link::{
     PriceTradeLinks, RefreshTradeLinkPrices, TradeLinkPrice, TradeLinkProblem,
     TradeLinkServiceError,
@@ -21,8 +21,9 @@ use crate::port::inbound::trade_link::{
 use crate::port::outbound::RepoError;
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::item_repo::ItemRepository;
+use crate::port::outbound::price_history_repo::{PriceHistoryRepository, PricePoint, SeriesKey};
 use crate::port::outbound::queue_repo::QueueRepository;
-use crate::port::outbound::trade::{TradeError, TradePriority, TradeSearch};
+use crate::port::outbound::trade::{TradeError, TradeListing, TradePriority, TradeSearch};
 use crate::port::outbound::trade_link_price_repo::{
     LinkSearchOutcome, TradeLinkPriceRecord, TradeLinkPriceRepository,
 };
@@ -33,12 +34,23 @@ impl From<RepoError> for TradeLinkServiceError {
     }
 }
 
+/// How the cached searches are reused and refreshed.
+#[derive(Debug, Clone, Copy)]
+pub struct RefreshPolicy {
+    /// How long a search is reused before searching again.
+    pub cache_for: Duration,
+    /// Most searches of one scheduled refresh.
+    pub sweep_limit: usize,
+}
+
 pub struct TradeLinkPriceUseCase {
     items: Arc<dyn ItemRepository>,
     prices: Arc<dyn TradeLinkPriceRepository>,
     trade: Arc<dyn TradeSearch>,
     queues: Arc<dyn QueueRepository>,
     events: Arc<dyn EventPublisher>,
+    /// Where each search's outcome is also written down (ADR 0016).
+    history: Arc<dyn PriceHistoryRepository>,
     /// How long a search is reused before searching again.
     cache_for: Duration,
     /// Most searches of one scheduled refresh.
@@ -49,11 +61,11 @@ impl TradeLinkPriceUseCase {
     pub fn new(
         items: Arc<dyn ItemRepository>,
         prices: Arc<dyn TradeLinkPriceRepository>,
+        history: Arc<dyn PriceHistoryRepository>,
         trade: Arc<dyn TradeSearch>,
         queues: Arc<dyn QueueRepository>,
         events: Arc<dyn EventPublisher>,
-        cache_for: Duration,
-        sweep_limit: usize,
+        policy: RefreshPolicy,
     ) -> Self {
         Self {
             items,
@@ -61,8 +73,9 @@ impl TradeLinkPriceUseCase {
             trade,
             queues,
             events,
-            cache_for,
-            sweep_limit,
+            history,
+            cache_for: policy.cache_for,
+            sweep_limit: policy.sweep_limit,
         }
     }
 
@@ -79,23 +92,41 @@ impl TradeLinkPriceUseCase {
             Ok(f) => (f.icon.clone(), f.unique_name.clone()),
             Err(_) => (None, None),
         };
-        let (outcome, price_exalted, listings) = match found {
-            Ok(found) if found.listings.is_empty() => (LinkSearchOutcome::NoListings, None, 0),
+        let mut market = Market::default();
+        let (outcome, listings) = match found {
+            Ok(found) if found.listings.is_empty() => (LinkSearchOutcome::NoListings, 0),
             // Listings in a league whose currency we have no prices for
             // would be guesses; say so instead.
             Ok(found) if self.items.last_price_update(league).await?.is_none() => {
-                (LinkSearchOutcome::NoRates, None, found.total)
+                market.asks = cheapest_asks(&found.listings);
+                (LinkSearchOutcome::NoRates, found.total)
             }
             Ok(found) => {
-                let asking = asking_exalted(self.items.as_ref(), league, &found.listings).await?;
-                match typical_buy_price(&asking) {
-                    Some(p) => (LinkSearchOutcome::Priced, Some(p), found.total),
-                    None => (LinkSearchOutcome::NoRates, None, found.total),
-                }
+                let mut priced =
+                    priced_listings(self.items.as_ref(), league, &found.listings).await?;
+                priced.retain(|(p, _)| p.is_finite() && *p > 0.0);
+                priced.sort_by(|a, b| a.0.total_cmp(&b.0));
+                market.cheapest = priced.first().map(|(p, _)| *p);
+                priced.truncate(BUY_PRICE_LISTINGS);
+                // The median is taken from the very listings kept as asks.
+                let exalted: Vec<f64> = priced.iter().map(|(p, _)| *p).collect();
+                market.median = typical_buy_price(&exalted);
+                market.asks = if market.median.is_some() {
+                    priced.into_iter().map(|(_, l)| l).collect()
+                } else {
+                    cheapest_asks(&found.listings)
+                };
+                let outcome = if market.median.is_some() {
+                    LinkSearchOutcome::Priced
+                } else {
+                    LinkSearchOutcome::NoRates
+                };
+                (outcome, found.total)
             }
-            Err(TradeError::SearchExpired) => (LinkSearchOutcome::Expired, None, 0),
+            Err(TradeError::SearchExpired) => (LinkSearchOutcome::Expired, 0),
             Err(e) => return Ok(Err(e)),
         };
+        let price_exalted = market.median;
         let record = TradeLinkPriceRecord {
             link: link.clone(),
             outcome,
@@ -113,9 +144,66 @@ impl TradeLinkPriceUseCase {
             })
             .await?;
         }
+        self.record_point(&record, market).await;
         info!(%league, search = link.search_id(), ?outcome, price = ?price_exalted, "trade link price stored");
         Ok(Ok(record))
     }
+
+    /// The history is a side log: failing to write it must not undo a price
+    /// that is already stored.
+    async fn record_point(&self, record: &TradeLinkPriceRecord, market: Market) {
+        let series = SeriesKey::trade_link(&record.link);
+        let expired = record.outcome == LinkSearchOutcome::Expired;
+        // An expired search stays expired: one point marks its end. When
+        // the lookup fails, record it again rather than lose the end.
+        if expired {
+            match self.history.latest(&series).await {
+                Ok(Some(last)) if last.outcome == LinkSearchOutcome::Expired => return,
+                Ok(_) => {}
+                Err(e) => {
+                    warn!(error = %e, "price history unreadable, taking the search as not expired");
+                }
+            }
+        }
+        let divine_exalted = if expired || record.outcome == LinkSearchOutcome::NoRates {
+            None
+        } else {
+            match divine_rate(self.items.as_ref(), record.link.league()).await {
+                Ok(rate) => rate,
+                Err(e) => {
+                    warn!(error = %e, "no divine rate for the price history");
+                    None
+                }
+            }
+        };
+        let point = PricePoint {
+            series,
+            recorded_at: record.fetched_at,
+            outcome: record.outcome,
+            median_exalted: market.median,
+            cheapest_exalted: market.cheapest,
+            total: record.listings,
+            divine_exalted,
+            asks: market.asks,
+        };
+        if let Err(e) = self.history.record(&point).await {
+            warn!(search = record.link.search_id(), error = %e, "price history point not stored");
+        }
+    }
+}
+
+/// What a search's listings say about the market, for the history.
+#[derive(Default)]
+struct Market {
+    median: Option<f64>,
+    cheapest: Option<f64>,
+    asks: Vec<TradeListing>,
+}
+
+/// The listings as the trade site ordered them, cheapest first, for points
+/// that can't be converted yet.
+fn cheapest_asks(listings: &[TradeListing]) -> Vec<TradeListing> {
+    listings.iter().take(BUY_PRICE_LISTINGS).cloned().collect()
 }
 
 impl TradeLinkPriceUseCase {
@@ -235,12 +323,21 @@ impl RefreshTradeLinkPrices for TradeLinkPriceUseCase {
     }
 
     async fn refresh_queued(&self) -> Result<usize, TradeLinkServiceError> {
-        let wanted = self
+        let wanted: Vec<TradeSearchLink> = self
             .queues
             .open_trade_links()
             .await?
             .into_iter()
-            .filter_map(|url| TradeSearchLink::parse(&url).ok());
+            .filter_map(|url| TradeSearchLink::parse(&url).ok())
+            .collect();
+        // The site no longer knows these; adding or editing the link
+        // searches it again.
+        let known = self.prices.find_many(&wanted).await?;
+        let wanted = wanted.into_iter().filter(|l| {
+            known
+                .get(l)
+                .is_none_or(|r| r.outcome != LinkSearchOutcome::Expired)
+        });
         Ok(trade_pricing::refresh_stale(self, wanted, self.sweep_limit).await?)
     }
 }
@@ -257,7 +354,7 @@ mod tests {
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
     use crate::port::outbound::trade::{GemListings, SearchListings, TradeListing};
-    use crate::testing::{MemItems, MemLinkPrices, MemQueues};
+    use crate::testing::{MemItems, MemLinkPrices, MemPriceHistory, MemQueues};
     use poe_queue_domain::item::icon::ItemIcon;
     use poe_queue_domain::league::League;
 
@@ -348,6 +445,7 @@ mod tests {
         uc: TradeLinkPriceUseCase,
         trade: Arc<FakeTrade>,
         prices: Arc<MemLinkPrices>,
+        history: Arc<MemPriceHistory>,
         events: Arc<RecordedEvents>,
     }
 
@@ -394,19 +492,24 @@ mod tests {
             queues.add_open(&League::standard(), Some("Entry"), Some(link));
         }
         let events = Arc::new(RecordedEvents::default());
+        let history = Arc::new(MemPriceHistory::default());
         let uc = TradeLinkPriceUseCase::new(
             items,
             prices.clone(),
+            history.clone(),
             trade.clone(),
             queues,
             events.clone(),
-            Duration::minutes(15),
-            100,
+            RefreshPolicy {
+                cache_for: Duration::minutes(15),
+                sweep_limit: 100,
+            },
         );
         Fixture {
             uc,
             trade,
             prices,
+            history,
             events,
         }
     }
@@ -432,6 +535,238 @@ mod tests {
             "the item's image from the cached search"
         );
         assert_eq!(p.unique_name.as_deref(), Some("Headhunter"));
+    }
+
+    fn points(f: &Fixture) -> Vec<PricePoint> {
+        f.history.points.lock().unwrap().clone()
+    }
+
+    fn make_stale(f: &Fixture, link: &str) {
+        let link = TradeSearchLink::parse(link).unwrap();
+        f.prices
+            .records
+            .lock()
+            .unwrap()
+            .get_mut(&link)
+            .unwrap()
+            .fetched_at -= Duration::minutes(16);
+    }
+
+    fn ask(amount: f64, currency: &str) -> TradeListing {
+        TradeListing {
+            amount,
+            currency: currency.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_priced_search_records_everything() {
+        let f = fixture(false, &[]).await;
+        f.uc.refresh_one(PRICED).await.unwrap();
+        let [p] = points(&f).try_into().unwrap();
+        assert_eq!(
+            p.series,
+            SeriesKey::trade_link(&TradeSearchLink::parse(PRICED).unwrap())
+        );
+        assert_eq!(p.outcome, LinkSearchOutcome::Priced);
+        assert_eq!(p.median_exalted, Some(900.0));
+        assert_eq!(p.cheapest_exalted, Some(300.0));
+        assert_eq!(p.total, 17, "the site's total, not the listings fetched");
+        assert_eq!(p.divine_exalted, Some(300.0));
+        // In exalted 300, 600, 900, 1200, 3000; the 30 divine (9000) is the sixth.
+        assert_eq!(
+            p.asks,
+            [
+                ask(1.0, "divine"),
+                ask(60.0, "chaos"),
+                ask(3.0, "divine"),
+                ask(1200.0, "exalted"),
+                ask(300.0, "chaos"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn every_priced_search_adds_a_point_even_when_unchanged() {
+        let f = fixture(false, &[]).await;
+        f.uc.refresh_one(PRICED).await.unwrap();
+        make_stale(&f, PRICED);
+        f.uc.refresh_one(PRICED).await.unwrap();
+        let points = points(&f);
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[0].median_exalted, points[1].median_exalted);
+    }
+
+    #[tokio::test]
+    async fn an_empty_search_records_that_nothing_is_listed() {
+        let f = fixture(false, &[]).await;
+        f.uc.refresh_one(&url("Conquerors", "empty")).await.unwrap();
+        let [p] = points(&f).try_into().unwrap();
+        assert_eq!(p.outcome, LinkSearchOutcome::NoListings);
+        assert_eq!(
+            (p.total, p.median_exalted, p.cheapest_exalted),
+            (0, None, None)
+        );
+        assert_eq!(p.divine_exalted, Some(300.0));
+        assert_eq!(p.asks, []);
+    }
+
+    #[tokio::test]
+    async fn listings_without_rates_keep_their_asks_but_no_prices() {
+        let f = fixture(false, &[]).await;
+        f.uc.refresh_one(&url("Conquerors", "unpriced"))
+            .await
+            .unwrap();
+        // No rates in a league the catalogue doesn't know.
+        f.uc.refresh_one(&url("Nowhere", "priced")).await.unwrap();
+        let points = points(&f);
+        assert_eq!(points.len(), 2);
+        for p in &points {
+            assert_eq!(p.outcome, LinkSearchOutcome::NoRates);
+            assert_eq!((p.median_exalted, p.cheapest_exalted), (None, None));
+        }
+        assert_eq!(points[0].asks, [ask(1.0, "annul")]);
+        assert_eq!(points[0].divine_exalted, None);
+        assert_eq!(
+            points[1].asks.len(),
+            5,
+            "the first five, as the site sorted them"
+        );
+        assert_eq!(points[1].total, 17);
+    }
+
+    #[tokio::test]
+    async fn an_expired_search_records_one_point_and_the_sweep_stops_asking() {
+        let expired = url("Conquerors", "expired");
+        let f = fixture(false, &[expired.as_str()]).await;
+        f.uc.refresh_one(&expired).await.unwrap();
+        let [p] = points(&f).try_into().unwrap();
+        assert_eq!(p.outcome, LinkSearchOutcome::Expired);
+        assert_eq!(
+            (p.total, p.median_exalted, p.cheapest_exalted),
+            (0, None, None)
+        );
+        assert_eq!(p.asks, []);
+
+        make_stale(&f, &expired);
+        assert_eq!(f.uc.refresh_queued().await.unwrap(), 0);
+        assert_eq!(f.searches(), 1, "the sweep doesn't search it again");
+
+        // Adding or editing the link searches it; still expired, no new point.
+        assert!(f.uc.refresh_one(&expired).await.unwrap());
+        assert_eq!(f.searches(), 2);
+        assert_eq!(points(&f).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_link_expired_before_the_history_gets_its_end_point() {
+        let expired = url("Conquerors", "expired");
+        let f = fixture(false, &[]).await;
+        let link = TradeSearchLink::parse(&expired).unwrap();
+        f.prices.records.lock().unwrap().insert(
+            link.clone(),
+            TradeLinkPriceRecord {
+                link,
+                outcome: LinkSearchOutcome::Expired,
+                price_exalted: None,
+                listings: 0,
+                icon: None,
+                unique_name: None,
+                fetched_at: now() - Duration::minutes(30),
+            },
+        );
+        assert!(f.uc.refresh_one(&expired).await.unwrap());
+        assert_eq!(points(&f).len(), 1);
+        assert_eq!(points(&f)[0].divine_exalted, None, "just an end marker");
+    }
+
+    #[tokio::test]
+    async fn a_search_that_stops_being_expired_continues_its_history() {
+        let f = fixture(false, &[]).await;
+        let link = TradeSearchLink::parse(PRICED).unwrap();
+        f.prices.records.lock().unwrap().insert(
+            link.clone(),
+            TradeLinkPriceRecord {
+                link,
+                outcome: LinkSearchOutcome::Expired,
+                price_exalted: None,
+                listings: 0,
+                icon: None,
+                unique_name: None,
+                fetched_at: now() - Duration::minutes(30),
+            },
+        );
+        assert!(f.uc.refresh_one(PRICED).await.unwrap());
+        let [p] = points(&f).try_into().unwrap();
+        assert_eq!(p.outcome, LinkSearchOutcome::Priced);
+    }
+
+    struct BrokenHistory;
+    #[async_trait]
+    impl PriceHistoryRepository for BrokenHistory {
+        async fn record(&self, _: &PricePoint) -> Result<(), RepoError> {
+            Err(RepoError::Database("locked".into()))
+        }
+        async fn series(&self, _: &SeriesKey, _: Timestamp) -> Result<Vec<PricePoint>, RepoError> {
+            Err(RepoError::Database("locked".into()))
+        }
+        async fn latest(&self, _: &SeriesKey) -> Result<Option<PricePoint>, RepoError> {
+            Err(RepoError::Database("locked".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_history_failure_doesnt_undo_the_price() {
+        let mut f = fixture(false, &[]).await;
+        f.uc.history = Arc::new(BrokenHistory);
+        assert!(f.uc.refresh_one(PRICED).await.unwrap());
+        assert!(
+            f.uc.refresh_one(&url("Conquerors", "expired"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(cached(&f.uc, PRICED).await.unwrap().exalted, Some(900.0));
+        assert_eq!(
+            f.events.take(),
+            [DomainEvent::PricesRefreshed, DomainEvent::PricesRefreshed],
+            "each search is announced"
+        );
+    }
+
+    #[tokio::test]
+    async fn transient_failures_record_nothing() {
+        let f = fixture(true, &[]).await;
+        assert!(!f.uc.refresh_one(PRICED).await.unwrap());
+        let down = url("Conquerors", "down");
+        assert!(!f.uc.refresh_one(&down).await.unwrap());
+        assert_eq!(points(&f).len(), 0);
+
+        let f = fixture(false, &[]).await;
+        f.trade
+            .queue_full
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        f.uc.refresh_one(PRICED).await.unwrap();
+        assert_eq!(points(&f).len(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_sweep_skips_searches_no_open_entry_has_but_keeps_their_history() {
+        let open = url("Conquerors", "empty");
+        let f = fixture(false, &[open.as_str()]).await;
+        // Someone priced it by hand earlier; no open entry has it.
+        f.uc.refresh_one(PRICED).await.unwrap();
+        make_stale(&f, PRICED);
+        f.uc.refresh_queued().await.unwrap();
+        let ids: Vec<_> = points(&f)
+            .iter()
+            .map(|p| p.series.subject.clone())
+            .collect();
+        assert_eq!(
+            ids,
+            ["priced", "empty"],
+            "only the open entry was searched again"
+        );
+        assert_eq!(f.searches(), 2);
     }
 
     #[tokio::test]
@@ -573,8 +908,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_pass_searches_the_longest_unsearched_first_up_to_its_limit() {
-        let (empty, expired) = (url("Conquerors", "empty"), url("Conquerors", "expired"));
-        let f = fixture(false, &[PRICED, empty.as_str(), expired.as_str()]).await;
+        let (empty, unpriced) = (url("Conquerors", "empty"), url("Conquerors", "unpriced"));
+        let f = fixture(false, &[PRICED, empty.as_str(), unpriced.as_str()]).await;
         assert_eq!(f.uc.refresh_queued().await.unwrap(), 3);
         let age = |link: &str, by: poe_queue_domain::time::Duration| {
             let link = TradeSearchLink::parse(link).unwrap();
@@ -587,7 +922,7 @@ mod tests {
                 .fetched_at -= by;
         };
         age(PRICED, poe_queue_domain::time::Duration::hours(1));
-        age(&expired, poe_queue_domain::time::Duration::hours(2));
+        age(&unpriced, poe_queue_domain::time::Duration::hours(2));
         age(&empty, poe_queue_domain::time::Duration::hours(3));
         f.events.take();
         let mut uc = f.uc;
@@ -602,7 +937,7 @@ mod tests {
             let at = f.prices.records.lock().unwrap()[&link].fetched_at;
             now() - at > poe_queue_domain::time::Duration::minutes(15)
         };
-        assert!(!stale(&empty) && !stale(&expired), "the two oldest");
+        assert!(!stale(&empty) && !stale(&unpriced), "the two oldest");
         assert!(stale(PRICED), "the newest waits for the next pass");
     }
 

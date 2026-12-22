@@ -26,7 +26,7 @@ use poe_queue_application::usecase::group::GroupUseCase;
 use poe_queue_application::usecase::item::ItemUseCase;
 use poe_queue_application::usecase::league::LeagueUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
-use poe_queue_application::usecase::trade_link::TradeLinkPriceUseCase;
+use poe_queue_application::usecase::trade_link::{RefreshPolicy, TradeLinkPriceUseCase};
 
 use crate::config::AppConfig;
 use crate::inbound::http::middleware::security_headers;
@@ -37,6 +37,7 @@ use crate::outbound::persistence::gem_price_repo::SqliteGemPriceRepository;
 use crate::outbound::persistence::group_repo::SqliteGroupRepository;
 use crate::outbound::persistence::item_repo::SqliteItemRepository;
 use crate::outbound::persistence::league_repo::SqliteLeagueRepository;
+use crate::outbound::persistence::price_history_repo::SqlitePriceHistoryRepository;
 use crate::outbound::persistence::queue_repo::SqliteQueueRepository;
 use crate::outbound::persistence::trade_link_price_repo::SqliteTradeLinkPriceRepository;
 use crate::outbound::persistence::user_repo::SqliteUserRepository;
@@ -233,11 +234,14 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
     let trade_link_use_case = Arc::new(TradeLinkPriceUseCase::new(
         out.item_repo.clone(),
         link_price_repo,
+        Arc::new(SqlitePriceHistoryRepository::new(pool.clone())),
         out.trade,
         out.queue_repo.clone(),
         events.clone(),
-        domain_duration(config.trade.cache_ttl),
-        config.trade.refresh_limit,
+        RefreshPolicy {
+            cache_for: domain_duration(config.trade.cache_ttl),
+            sweep_limit: config.trade.refresh_limit,
+        },
     ));
     let queue_use_case = Arc::new(
         QueueUseCase::new(

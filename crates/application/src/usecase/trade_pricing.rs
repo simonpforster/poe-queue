@@ -23,13 +23,14 @@ pub(crate) fn is_fresh(fetched_at: Timestamp, cache_for: Duration) -> bool {
     now() - fetched_at <= cache_for
 }
 
-/// Asking prices in exalted, from the catalogue's prices in `league`.
-/// Listings in a currency it doesn't price are skipped.
-pub(crate) async fn asking_exalted(
+/// Asking prices in exalted, from the catalogue's prices in `league`, each
+/// with the listing it came from. Listings in a currency it doesn't price
+/// are skipped.
+pub(crate) async fn priced_listings(
     items: &dyn ItemRepository,
     league: &League,
     listings: &[TradeListing],
-) -> Result<Vec<f64>, RepoError> {
+) -> Result<Vec<(f64, TradeListing)>, RepoError> {
     let mut currencies: Vec<String> = listings
         .iter()
         .map(|l| l.currency.clone())
@@ -38,7 +39,7 @@ pub(crate) async fn asking_exalted(
     currencies.sort();
     currencies.dedup();
     let rates = items.find_by_api_ids(league, &currencies).await?;
-    let mut asking = Vec::with_capacity(listings.len());
+    let mut priced = Vec::with_capacity(listings.len());
     for l in listings {
         let rate = if l.currency == EXALTED {
             Some(1.0)
@@ -49,12 +50,39 @@ pub(crate) async fn asking_exalted(
                 .filter(|r| *r > 0.0)
         };
         if let Some(rate) = rate {
-            asking.push(l.amount * rate);
+            priced.push((l.amount * rate, l.clone()));
         } else {
             warn!(currency = %l.currency, "skipping a listing in an unpriced currency");
         }
     }
-    Ok(asking)
+    Ok(priced)
+}
+
+/// Asking prices in exalted; see [`priced_listings`].
+pub(crate) async fn asking_exalted(
+    items: &dyn ItemRepository,
+    league: &League,
+    listings: &[TradeListing],
+) -> Result<Vec<f64>, RepoError> {
+    Ok(priced_listings(items, league, listings)
+        .await?
+        .into_iter()
+        .map(|(exalted, _)| exalted)
+        .collect())
+}
+
+/// The league's divine in exalted, when the catalogue prices it.
+pub(crate) async fn divine_rate(
+    items: &dyn ItemRepository,
+    league: &League,
+) -> Result<Option<f64>, RepoError> {
+    let found = items
+        .find_by_api_ids(league, &["divine".to_string()])
+        .await?;
+    Ok(found
+        .get("divine")
+        .and_then(|i| i.current_price().map(|p| p.amount))
+        .filter(|r| r.is_finite() && *r > 0.0))
 }
 
 /// How many searches of one pass wait in the trade queue at once: enough to

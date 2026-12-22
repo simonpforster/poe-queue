@@ -27,6 +27,7 @@ use crate::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
 use crate::port::outbound::group_repo::GroupRepository;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::league_repo::{KnownLeague, LeagueRepository};
+use crate::port::outbound::price_history_repo::{PriceHistoryRepository, PricePoint, SeriesKey};
 use crate::port::outbound::pricing::{
     ExternalLeague, ExternalPricedItem, PricingError, PricingService,
 };
@@ -641,6 +642,47 @@ impl TradeLinkPriceRepository for MemLinkPrices {
             .unwrap()
             .insert(r.link.clone(), r.clone());
         Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct MemPriceHistory {
+    pub points: Mutex<Vec<PricePoint>>,
+}
+
+#[async_trait]
+impl PriceHistoryRepository for MemPriceHistory {
+    async fn record(&self, point: &PricePoint) -> Result<(), RepoError> {
+        let mut points = self.points.lock().unwrap();
+        let taken = |p: &PricePoint| p.series == point.series && p.recorded_at == point.recorded_at;
+        if !points.iter().any(taken) {
+            points.push(point.clone());
+        }
+        Ok(())
+    }
+    async fn latest(&self, key: &SeriesKey) -> Result<Option<PricePoint>, RepoError> {
+        let points = self.points.lock().unwrap();
+        Ok(points
+            .iter()
+            .filter(|p| &p.series == key)
+            .max_by_key(|p| p.recorded_at)
+            .cloned())
+    }
+    async fn series(
+        &self,
+        key: &SeriesKey,
+        since: Timestamp,
+    ) -> Result<Vec<PricePoint>, RepoError> {
+        let mut points: Vec<PricePoint> = self
+            .points
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| &p.series == key && p.recorded_at >= since)
+            .cloned()
+            .collect();
+        points.sort_by_key(|p| p.recorded_at);
+        Ok(points)
     }
 }
 
