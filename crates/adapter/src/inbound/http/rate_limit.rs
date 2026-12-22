@@ -86,6 +86,29 @@ impl RateLimiter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hit(Instant);
 
+/// The key an address is limited under. An IPv6 customer usually gets a whole
+/// /64, so it is the prefix that counts: otherwise one host has billions of
+/// addresses to spend.
+pub fn rate_key(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            let [a, b, c, d, ..] = v6.segments();
+            format!("{a:x}:{b:x}:{c:x}:{d:x}::/64")
+        }
+    }
+}
+
+/// `email` cut to at most `MAX_EMAIL_LEN` bytes, at a character boundary.
+fn email_key(email: &str) -> String {
+    let email = normalize_email(email);
+    let mut end = email.len().min(MAX_EMAIL_LEN);
+    while !email.is_char_boundary(end) {
+        end -= 1;
+    }
+    email[..end].to_string()
+}
+
 /// The limits on the auth forms.
 pub struct AuthLimits {
     /// Failed logins per client address: generous, as players may share a NAT.
@@ -109,9 +132,9 @@ impl AuthLimits {
 
     /// Count a login against both limits until its outcome is known.
     pub fn reserve_login(&self, ip: IpAddr, email: &str) -> Result<LoginAttempt<'_>, Duration> {
-        let ip_key = ip.to_string();
+        let ip_key = rate_key(ip);
         // Cut to what a valid email can hold, as keys stay in memory.
-        let email_key: String = normalize_email(email).chars().take(MAX_EMAIL_LEN).collect();
+        let email_key = email_key(email);
         let by_ip = self.login_per_ip.reserve(&ip_key);
         let by_email = self.login_per_email.reserve(&email_key);
         match (by_ip, by_email) {
@@ -295,6 +318,23 @@ mod tests {
         drop(limits.reserve_login(ip, &"a".repeat(1_000_000)).unwrap());
         let hits = limits.login_per_email.hits.lock().unwrap();
         assert!(hits.keys().all(|k| k.len() <= MAX_EMAIL_LEN));
+    }
+
+    #[test]
+    fn an_ipv6_prefix_shares_one_allowance() {
+        let a: IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap();
+        let b: IpAddr = "2001:db8:1:2:bbbb::2".parse().unwrap();
+        let other: IpAddr = "2001:db8:1:3::1".parse().unwrap();
+        assert_eq!(rate_key(a), rate_key(b));
+        assert_ne!(rate_key(a), rate_key(other));
+        assert_eq!(rate_key("203.0.113.7".parse().unwrap()), "203.0.113.7");
+    }
+
+    #[test]
+    fn multibyte_email_keys_are_cut_on_a_character_boundary() {
+        let key = email_key(&"é".repeat(MAX_EMAIL_LEN));
+        assert_eq!(key.len(), MAX_EMAIL_LEN);
+        assert!(key.chars().all(|c| c == 'é'));
     }
 
     #[test]
