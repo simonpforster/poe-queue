@@ -64,6 +64,10 @@ Gates run cheapest first. Enable the git hooks once per clone with
 
 CI (`.github/workflows/ci.yml`) chains the jobs so that a failure stops the more expensive jobs behind it.
 
+## Releases
+
+[release-please](https://github.com/googleapis/release-please) (`.github/workflows/release.yml`, run after CI succeeds on `main`) keeps a release PR open, with the next version and `CHANGELOG.md` worked out from the Conventional Commits. Merging it tags `vX.Y.Z`, creates the GitHub release and pushes `ghcr.io/simonpforster/poe-queue:X.Y.Z` and `:latest`. One version covers the workspace: `[workspace.package] version` in `Cargo.toml`, which release-please bumps along with `Cargo.lock` (`release-please-config.json`). Never edit the version by hand. The release PR gets no CI run, because `GITHUB_TOKEN` PRs don't trigger workflows.
+
 ## Docs
 
 - `docs/PRD.md` — Product requirements and implementation status
