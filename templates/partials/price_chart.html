@@ -4,7 +4,7 @@
   <svg viewBox="0 0 {{ c.width }} {{ c.height }}" role="img" aria-label="{{ c.summary() }}" preserveAspectRatio="none">
     {%- for (x, w) in c.bands %}<rect class="pc-none" x="{{ x }}" y="0" width="{{ w }}" height="{{ c.height }}"/>{% endfor -%}
     {%- for d in c.lines %}<path class="pc-line" d="{{ d }}"/>{% endfor -%}
-    {%- for (x, y) in c.dots %}<circle class="pc-dot" cx="{{ x }}" cy="{{ y }}" r="2"/>{% endfor -%}
+    {%- for (x, y) in c.dots %}<path class="pc-dot" d="M{{ x }} {{ y }}h0"/>{% endfor -%}
     {%- for x in c.ends %}<line class="pc-end" x1="{{ x }}" y1="0" x2="{{ x }}" y2="{{ c.height }}"/>{% endfor -%}
   </svg>
   <figcaption class="small dim">{{ c.caption }}

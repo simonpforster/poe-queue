@@ -263,12 +263,15 @@ impl ChartView {
         view.caption = match (latest, dots.last()) {
             (None, _) => "No price yet".to_string(),
             (Some(_), None) => "No price in this period".to_string(),
-            (Some(_), Some(now)) => format!(
-                "{} to {} {unit}, now {}",
-                amount(scale.low),
-                amount(scale.high),
-                amount(now.v)
-            ),
+            (Some(_), Some(newest)) => {
+                let range = format!("{} to {} {unit}", amount(scale.low), amount(scale.high));
+                match last.outcome {
+                    LinkSearchOutcome::Priced => format!("{range}, now {}", amount(newest.v)),
+                    LinkSearchOutcome::NoListings => format!("{range}, none listed now"),
+                    LinkSearchOutcome::Expired => format!("{range}, search expired"),
+                    LinkSearchOutcome::NoRates => format!("{range}, no rates to price it now"),
+                }
+            }
         };
         view
     }

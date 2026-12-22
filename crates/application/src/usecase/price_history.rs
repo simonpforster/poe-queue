@@ -91,20 +91,28 @@ impl ViewPriceHistory for PriceHistoryUseCase {
             });
         };
         let at = now();
-        // The 7 day change needs a point that old, whatever the range.
+        // The 7 day change needs a point older than a week, so look back
+        // further than the week the card draws.
         let since = match range {
-            HistoryRange::Week => at - Duration::days(7) - Duration::hours(1),
+            HistoryRange::Week => at - Duration::days(30),
             HistoryRange::All => epoch(),
         };
-        let points = self
+        let mut points = self
             .history
             .series(&SeriesKey::trade_link(&link), since)
             .await
             .map_err(|e| internal(&e))?;
+        let (change_24h, change_7d) = (
+            change_over(&points, Duration::hours(24)),
+            change_over(&points, Duration::days(7)),
+        );
+        if range == HistoryRange::Week {
+            points.retain(|p| p.recorded_at >= at - Duration::days(7));
+        }
         Ok(EntryHistory {
-            change_24h: change_over(&points, Duration::hours(24)),
-            change_7d: change_over(&points, Duration::days(7)),
             points,
+            change_24h,
+            change_7d,
             has_search: true,
         })
     }

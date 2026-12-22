@@ -253,7 +253,7 @@
 
   // A card's price chart loads the first time it is opened, by focus, tap or
   // a hover of 150ms (so sweeping the pointer across tiles fetches nothing).
-  var chartTimer;
+  var chartTimer, hoverTile;
   function openChart(tile){
     var slot = tile && tile.querySelector(".pchart[fx-action]:not([data-loaded])");
     if (!slot) return;
@@ -261,7 +261,9 @@
     slot.dispatchEvent(new Event("chart:open"));
   }
   document.addEventListener("mouseover", function(e){
-    var tile = e.target.closest && e.target.closest(".tile");
+    var tile = (e.target.closest && e.target.closest(".tile")) || null;
+    if (tile === hoverTile) return;
+    hoverTile = tile;
     clearTimeout(chartTimer);
     if (tile) chartTimer = setTimeout(function(){ openChart(tile); }, 150);
   });

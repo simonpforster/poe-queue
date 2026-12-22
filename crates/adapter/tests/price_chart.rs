@@ -207,3 +207,37 @@ async fn looking_at_a_chart_never_searches_the_trade_site() {
         .unwrap();
     assert_eq!(stored, 0);
 }
+
+#[tokio::test]
+async fn the_card_shows_a_week_change_from_points_older_than_the_week() {
+    let s = setup().await;
+    let repo = SqlitePriceHistoryRepository::new(s.app.db.clone());
+    for p in [
+        point(24 * 20, LinkSearchOutcome::Priced, Some(100.0)),
+        point(24 * 9, LinkSearchOutcome::Priced, Some(200.0)),
+        point(2, LinkSearchOutcome::Priced, Some(250.0)),
+    ] {
+        repo.record(&p).await.unwrap();
+    }
+    let html = s.app.page(&chart_url(&s, &s.linked), Some(&s.alice)).await;
+    assert!(html.contains("7d \u{25b2} 25%"), "250 against 200: {html}");
+    assert!(
+        !html.contains("100 to"),
+        "only the last week is drawn: {html}"
+    );
+}
+
+#[tokio::test]
+async fn the_caption_doesnt_pass_an_old_price_off_as_current() {
+    let s = setup().await;
+    let repo = SqlitePriceHistoryRepository::new(s.app.db.clone());
+    for p in [
+        point(5, LinkSearchOutcome::Priced, Some(100.0)),
+        point(1, LinkSearchOutcome::NoListings, None),
+    ] {
+        repo.record(&p).await.unwrap();
+    }
+    let html = s.app.page(&chart_url(&s, &s.linked), Some(&s.alice)).await;
+    assert!(html.contains("none listed now"), "{html}");
+    assert!(!html.contains(", now "), "{html}");
+}
