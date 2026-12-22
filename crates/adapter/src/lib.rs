@@ -26,7 +26,7 @@ use poe_queue_application::usecase::group::GroupUseCase;
 use poe_queue_application::usecase::item::ItemUseCase;
 use poe_queue_application::usecase::league::LeagueUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
-use poe_queue_application::usecase::trade_link::TradeLinkPriceUseCase;
+use poe_queue_application::usecase::trade_link::{RefreshPolicy, TradeLinkPriceUseCase};
 
 use crate::config::AppConfig;
 use crate::inbound::http::middleware::security_headers;
@@ -231,18 +231,18 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
         domain_duration(config.trade.cache_ttl),
         config.trade.refresh_limit,
     ));
-    let trade_link_use_case = Arc::new(
-        TradeLinkPriceUseCase::new(
-            out.item_repo.clone(),
-            link_price_repo,
-            out.trade,
-            out.queue_repo.clone(),
-            events.clone(),
-            domain_duration(config.trade.cache_ttl),
-            config.trade.refresh_limit,
-        )
-        .with_history(Arc::new(SqlitePriceHistoryRepository::new(pool.clone()))),
-    );
+    let trade_link_use_case = Arc::new(TradeLinkPriceUseCase::new(
+        out.item_repo.clone(),
+        link_price_repo,
+        Arc::new(SqlitePriceHistoryRepository::new(pool.clone())),
+        out.trade,
+        out.queue_repo.clone(),
+        events.clone(),
+        RefreshPolicy {
+            cache_for: domain_duration(config.trade.cache_ttl),
+            sweep_limit: config.trade.refresh_limit,
+        },
+    ));
     let queue_use_case = Arc::new(
         QueueUseCase::new(
             out.group_repo,

@@ -59,6 +59,24 @@ impl PriceHistoryRepository for SqlitePriceHistoryRepository {
         tx.commit().await.map_err(|e| db_err(&e))
     }
 
+    async fn latest(&self, key: &SeriesKey) -> Result<Option<PricePoint>, RepoError> {
+        let row = sqlx::query_as::<_, PointRow>(
+            "SELECT recorded_at, outcome, median_exalted, cheapest_exalted, total,
+                    divine_exalted, asks
+             FROM price_points
+             WHERE series_id = (SELECT id FROM price_series
+                                WHERE source = ? AND league = ? AND subject = ?)
+             ORDER BY recorded_at DESC LIMIT 1",
+        )
+        .bind(key.source.as_str())
+        .bind(key.league.as_str())
+        .bind(&key.subject)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| db_err(&e))?;
+        row.map(|r| r.into_point(key)).transpose()
+    }
+
     async fn series(
         &self,
         key: &SeriesKey,

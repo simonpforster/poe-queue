@@ -3,6 +3,7 @@
 mod support;
 
 use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,9 +29,11 @@ enum Market {
     Rejecting,
 }
 
-async fn trade_site(market: Arc<Mutex<Market>>) -> String {
+/// Answers searches by `market`, counting them.
+async fn trade_site(market: Arc<Mutex<Market>>, searches: Arc<AtomicUsize>) -> String {
     let search = move || {
         let market = *market.lock().unwrap();
+        searches.fetch_add(1, Ordering::SeqCst);
         async move {
             match market {
                 Market::Selling => (
@@ -97,7 +100,8 @@ async fn after_points(app: &TestApp, count: usize) {
 #[tokio::test]
 async fn searching_a_link_records_a_point_for_every_outcome_but_expires_once() {
     let market = Arc::new(Mutex::new(Market::Selling));
-    let trade_url = trade_site(market.clone()).await;
+    let searches = Arc::new(AtomicUsize::new(0));
+    let trade_url = trade_site(market.clone(), searches.clone()).await;
     let app = spawn_with(|c| c.trade.url = trade_url).await;
     let alice = app.register("Alice", "alice@example.test").await;
     let group = app.create_group(&alice, "Raid").await;
@@ -123,11 +127,21 @@ async fn searching_a_link_records_a_point_for_every_outcome_but_expires_once() {
     *market.lock().unwrap() = Market::Rejecting;
     submit().await;
     after_points(&app, 3).await;
-    // Still rejected: the end was already marked.
+    // Still rejected: the end was already marked. Wait for that search to
+    // be stored, which is when a second point would follow.
     submit().await;
-    for _ in 0..30 {
+    for _ in 0..100 {
+        let stored: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM trade_link_prices WHERE fetched_at > '2021'")
+                .fetch_one(&app.db)
+                .await
+                .unwrap();
+        if searches.load(Ordering::SeqCst) == 4 && stored == 1 {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    assert_eq!(searches.load(Ordering::SeqCst), 4);
     assert_eq!(
         point_outcomes(&app).await,
         ["no_rates", "no_listings", "expired"]

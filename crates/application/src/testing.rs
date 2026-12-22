@@ -660,6 +660,14 @@ impl PriceHistoryRepository for MemPriceHistory {
         }
         Ok(())
     }
+    async fn latest(&self, key: &SeriesKey) -> Result<Option<PricePoint>, RepoError> {
+        let points = self.points.lock().unwrap();
+        Ok(points
+            .iter()
+            .filter(|p| &p.series == key)
+            .max_by_key(|p| p.recorded_at)
+            .cloned())
+    }
     async fn series(
         &self,
         key: &SeriesKey,

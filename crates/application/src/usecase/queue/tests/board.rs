@@ -402,7 +402,8 @@ impl crate::port::outbound::trade::TradeSearch for NoTrade {
     }
 }
 
-use crate::testing::{MemGemPrices, MemLinkPrices};
+use crate::testing::{MemGemPrices, MemLinkPrices, MemPriceHistory};
+use crate::usecase::trade_link::RefreshPolicy;
 
 async fn seed_board(
     uc: &QueueUseCase,
@@ -504,11 +505,14 @@ async fn board_calls(n: usize) -> usize {
     let links = TradeLinkPriceUseCase::new(
         items.clone(),
         link_prices.clone(),
+        Arc::new(MemPriceHistory::default()),
         Arc::new(NoTrade),
         queues.clone(),
         events.clone(),
-        Duration::minutes(15),
-        100,
+        RefreshPolicy {
+            cache_for: Duration::minutes(15),
+            sweep_limit: 100,
+        },
     );
     let uc = QueueUseCase::new(
         groups.clone(),

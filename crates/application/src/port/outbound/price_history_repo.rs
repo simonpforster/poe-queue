@@ -66,6 +66,8 @@ pub trait PriceHistoryRepository: Send + Sync {
     /// Add a point, creating its series if needed. A second point of the
     /// same series in the same second is dropped.
     async fn record(&self, point: &PricePoint) -> Result<(), RepoError>;
+    /// The series' newest point, if it has any.
+    async fn latest(&self, key: &SeriesKey) -> Result<Option<PricePoint>, RepoError>;
     /// The series' points from `since` on, oldest first.
     async fn series(&self, key: &SeriesKey, since: Timestamp)
     -> Result<Vec<PricePoint>, RepoError>;

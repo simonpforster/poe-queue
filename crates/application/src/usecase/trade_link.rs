@@ -34,6 +34,15 @@ impl From<RepoError> for TradeLinkServiceError {
     }
 }
 
+/// How the cached searches are reused and refreshed.
+#[derive(Debug, Clone, Copy)]
+pub struct RefreshPolicy {
+    /// How long a search is reused before searching again.
+    pub cache_for: Duration,
+    /// Most searches of one scheduled refresh.
+    pub sweep_limit: usize,
+}
+
 pub struct TradeLinkPriceUseCase {
     items: Arc<dyn ItemRepository>,
     prices: Arc<dyn TradeLinkPriceRepository>,
@@ -41,7 +50,7 @@ pub struct TradeLinkPriceUseCase {
     queues: Arc<dyn QueueRepository>,
     events: Arc<dyn EventPublisher>,
     /// Where each search's outcome is also written down (ADR 0016).
-    history: Option<Arc<dyn PriceHistoryRepository>>,
+    history: Arc<dyn PriceHistoryRepository>,
     /// How long a search is reused before searching again.
     cache_for: Duration,
     /// Most searches of one scheduled refresh.
@@ -52,11 +61,11 @@ impl TradeLinkPriceUseCase {
     pub fn new(
         items: Arc<dyn ItemRepository>,
         prices: Arc<dyn TradeLinkPriceRepository>,
+        history: Arc<dyn PriceHistoryRepository>,
         trade: Arc<dyn TradeSearch>,
         queues: Arc<dyn QueueRepository>,
         events: Arc<dyn EventPublisher>,
-        cache_for: Duration,
-        sweep_limit: usize,
+        policy: RefreshPolicy,
     ) -> Self {
         Self {
             items,
@@ -64,16 +73,10 @@ impl TradeLinkPriceUseCase {
             trade,
             queues,
             events,
-            history: None,
-            cache_for,
-            sweep_limit,
+            history,
+            cache_for: policy.cache_for,
+            sweep_limit: policy.sweep_limit,
         }
-    }
-
-    #[must_use]
-    pub fn with_history(mut self, history: Arc<dyn PriceHistoryRepository>) -> Self {
-        self.history = Some(history);
-        self
     }
 
     /// Search trade and store the outcome. Transient failures (rate limits,
@@ -124,12 +127,6 @@ impl TradeLinkPriceUseCase {
             Err(e) => return Ok(Err(e)),
         };
         let price_exalted = market.median;
-        let was_expired = outcome == LinkSearchOutcome::Expired
-            && self
-                .prices
-                .find(link)
-                .await?
-                .is_some_and(|r| r.outcome == LinkSearchOutcome::Expired);
         let record = TradeLinkPriceRecord {
             link: link.clone(),
             outcome,
@@ -147,10 +144,7 @@ impl TradeLinkPriceUseCase {
             })
             .await?;
         }
-        // An expired search stays expired: one point marks its end.
-        if !was_expired {
-            self.record_point(&record, market).await;
-        }
+        self.record_point(&record, market).await;
         info!(%league, search = link.search_id(), ?outcome, price = ?price_exalted, "trade link price stored");
         Ok(Ok(record))
     }
@@ -158,14 +152,23 @@ impl TradeLinkPriceUseCase {
     /// The history is a side log: failing to write it must not undo a price
     /// that is already stored.
     async fn record_point(&self, record: &TradeLinkPriceRecord, market: Market) {
-        let Some(history) = &self.history else {
-            return;
-        };
-        let league = record.link.league();
-        let divine_exalted = if record.outcome == LinkSearchOutcome::NoRates {
+        let series = SeriesKey::trade_link(&record.link);
+        let expired = record.outcome == LinkSearchOutcome::Expired;
+        // An expired search stays expired: one point marks its end. When
+        // the lookup fails, record it again rather than lose the end.
+        if expired {
+            match self.history.latest(&series).await {
+                Ok(Some(last)) if last.outcome == LinkSearchOutcome::Expired => return,
+                Ok(_) => {}
+                Err(e) => {
+                    warn!(error = %e, "price history unreadable, taking the search as not expired");
+                }
+            }
+        }
+        let divine_exalted = if expired || record.outcome == LinkSearchOutcome::NoRates {
             None
         } else {
-            match divine_rate(self.items.as_ref(), league).await {
+            match divine_rate(self.items.as_ref(), record.link.league()).await {
                 Ok(rate) => rate,
                 Err(e) => {
                     warn!(error = %e, "no divine rate for the price history");
@@ -174,7 +177,7 @@ impl TradeLinkPriceUseCase {
             }
         };
         let point = PricePoint {
-            series: SeriesKey::trade_link(&record.link),
+            series,
             recorded_at: record.fetched_at,
             outcome: record.outcome,
             median_exalted: market.median,
@@ -183,7 +186,7 @@ impl TradeLinkPriceUseCase {
             divine_exalted,
             asks: market.asks,
         };
-        if let Err(e) = history.record(&point).await {
+        if let Err(e) = self.history.record(&point).await {
             warn!(search = record.link.search_id(), error = %e, "price history point not stored");
         }
     }
@@ -493,13 +496,15 @@ mod tests {
         let uc = TradeLinkPriceUseCase::new(
             items,
             prices.clone(),
+            history.clone(),
             trade.clone(),
             queues,
             events.clone(),
-            Duration::minutes(15),
-            100,
-        )
-        .with_history(history.clone());
+            RefreshPolicy {
+                cache_for: Duration::minutes(15),
+                sweep_limit: 100,
+            },
+        );
         Fixture {
             uc,
             trade,
@@ -654,6 +659,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_link_expired_before_the_history_gets_its_end_point() {
+        let expired = url("Conquerors", "expired");
+        let f = fixture(false, &[]).await;
+        let link = TradeSearchLink::parse(&expired).unwrap();
+        f.prices.records.lock().unwrap().insert(
+            link.clone(),
+            TradeLinkPriceRecord {
+                link,
+                outcome: LinkSearchOutcome::Expired,
+                price_exalted: None,
+                listings: 0,
+                icon: None,
+                unique_name: None,
+                fetched_at: now() - Duration::minutes(30),
+            },
+        );
+        assert!(f.uc.refresh_one(&expired).await.unwrap());
+        assert_eq!(points(&f).len(), 1);
+        assert_eq!(points(&f)[0].divine_exalted, None, "just an end marker");
+    }
+
+    #[tokio::test]
     async fn a_search_that_stops_being_expired_continues_its_history() {
         let f = fixture(false, &[]).await;
         let link = TradeSearchLink::parse(PRICED).unwrap();
@@ -683,15 +710,27 @@ mod tests {
         async fn series(&self, _: &SeriesKey, _: Timestamp) -> Result<Vec<PricePoint>, RepoError> {
             Err(RepoError::Database("locked".into()))
         }
+        async fn latest(&self, _: &SeriesKey) -> Result<Option<PricePoint>, RepoError> {
+            Err(RepoError::Database("locked".into()))
+        }
     }
 
     #[tokio::test]
     async fn a_history_failure_doesnt_undo_the_price() {
         let mut f = fixture(false, &[]).await;
-        f.uc = f.uc.with_history(Arc::new(BrokenHistory));
+        f.uc.history = Arc::new(BrokenHistory);
         assert!(f.uc.refresh_one(PRICED).await.unwrap());
+        assert!(
+            f.uc.refresh_one(&url("Conquerors", "expired"))
+                .await
+                .unwrap()
+        );
         assert_eq!(cached(&f.uc, PRICED).await.unwrap().exalted, Some(900.0));
-        assert_eq!(f.events.take(), [DomainEvent::PricesRefreshed]);
+        assert_eq!(
+            f.events.take(),
+            [DomainEvent::PricesRefreshed, DomainEvent::PricesRefreshed],
+            "each search is announced"
+        );
     }
 
     #[tokio::test]
