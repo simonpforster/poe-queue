@@ -1,11 +1,22 @@
 //! Links to searches on the official `PoE2` trade site (ADR 0012), e.g.
 //! `https://www.pathofexile.com/trade2/search/poe2/Standard/<id>`.
 
+use crate::crafting::gem::GemTarget;
 use crate::league::League;
 
 /// Longest search id accepted. Current ids encode the whole query, so they
 /// can be long; entry trade links are capped at 500 characters anyway.
 const MAX_SEARCH_ID_LEN: usize = 480;
+
+/// A request to the trade site that gives a price: what makes two requests
+/// the same one, so waiting for it once serves everyone who asked (ADR 0015).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TradeRequest {
+    /// The cheapest listings of a target gem in a league.
+    Gem { league: League, target: GemTarget },
+    /// The cheapest instant buyout listings of a saved search.
+    Link(TradeSearchLink),
+}
 
 /// A trade site search: the league from the URL path, and the search id.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

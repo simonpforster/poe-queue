@@ -1,0 +1,388 @@
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::*;
+
+/// Answers each request from a script, taking `latency` of (paused) time, and
+/// notes what it was asked and when.
+struct Script {
+    latency: Duration,
+    replies: Mutex<VecDeque<Reply>>,
+    asked: Mutex<Vec<(String, Instant)>>,
+    calls: AtomicUsize,
+}
+
+impl Script {
+    fn new(latency: Duration, replies: Vec<Reply>) -> Self {
+        Self {
+            latency,
+            replies: Mutex::new(replies.into()),
+            asked: Mutex::new(Vec::new()),
+            calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+#[async_trait]
+impl Upstream for Arc<Script> {
+    async fn run(&self, request: &TradeRequest) -> Reply {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.asked
+            .lock()
+            .unwrap()
+            .push((name(request), Instant::now()));
+        tokio::time::sleep(self.latency).await;
+        self.replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Ok(Outcome::Link(listings(1))))
+    }
+
+    fn link_category(&self, _: &TradeSearchLink) -> Option<ItemCategory> {
+        None
+    }
+
+    fn limit_state(&self) -> Option<LimitState> {
+        Some(LimitState {
+            rule: "search/ip".into(),
+            state: "4/5 per 10s".into(),
+        })
+    }
+}
+
+fn link(id: &str) -> TradeSearchLink {
+    TradeSearchLink::parse(&format!(
+        "https://www.pathofexile.com/trade2/search/poe2/Standard/{id}"
+    ))
+    .unwrap()
+}
+
+fn name(request: &TradeRequest) -> String {
+    match request {
+        TradeRequest::Link(l) => l.search_id().to_string(),
+        TradeRequest::Gem { target, .. } => target.name().to_string(),
+    }
+}
+
+fn listings(total: u32) -> SearchListings {
+    SearchListings {
+        total,
+        listings: Vec::new(),
+        icon: None,
+        unique_name: None,
+    }
+}
+
+fn queue(script: &Arc<Script>, capacity: usize) -> Arc<QueuedTradeSearch<Arc<Script>>> {
+    Arc::new(QueuedTradeSearch::with_upstream(script.clone(), capacity))
+}
+
+/// Ask for `id` in the background and let the request reach the queue.
+async fn ask(
+    queue: &Arc<QueuedTradeSearch<Arc<Script>>>,
+    id: &str,
+) -> tokio::task::JoinHandle<Result<SearchListings, TradeError>> {
+    let (queue, link) = (queue.clone(), link(id));
+    let task = tokio::spawn(async move { queue.link_listings(&link).await });
+    tokio::task::yield_now().await;
+    task
+}
+
+/// The log lines written while a test runs.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+    type Writer = Logs;
+    fn make_writer(&'a self) -> Logs {
+        self.clone()
+    }
+}
+
+impl Logs {
+    fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+        let logs = Self::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(logs.clone())
+            .finish();
+        (logs, tracing::subscriber::set_default(subscriber))
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+
+    fn line(&self, needle: &str) -> Option<String> {
+        self.text()
+            .lines()
+            .find(|l| l.contains(needle))
+            .map(str::to_string)
+    }
+}
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+#[tokio::test(start_paused = true)]
+async fn requests_are_sent_one_at_a_time_in_the_order_they_came() {
+    let script = Arc::new(Script::new(secs(1), vec![]));
+    let queue = queue(&script, 10);
+    let start = Instant::now();
+    let tasks = [
+        ask(&queue, "a").await,
+        ask(&queue, "b").await,
+        ask(&queue, "c").await,
+    ];
+    for task in tasks {
+        task.await.unwrap().unwrap();
+    }
+    let asked = script.asked.lock().unwrap().clone();
+    let names: Vec<_> = asked.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["a", "b", "c"]);
+    let at: Vec<_> = asked.iter().map(|(_, t)| t.duration_since(start)).collect();
+    assert_eq!(at, [secs(0), secs(1), secs(2)], "one in flight");
+}
+
+#[tokio::test(start_paused = true)]
+async fn identical_requests_wait_once_and_share_the_answer() {
+    let script = Arc::new(Script::new(secs(1), vec![Ok(Outcome::Link(listings(7)))]));
+    let queue = queue(&script, 10);
+    let first = ask(&queue, "a").await;
+    let other = ask(&queue, "b").await;
+    let second = ask(&queue, "a").await;
+    tokio::time::sleep(secs(1) / 2).await;
+    // The same search, asked for while it runs.
+    let third = ask(&queue, "a").await;
+    for task in [first, second, third] {
+        assert_eq!(task.await.unwrap().unwrap().total, 7);
+    }
+    other.await.unwrap().unwrap();
+    assert_eq!(script.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_nobody_waits_for_is_not_sent() {
+    let script = Arc::new(Script::new(secs(1), vec![]));
+    let queue = queue(&script, 10);
+    let first = ask(&queue, "a").await;
+    let gone = ask(&queue, "b").await;
+    let kept = ask(&queue, "c").await;
+    gone.abort();
+    first.await.unwrap().unwrap();
+    kept.await.unwrap().unwrap();
+    let asked = script.asked.lock().unwrap().clone();
+    assert_eq!(
+        asked.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        ["a", "c"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_queue_refuses_new_requests_and_says_why() {
+    let (logs, _guard) = Logs::capture();
+    let script = Arc::new(Script::new(secs(10), vec![]));
+    let queue = queue(&script, 2);
+    let first = ask(&queue, "a").await;
+    let second = ask(&queue, "b").await;
+    tokio::time::sleep(secs(3)).await;
+    let refused = queue.link_listings(&link("c")).await;
+    assert_eq!(refused.unwrap_err(), TradeError::QueueFull);
+    // The same search as a pending one still joins it.
+    let joined = ask(&queue, "b").await;
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+    joined.await.unwrap().unwrap();
+    let warning = logs.line("WARN").expect("a warning");
+    for field in [
+        "reason=\"full\"",
+        "queue_depth=2",
+        "oldest_age_ms=3000",
+        "rule=\"search/ip\"",
+        "rule_state=\"4/5 per 10s\"",
+        "paused_for_secs=0",
+    ] {
+        assert!(warning.contains(field), "{field} in {warning}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn failures_are_passed_on_not_repeated() {
+    for error in [
+        TradeError::SearchExpired,
+        TradeError::UnknownGem,
+        TradeError::InvalidResponse("404".into()),
+        TradeError::Unavailable("502".into()),
+    ] {
+        let script = Arc::new(Script::new(Duration::ZERO, vec![Err(error.clone())]));
+        let got = queue(&script, 10).link_listings(&link("a")).await;
+        assert_eq!(got.unwrap_err(), error);
+        assert_eq!(script.calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rate_limit_holds_the_queue_until_it_lifts() {
+    let (logs, _guard) = Logs::capture();
+    let limited = Err(TradeError::RateLimited {
+        retry_after_secs: 30,
+    });
+    let script = Arc::new(Script::new(Duration::ZERO, vec![limited]));
+    let queue = queue(&script, 10);
+    let start = Instant::now();
+    let first = ask(&queue, "a").await;
+    let second = ask(&queue, "b").await;
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+    let asked = script.asked.lock().unwrap().clone();
+    let names: Vec<_> = asked.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["a", "a", "b"], "a is tried again before b");
+    let waited = asked[1].1.duration_since(start);
+    assert!(
+        waited >= secs(30) && waited <= secs(30) + secs(8),
+        "{waited:?}"
+    );
+    let paused = logs
+        .line("paused by a rate limit")
+        .expect("a pause is logged");
+    for field in [
+        "INFO",
+        "paused_for_secs=3",
+        "rule=\"search/ip\"",
+        "rule_state=\"4/5 per 10s\"",
+    ] {
+        assert!(paused.contains(field), "{field} in {paused}");
+    }
+    assert!(
+        logs.line("trade queue resumed")
+            .is_some_and(|l| l.contains("INFO"))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_pending_during_a_pause_says_so_when_refused() {
+    let (logs, _guard) = Logs::capture();
+    let limited = || {
+        Err(TradeError::RateLimited {
+            retry_after_secs: 110,
+        })
+    };
+    let script = Arc::new(Script::new(Duration::ZERO, vec![limited()]));
+    let queue = queue(&script, 1);
+    let held = ask(&queue, "a").await;
+    tokio::time::sleep(secs(10)).await;
+    assert_eq!(
+        queue.link_listings(&link("b")).await.unwrap_err(),
+        TradeError::QueueFull
+    );
+    let warning = logs.line("WARN").unwrap();
+    // 110s and up to a quarter more.
+    let left: u64 = warning
+        .split("paused_for_secs=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap();
+    assert!((100..=140).contains(&left), "{warning}");
+    held.await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_penalty_is_reported_instead_of_waited_for() {
+    let day = TradeError::RateLimited {
+        retry_after_secs: 86_400,
+    };
+    let script = Arc::new(Script::new(Duration::ZERO, vec![Err(day.clone())]));
+    let start = Instant::now();
+    let error = queue(&script, 10)
+        .link_listings(&link("a"))
+        .await
+        .unwrap_err();
+    assert_eq!(error, day);
+    assert_eq!(script.calls.load(Ordering::SeqCst), 1);
+    assert!(start.elapsed() < secs(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_limit_that_does_not_lift_gives_up() {
+    let limited = || {
+        Err(TradeError::RateLimited {
+            retry_after_secs: 5,
+        })
+    };
+    let script = Arc::new(Script::new(
+        Duration::ZERO,
+        vec![limited(), limited(), limited(), limited()],
+    ));
+    let error = queue(&script, 10)
+        .link_listings(&link("a"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        TradeError::RateLimited {
+            retry_after_secs: 5
+        }
+    );
+    assert_eq!(script.calls.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn statistics_are_logged_now_and_then() {
+    let (logs, _guard) = Logs::capture();
+    let script = Arc::new(Script::new(secs(2), vec![]));
+    let queue = queue(&script, 10);
+    let tasks = [ask(&queue, "a").await, ask(&queue, "b").await];
+    for task in tasks {
+        task.await.unwrap().unwrap();
+    }
+    assert!(logs.line("statistics").is_none(), "not yet");
+    tokio::time::sleep(STATS_EVERY).await;
+    queue.link_listings(&link("c")).await.unwrap();
+    let stats = logs.line("statistics").expect("statistics");
+    for field in [
+        "DEBUG",
+        "requests=3",
+        "wait_max_ms=",
+        "wait_p50_ms=",
+        "queue_depth=",
+    ] {
+        assert!(stats.contains(field), "{field} in {stats}");
+    }
+    let done = logs.line("trade request done").expect("each request");
+    assert!(done.contains("waited_ms="), "{done}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panic_fails_what_waited_and_the_queue_carries_on() {
+    struct Panics(AtomicUsize);
+    #[async_trait]
+    impl Upstream for Panics {
+        async fn run(&self, _: &TradeRequest) -> Reply {
+            assert!(self.0.fetch_add(1, Ordering::SeqCst) > 0, "boom");
+            Ok(Outcome::Link(listings(1)))
+        }
+        fn link_category(&self, _: &TradeSearchLink) -> Option<ItemCategory> {
+            None
+        }
+        fn limit_state(&self) -> Option<LimitState> {
+            None
+        }
+    }
+    let queue = QueuedTradeSearch::with_upstream(Panics(AtomicUsize::new(0)), 10);
+    assert!(queue.link_listings(&link("a")).await.is_err());
+    assert_eq!(queue.link_listings(&link("b")).await.unwrap().total, 1);
+}
