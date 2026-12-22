@@ -251,6 +251,27 @@
     if (tile) tile.classList.add("dismissed");
   });
 
+  // A card's price chart loads the first time it is opened, by focus, tap or
+  // a hover of 150ms (so sweeping the pointer across tiles fetches nothing).
+  var chartTimer;
+  function openChart(tile){
+    var slot = tile && tile.querySelector(".pchart[fx-action]:not([data-loaded])");
+    if (!slot) return;
+    slot.dataset.loaded = "1";
+    slot.dispatchEvent(new Event("chart:open"));
+  }
+  document.addEventListener("mouseover", function(e){
+    var tile = e.target.closest && e.target.closest(".tile");
+    clearTimeout(chartTimer);
+    if (tile) chartTimer = setTimeout(function(){ openChart(tile); }, 150);
+  });
+  ["focusin", "click"].forEach(function(t){
+    document.addEventListener(t, function(e){ openChart(e.target.closest && e.target.closest(".tile")); });
+  });
+  document.addEventListener("fx:error", function(e){
+    if (e.target.matches && e.target.matches(".pchart")) delete e.target.dataset.loaded;
+  });
+
   // Edit forms load when opened, keeping them out of the first round trip.
   // Live updates restore open <details>, which fires toggle and reloads them.
   function loadEdit(d){

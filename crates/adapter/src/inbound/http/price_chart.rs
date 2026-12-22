@@ -1,0 +1,459 @@
+//! Price history charts of an entry's trade search (ADR 0016): inline SVG
+//! drawn on the server, loaded when a card opens.
+
+use std::fmt::Write as _;
+
+use askama::Template;
+use axum::extract::{Extension, Path, State};
+use axum::response::Response;
+use uuid::Uuid;
+
+use poe_queue_application::port::inbound::auth::AuthenticatedUser;
+use poe_queue_application::port::inbound::group::QueryGroups;
+use poe_queue_application::port::inbound::price_history::{
+    EntryHistory, HistoryRange, ViewPriceHistory,
+};
+use poe_queue_application::port::inbound::queue::{PurchasedShown, QueryQueue, QueueServiceError};
+use poe_queue_application::port::outbound::price_history_repo::PricePoint;
+use poe_queue_application::port::outbound::trade_link_price_repo::LinkSearchOutcome;
+use poe_queue_domain::group::value::GroupId;
+use poe_queue_domain::queue::error::QueueError;
+use poe_queue_domain::queue::value::QueueItemId;
+use poe_queue_domain::time::{Timestamp, now, to_display_string};
+
+use super::error::AppError;
+use super::pages::render_template;
+use crate::state::AppState;
+
+/// Priced points drawn at most, per chart: thinned by time bucket.
+const MAX_POINTS: usize = 100;
+
+#[derive(Clone, Copy)]
+enum Size {
+    Card,
+    Detail,
+}
+
+impl Size {
+    fn dimensions(self) -> (f64, f64) {
+        match self {
+            Self::Card => (240.0, 64.0),
+            Self::Detail => (640.0, 200.0),
+        }
+    }
+}
+
+pub struct Change {
+    pub text: String,
+}
+
+/// A chart ready to draw. Coordinates are in the SVG's own units.
+pub struct ChartView {
+    pub has_search: bool,
+    pub has_points: bool,
+    pub width: u32,
+    pub height: u32,
+    /// Runs of priced points, as path data.
+    pub lines: Vec<String>,
+    /// A priced point with no neighbour, as `(x, y)`.
+    pub dots: Vec<(f64, f64)>,
+    /// Stretches with nothing listed, as `(x, width)`.
+    pub bands: Vec<(f64, f64)>,
+    /// Where the search stopped existing.
+    pub ends: Vec<f64>,
+    pub caption: String,
+    pub change_24h: Option<Change>,
+    pub change_7d: Option<Change>,
+}
+
+fn change(c: Option<f64>) -> Option<Change> {
+    let c = c?;
+    let pct = (c * 100.0).round();
+    let text = if pct > 0.0 {
+        format!("\u{25b2} {pct}%")
+    } else if pct < 0.0 {
+        format!("\u{25bc} {}%", -pct)
+    } else {
+        "unchanged".to_string()
+    };
+    Some(Change { text })
+}
+
+/// A short amount: whole numbers from 100, one decimal from 10, else two.
+fn amount(v: f64) -> String {
+    let text = if v >= 100.0 {
+        format!("{v:.0}")
+    } else if v >= 10.0 {
+        format!("{v:.1}")
+    } else {
+        format!("{v:.2}")
+    };
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        text
+    }
+}
+
+fn median(values: &mut [f64]) -> f64 {
+    values.sort_by(f64::total_cmp);
+    let n = values.len();
+    if n % 2 == 1 {
+        values[n / 2]
+    } else {
+        values[n / 2 - 1] + (values[n / 2] - values[n / 2 - 1]) / 2.0
+    }
+}
+
+/// A priced point on the chart: when, how much, and which unbroken run.
+struct Dot {
+    t: f64,
+    v: f64,
+    run: usize,
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn secs(t: Timestamp) -> f64 {
+    t.unix_timestamp() as f64
+}
+
+/// The divine rate to convert `p` with: its own, else the newest known.
+fn rate_of(p: &PricePoint, fallback: Option<f64>) -> Option<f64> {
+    p.divine_exalted.or(fallback).filter(|r| *r > 0.0)
+}
+
+/// Thin to about `MAX_POINTS` by taking the median of each time bucket, never
+/// joining two runs.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn thin(dots: Vec<Dot>, t0: f64, t1: f64) -> Vec<Dot> {
+    if dots.len() <= MAX_POINTS {
+        return dots;
+    }
+    let width = (t1 - t0) / MAX_POINTS as f64;
+    let mut out: Vec<Dot> = Vec::new();
+    let mut group: Vec<Dot> = Vec::new();
+    let key = |d: &Dot| (d.run, ((d.t - t0) / width) as usize);
+    let flush = |group: &mut Vec<Dot>, out: &mut Vec<Dot>| {
+        if group.is_empty() {
+            return;
+        }
+        let t = group.iter().map(|d| d.t).sum::<f64>() / group.len() as f64;
+        let run = group[0].run;
+        let mut values: Vec<f64> = group.iter().map(|d| d.v).collect();
+        out.push(Dot {
+            t,
+            v: median(&mut values),
+            run,
+        });
+        group.clear();
+    };
+    for d in dots {
+        if group.first().is_some_and(|g| key(g) != key(&d)) {
+            flush(&mut group, &mut out);
+        }
+        group.push(d);
+    }
+    flush(&mut group, &mut out);
+    out
+}
+
+/// Priced points as `Dot`s, a new run after every point that isn't priced.
+fn priced_dots(points: &[PricePoint], divine: bool, fallback: Option<f64>) -> Vec<Dot> {
+    let mut dots = Vec::new();
+    let (mut run, mut broken) = (0, false);
+    for p in points {
+        let value = match (p.outcome, p.median_exalted) {
+            (LinkSearchOutcome::Priced, Some(m)) if divine => rate_of(p, fallback).map(|r| m / r),
+            (LinkSearchOutcome::Priced, Some(m)) => Some(m),
+            _ => None,
+        };
+        let Some(v) = value else {
+            broken = true;
+            continue;
+        };
+        if broken {
+            run += 1;
+            broken = false;
+        }
+        dots.push(Dot {
+            t: secs(p.recorded_at),
+            v,
+            run,
+        });
+    }
+    dots
+}
+
+/// Where the picture puts time (across `width`) and price (down `height`).
+struct Scale {
+    start: f64,
+    span: f64,
+    width: f64,
+    height: f64,
+    low: f64,
+    high: f64,
+}
+
+impl Scale {
+    fn x(&self, t: f64) -> f64 {
+        (t - self.start) / self.span * self.width
+    }
+
+    fn y(&self, v: f64) -> f64 {
+        let pad = 4.0;
+        if self.high > self.low {
+            pad + (1.0 - (v - self.low) / (self.high - self.low)) * (self.height - 2.0 * pad)
+        } else {
+            self.height / 2.0
+        }
+    }
+}
+
+impl ChartView {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn build(history: &EntryHistory, size: Size, at: Timestamp) -> Self {
+        let (width, height) = size.dimensions();
+        let mut view = Self {
+            has_search: history.has_search,
+            has_points: !history.points.is_empty(),
+            width: width as u32,
+            height: height as u32,
+            lines: Vec::new(),
+            dots: Vec::new(),
+            bands: Vec::new(),
+            ends: Vec::new(),
+            caption: String::new(),
+            change_24h: change(history.change_24h),
+            change_7d: change(history.change_7d),
+        };
+        let points = &history.points;
+        let (Some(first), Some(last)) = (points.first(), points.last()) else {
+            return view;
+        };
+        let start = secs(first.recorded_at);
+        let end = secs(last.recorded_at.max(at)).max(start + 1.0);
+
+        // Show divine once the price is worth one, using each point's rate.
+        let fallback = points.iter().rev().find_map(|p| p.divine_exalted);
+        let latest = points
+            .iter()
+            .rev()
+            .find_map(|p| p.median_exalted.map(|m| (p, m)));
+        let divine = latest
+            .and_then(|(p, m)| rate_of(p, fallback).map(|r| m / r >= 1.0))
+            .unwrap_or(false);
+        let unit = if divine { "div" } else { "ex" };
+
+        let dots = thin(priced_dots(points, divine, fallback), start, end);
+        let scale = Scale {
+            start,
+            span: end - start,
+            width,
+            height,
+            low: dots.iter().map(|d| d.v).fold(f64::INFINITY, f64::min),
+            high: dots.iter().map(|d| d.v).fold(f64::NEG_INFINITY, f64::max),
+        };
+        view.draw_runs(&dots, &scale);
+        view.mark_stretches(points, &scale);
+
+        view.caption = match (latest, dots.last()) {
+            (None, _) => "No price yet".to_string(),
+            (Some(_), None) => "No price in this period".to_string(),
+            (Some(_), Some(now)) => format!(
+                "{} to {} {unit}, now {}",
+                amount(scale.low),
+                amount(scale.high),
+                amount(now.v)
+            ),
+        };
+        view
+    }
+
+    fn draw_runs(&mut self, dots: &[Dot], scale: &Scale) {
+        for run in dots.chunk_by(|a, b| a.run == b.run) {
+            if let [only] = run {
+                self.dots.push((scale.x(only.t), scale.y(only.v)));
+                continue;
+            }
+            let path = run
+                .iter()
+                .enumerate()
+                .map(|(i, d)| {
+                    let cmd = if i == 0 { "M" } else { "L" };
+                    format!("{cmd}{:.1} {:.1}", scale.x(d.t), scale.y(d.v))
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            self.lines.push(path);
+        }
+    }
+
+    /// Nothing listed runs from its point to the next point that says
+    /// otherwise; an expired search is a bar.
+    fn mark_stretches(&mut self, points: &[PricePoint], scale: &Scale) {
+        let mut empty_from: Option<f64> = None;
+        for p in points {
+            let when = secs(p.recorded_at);
+            let empty = p.outcome == LinkSearchOutcome::NoListings;
+            match (empty, empty_from) {
+                (true, None) => empty_from = Some(when),
+                (false, Some(from)) => {
+                    self.bands
+                        .push((scale.x(from), scale.x(when) - scale.x(from)));
+                    empty_from = None;
+                }
+                _ => {}
+            }
+            if p.outcome == LinkSearchOutcome::Expired {
+                self.ends.push(scale.x(when));
+            }
+        }
+        if let Some(from) = empty_from {
+            self.bands
+                .push((scale.x(from), scale.width - scale.x(from)));
+        }
+    }
+
+    /// What a screen reader gets in place of the picture.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let mut text = format!("Price history: {}", self.caption);
+        for (label, c) in [("24h", &self.change_24h), ("7d", &self.change_7d)] {
+            if let Some(c) = c {
+                let _ = write!(text, ", {label} {}", c.text);
+            }
+        }
+        text
+    }
+}
+
+#[derive(Template)]
+#[template(path = "partials/price_chart.html")]
+pub struct ChartFragment {
+    pub c: ChartView,
+    pub url: Option<String>,
+}
+
+pub struct PointRow {
+    pub when: String,
+    pub outcome: &'static str,
+    pub median: String,
+    pub total: u32,
+}
+
+#[derive(Template)]
+#[template(path = "pages/price_history.html")]
+pub struct PriceHistoryPage {
+    pub user: Option<AuthenticatedUser>,
+    pub id: String,
+    pub name: String,
+    pub entry_name: String,
+    pub c: ChartView,
+    pub rows: Vec<PointRow>,
+}
+
+fn not_found(e: QueueServiceError) -> AppError {
+    match e {
+        QueueServiceError::Queue(QueueError::NotFound) => {
+            AppError(axum::http::StatusCode::NOT_FOUND, "entry not found".into())
+        }
+        e => e.into(),
+    }
+}
+
+/// `GET /groups/{id}/entries/{entry}/chart`: the card's chart, for fixi.
+/// Routed by entry, and open to whoever may see the group, so a search
+/// can't be probed from another group.
+///
+/// # Errors
+///
+/// Returns an [`AppError`] when the viewer can't see the group or the entry
+/// isn't in it.
+pub async fn entry_chart(
+    State(state): State<AppState>,
+    user: Option<Extension<AuthenticatedUser>>,
+    Path((id, entry)): Path<(Uuid, Uuid)>,
+) -> Result<Response, AppError> {
+    let viewer = user.map(|Extension(u)| u.user_id);
+    let history = state
+        .price_history
+        .entry_history(
+            viewer.as_ref(),
+            &GroupId::from_uuid(id),
+            &QueueItemId::from_uuid(entry),
+            HistoryRange::Week,
+        )
+        .await
+        .map_err(not_found)?;
+    Ok(render_template(&ChartFragment {
+        c: ChartView::build(&history, Size::Card, now()),
+        url: Some(format!("/groups/{id}/entries/{entry}/history")),
+    }))
+}
+
+/// `GET /groups/{id}/entries/{entry}/history`: the whole history on a page.
+///
+/// # Errors
+///
+/// Returns an [`AppError`] when the viewer can't see the group or the entry
+/// isn't in it.
+pub async fn entry_history_page(
+    State(state): State<AppState>,
+    user: Option<Extension<AuthenticatedUser>>,
+    Path((id, entry)): Path<(Uuid, Uuid)>,
+) -> Result<Response, AppError> {
+    let user = user.map(|Extension(u)| u);
+    let viewer = user.as_ref().map(|u| &u.user_id);
+    let group_id = GroupId::from_uuid(id);
+    let history = state
+        .price_history
+        .entry_history(
+            viewer,
+            &group_id,
+            &QueueItemId::from_uuid(entry),
+            HistoryRange::All,
+        )
+        .await
+        .map_err(not_found)?;
+    let view = state.groups.view(&group_id, viewer).await?;
+    let board = state
+        .queue
+        .board(&group_id, viewer, PurchasedShown::All)
+        .await?;
+    let entry_name = board
+        .queued
+        .iter()
+        .chain(&board.staged)
+        .chain(&board.purchased)
+        .find(|e| e.id.as_uuid() == &entry)
+        .map_or_else(|| "this entry".to_string(), |e| e.display_name.clone());
+    let rows = history
+        .points
+        .iter()
+        .rev()
+        .take(50)
+        .map(|p| PointRow {
+            when: to_display_string(p.recorded_at),
+            outcome: match p.outcome {
+                LinkSearchOutcome::Priced => "priced",
+                LinkSearchOutcome::NoListings => "none listed",
+                LinkSearchOutcome::Expired => "search expired",
+                LinkSearchOutcome::NoRates => "no currency rates",
+            },
+            median: p.median_exalted.map_or_default(amount),
+            total: p.total,
+        })
+        .collect();
+    Ok(render_template(&PriceHistoryPage {
+        user,
+        id: id.to_string(),
+        name: view.name,
+        entry_name,
+        c: ChartView::build(&history, Size::Detail, now()),
+        rows,
+    }))
+}

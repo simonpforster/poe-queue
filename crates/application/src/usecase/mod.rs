@@ -5,6 +5,7 @@ pub mod group;
 pub mod item;
 mod keyed_locks;
 pub mod league;
+pub mod price_history;
 pub mod queue;
 pub mod trade_link;
 mod trade_pricing;

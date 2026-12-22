@@ -12,6 +12,7 @@ pub mod live;
 pub mod middleware;
 pub mod origin;
 pub mod pages;
+pub mod price_chart;
 pub mod queue;
 pub mod rate_limit;
 pub mod router;

@@ -4,5 +4,6 @@ pub mod entry_icon;
 pub mod group;
 pub mod item;
 pub mod league;
+pub mod price_history;
 pub mod queue;
 pub mod trade_link;

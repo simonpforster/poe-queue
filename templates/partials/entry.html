@@ -17,6 +17,14 @@
   <div class="small dim">added by {{ e.added_by }}</div>
 </div>
 {%- endmacro -%}
+{#- The price chart's place in the card: filled in with the chart when the card is first opened (app.js), a link meanwhile and without JavaScript. -#}
+{%- macro chart(e) -%}
+{% if e.trade_link.is_some() %}<div class="pchart" fx-action="{{ e.url }}/chart" fx-trigger="chart:open" fx-swap="innerHTML"><a class="small" href="{{ e.url }}/history">Price history</a></div>{% endif %}
+{%- endmacro -%}
+{#- The price chart's place in the card: filled in with the chart when the card is first opened (app.js), a link meanwhile and without JavaScript. -#}
+{%- macro chart(e) -%}
+{% if e.trade_link.is_some() %}<div class="pchart" fx-action="{{ e.url }}/chart" fx-trigger="chart:open" fx-swap="innerHTML"><a class="small" href="{{ e.url }}/history">Price history</a></div>{% endif %}
+{%- endmacro -%}
 {%- macro cost(e) -%}
 {% if let Some(p) = e.price %}<span class="sr-only">Price</span><span class="price{% if e.stale %} stale{% endif %}"{% if let Some(x) = e.price_exact %} title="{{ x }}{% if e.stale %} (may be out of date){% endif %}"{% endif %}>{% if e.estimated %}~{% endif %}{% call price::amount(p) %}{% endcall %}</span>{% else %}<span class="price stale" aria-hidden="true">&mdash;</span><span class="sr-only">Unpriced</span>{% endif %}
 {%- endmacro -%}
