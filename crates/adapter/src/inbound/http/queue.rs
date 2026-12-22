@@ -28,6 +28,7 @@ use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;
 use poe_queue_domain::queue::error::QueueError;
 use poe_queue_domain::queue::value::{Destination, QueueItemId, QueueStatus};
+use poe_queue_domain::trade::TradeSearchLink;
 
 use super::crafting::gem::{GemCraftNote, spawn_lookup};
 use super::error::{AppError, group_error_status};
@@ -74,6 +75,9 @@ pub struct EntryRow {
     /// The price is an expected craft cost, not a market price.
     pub estimated: bool,
     pub trade_link: Option<String>,
+    /// Where the price history of the entry's trade search is, when its link
+    /// is one.
+    pub history_url: Option<String>,
     /// Why the trade link gives no price, e.g. "no instant buyout listings".
     pub trade_note: Option<String>,
     pub notes: Option<String>,
@@ -173,6 +177,11 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
         name_required: item.is_none(),
         custom_name: e.custom_name.unwrap_or_default(),
         display_name: e.display_name,
+        history_url: e
+            .trade_link
+            .as_deref()
+            .filter(|url| TradeSearchLink::parse(url).is_ok())
+            .map(|_| format!("/groups/{group_id}/entries/{}/history", e.id.as_uuid())),
         trade_link: e.trade_link,
         trade_note: e.trade_price.as_ref().filter(|_| open).and_then(trade_note),
         notes: e.notes,

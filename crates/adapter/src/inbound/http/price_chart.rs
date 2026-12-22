@@ -13,13 +13,13 @@ use poe_queue_application::port::inbound::group::QueryGroups;
 use poe_queue_application::port::inbound::price_history::{
     EntryHistory, HistoryRange, ViewPriceHistory,
 };
-use poe_queue_application::port::inbound::queue::{PurchasedShown, QueryQueue, QueueServiceError};
+use poe_queue_application::port::inbound::queue::QueueServiceError;
 use poe_queue_application::port::outbound::price_history_repo::PricePoint;
 use poe_queue_application::port::outbound::trade_link_price_repo::LinkSearchOutcome;
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::queue::error::QueueError;
 use poe_queue_domain::queue::value::QueueItemId;
-use poe_queue_domain::time::{Timestamp, now, to_display_string};
+use poe_queue_domain::time::{Timestamp, now, to_display_string, to_unix_seconds};
 
 use super::error::AppError;
 use super::pages::render_template;
@@ -27,6 +27,7 @@ use crate::state::AppState;
 
 /// Priced points drawn at most, per chart: thinned by time bucket.
 const MAX_POINTS: usize = 100;
+const DAY: i64 = 86_400;
 
 #[derive(Clone, Copy)]
 enum Size {
@@ -35,10 +36,19 @@ enum Size {
 }
 
 impl Size {
-    fn dimensions(self) -> (f64, f64) {
+    fn dimensions(self) -> (u32, u32) {
         match self {
-            Self::Card => (240.0, 64.0),
-            Self::Detail => (640.0, 200.0),
+            Self::Card => (240, 64),
+            Self::Detail => (640, 200),
+        }
+    }
+
+    /// The shortest stretch a drawn point may stand for, in seconds: the
+    /// detail view keeps a point a day at least.
+    fn shortest_bucket(self) -> i64 {
+        match self {
+            Self::Card => 1,
+            Self::Detail => DAY,
         }
     }
 }
@@ -50,6 +60,7 @@ pub struct Change {
 /// A chart ready to draw. Coordinates are in the SVG's own units.
 pub struct ChartView {
     pub has_search: bool,
+    pub has_history: bool,
     pub has_points: bool,
     pub width: u32,
     pub height: u32,
@@ -105,16 +116,19 @@ fn median(values: &mut [f64]) -> f64 {
     }
 }
 
-/// A priced point on the chart: when, how much, and which unbroken run.
-struct Dot {
-    t: f64,
-    v: f64,
-    run: usize,
+/// Seconds as a float. Spans past 68 years stop growing, which no chart
+/// of a league's history reaches.
+fn as_f64(seconds: i64) -> f64 {
+    f64::from(i32::try_from(seconds).unwrap_or(i32::MAX))
 }
 
-#[allow(clippy::cast_precision_loss)]
-fn secs(t: Timestamp) -> f64 {
-    t.unix_timestamp() as f64
+/// A priced point on the chart: when (Unix seconds), how much, and which
+/// unbroken run.
+#[derive(Clone)]
+struct Dot {
+    t: i64,
+    v: f64,
+    run: usize,
 }
 
 /// The divine rate to convert `p` with: its own, else the newest known.
@@ -122,42 +136,28 @@ fn rate_of(p: &PricePoint, fallback: Option<f64>) -> Option<f64> {
     p.divine_exalted.or(fallback).filter(|r| *r > 0.0)
 }
 
-/// Thin to about `MAX_POINTS` by taking the median of each time bucket, never
-/// joining two runs.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-fn thin(dots: Vec<Dot>, t0: f64, t1: f64) -> Vec<Dot> {
+/// Thin to at most `MAX_POINTS` by taking the median of each time bucket,
+/// never joining two runs. A bucket is at least `shortest` seconds long.
+fn thin(dots: Vec<Dot>, start: i64, end: i64, shortest: i64) -> Vec<Dot> {
     if dots.len() <= MAX_POINTS {
         return dots;
     }
-    let width = (t1 - t0) / MAX_POINTS as f64;
+    let buckets = i64::try_from(MAX_POINTS).unwrap_or(i64::MAX);
+    let width = ((end - start) / buckets).max(shortest).max(1);
+    let key = |d: &Dot| {
+        let bucket = usize::try_from((d.t - start) / width).unwrap_or(0);
+        (d.run, bucket.min(MAX_POINTS - 1))
+    };
     let mut out: Vec<Dot> = Vec::new();
-    let mut group: Vec<Dot> = Vec::new();
-    let key = |d: &Dot| (d.run, ((d.t - t0) / width) as usize);
-    let flush = |group: &mut Vec<Dot>, out: &mut Vec<Dot>| {
-        if group.is_empty() {
-            return;
-        }
-        let t = group.iter().map(|d| d.t).sum::<f64>() / group.len() as f64;
-        let run = group[0].run;
+    for group in dots.chunk_by(|a, b| key(a) == key(b)) {
+        let count = i64::try_from(group.len()).unwrap_or(1);
         let mut values: Vec<f64> = group.iter().map(|d| d.v).collect();
         out.push(Dot {
-            t,
+            t: group.iter().map(|d| d.t).sum::<i64>() / count,
             v: median(&mut values),
-            run,
+            run: group[0].run,
         });
-        group.clear();
-    };
-    for d in dots {
-        if group.first().is_some_and(|g| key(g) != key(&d)) {
-            flush(&mut group, &mut out);
-        }
-        group.push(d);
     }
-    flush(&mut group, &mut out);
     out
 }
 
@@ -180,7 +180,7 @@ fn priced_dots(points: &[PricePoint], divine: bool, fallback: Option<f64>) -> Ve
             broken = false;
         }
         dots.push(Dot {
-            t: secs(p.recorded_at),
+            t: to_unix_seconds(p.recorded_at),
             v,
             run,
         });
@@ -190,8 +190,8 @@ fn priced_dots(points: &[PricePoint], divine: bool, fallback: Option<f64>) -> Ve
 
 /// Where the picture puts time (across `width`) and price (down `height`).
 struct Scale {
-    start: f64,
-    span: f64,
+    start: i64,
+    span: i64,
     width: f64,
     height: f64,
     low: f64,
@@ -199,8 +199,8 @@ struct Scale {
 }
 
 impl Scale {
-    fn x(&self, t: f64) -> f64 {
-        (t - self.start) / self.span * self.width
+    fn x(&self, t: i64) -> f64 {
+        as_f64(t - self.start) / as_f64(self.span) * self.width
     }
 
     fn y(&self, v: f64) -> f64 {
@@ -214,14 +214,14 @@ impl Scale {
 }
 
 impl ChartView {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn build(history: &EntryHistory, size: Size, at: Timestamp) -> Self {
         let (width, height) = size.dimensions();
         let mut view = Self {
             has_search: history.has_search,
+            has_history: history.has_history,
             has_points: !history.points.is_empty(),
-            width: width as u32,
-            height: height as u32,
+            width,
+            height,
             lines: Vec::new(),
             dots: Vec::new(),
             bands: Vec::new(),
@@ -234,8 +234,8 @@ impl ChartView {
         let (Some(first), Some(last)) = (points.first(), points.last()) else {
             return view;
         };
-        let start = secs(first.recorded_at);
-        let end = secs(last.recorded_at.max(at)).max(start + 1.0);
+        let start = to_unix_seconds(first.recorded_at);
+        let end = to_unix_seconds(last.recorded_at.max(at)).max(start + 1);
 
         // Show divine once the price is worth one, using each point's rate.
         let fallback = points.iter().rev().find_map(|p| p.divine_exalted);
@@ -248,25 +248,30 @@ impl ChartView {
             .unwrap_or(false);
         let unit = if divine { "div" } else { "ex" };
 
-        let dots = thin(priced_dots(points, divine, fallback), start, end);
+        // The caption and the scale come from every priced point; only the
+        // line is thinned.
+        let all = priced_dots(points, divine, fallback);
+        let low = all.iter().map(|d| d.v).fold(f64::INFINITY, f64::min);
+        let high = all.iter().map(|d| d.v).fold(f64::NEG_INFINITY, f64::max);
+        let newest = all.last().map(|d| d.v);
         let scale = Scale {
             start,
             span: end - start,
-            width,
-            height,
-            low: dots.iter().map(|d| d.v).fold(f64::INFINITY, f64::min),
-            high: dots.iter().map(|d| d.v).fold(f64::NEG_INFINITY, f64::max),
+            width: f64::from(width),
+            height: f64::from(height),
+            low,
+            high,
         };
-        view.draw_runs(&dots, &scale);
+        view.draw_runs(&thin(all, start, end, size.shortest_bucket()), &scale);
         view.mark_stretches(points, &scale);
 
-        view.caption = match (latest, dots.last()) {
+        view.caption = match (latest, newest) {
             (None, _) => "No price yet".to_string(),
             (Some(_), None) => "No price in this period".to_string(),
             (Some(_), Some(newest)) => {
-                let range = format!("{} to {} {unit}", amount(scale.low), amount(scale.high));
+                let range = format!("{} to {} {unit}", amount(low), amount(high));
                 match last.outcome {
-                    LinkSearchOutcome::Priced => format!("{range}, now {}", amount(newest.v)),
+                    LinkSearchOutcome::Priced => format!("{range}, now {}", amount(newest)),
                     LinkSearchOutcome::NoListings => format!("{range}, none listed now"),
                     LinkSearchOutcome::Expired => format!("{range}, search expired"),
                     LinkSearchOutcome::NoRates => format!("{range}, no rates to price it now"),
@@ -298,9 +303,9 @@ impl ChartView {
     /// Nothing listed runs from its point to the next point that says
     /// otherwise; an expired search is a bar.
     fn mark_stretches(&mut self, points: &[PricePoint], scale: &Scale) {
-        let mut empty_from: Option<f64> = None;
+        let mut empty_from: Option<i64> = None;
         for p in points {
-            let when = secs(p.recorded_at);
+            let when = to_unix_seconds(p.recorded_at);
             let empty = p.outcome == LinkSearchOutcome::NoListings;
             match (empty, empty_from) {
                 (true, None) => empty_from = Some(when),
@@ -423,17 +428,6 @@ pub async fn entry_history_page(
         .await
         .map_err(not_found)?;
     let view = state.groups.view(&group_id, viewer).await?;
-    let board = state
-        .queue
-        .board(&group_id, viewer, PurchasedShown::All)
-        .await?;
-    let entry_name = board
-        .queued
-        .iter()
-        .chain(&board.staged)
-        .chain(&board.purchased)
-        .find(|e| e.id.as_uuid() == &entry)
-        .map_or_else(|| "this entry".to_string(), |e| e.display_name.clone());
     let rows = history
         .points
         .iter()
@@ -455,7 +449,7 @@ pub async fn entry_history_page(
         user,
         id: id.to_string(),
         name: view.name,
-        entry_name,
+        entry_name: history.entry_name.clone(),
         c: ChartView::build(&history, Size::Detail, now()),
         rows,
     }))

@@ -91,18 +91,35 @@ fn chart_url(s: &Setup, entry: &str) -> String {
 }
 
 #[tokio::test]
-async fn the_card_holds_a_placeholder_only_for_entries_with_a_trade_link() {
+async fn the_card_holds_a_bare_placeholder_only_for_trade_searches() {
     let s = setup().await;
+    let form = [
+        ("custom_name", "Ninja"),
+        ("trade_link", "https://poe.ninja/poe2/economy"),
+    ];
+    let res = s
+        .app
+        .post(
+            &format!("/groups/{}/entries", s.group),
+            Some(&s.alice),
+            Via::Fixi,
+            &form,
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
     let board = s
         .app
         .page(&format!("/groups/{}", s.group), Some(&s.alice))
         .await;
     assert_eq!(board.matches(r#"class="pchart""#).count(), 1);
-    assert!(board.contains(&format!(r#"fx-action="{}""#, chart_url(&s, &s.linked))));
     assert!(
-        board.contains("/history\">Price history</a>"),
-        "the no-JS link"
+        board.contains(&format!(
+            r#"<div class="pchart"><a class="small" href="/groups/{}/entries/{}/history">Price history</a></div>"#,
+            s.group, s.linked
+        )),
+        "the link names the entry; app.js finds the chart from it"
     );
+    assert!(!board.contains("fx-action=\"/groups/{}/entries/{}/chart"));
     assert!(
         !board.contains("<svg viewBox"),
         "the chart isn't in the page"
@@ -240,4 +257,32 @@ async fn the_caption_doesnt_pass_an_old_price_off_as_current() {
     let html = s.app.page(&chart_url(&s, &s.linked), Some(&s.alice)).await;
     assert!(html.contains("none listed now"), "{html}");
     assert!(!html.contains(", now "), "{html}");
+}
+
+#[tokio::test]
+async fn an_old_price_is_not_this_weeks() {
+    let s = setup().await;
+    let repo = SqlitePriceHistoryRepository::new(s.app.db.clone());
+    repo.record(&point(24 * 10, LinkSearchOutcome::Priced, Some(100.0)))
+        .await
+        .unwrap();
+    let html = s.app.page(&chart_url(&s, &s.linked), Some(&s.alice)).await;
+    assert!(html.contains("No price in the last 7 days"), "{html}");
+    assert!(html.contains("/history\">History</a>"), "{html}");
+}
+
+#[tokio::test]
+async fn long_histories_are_thinned_but_the_caption_keeps_the_real_figures() {
+    let s = setup().await;
+    let repo = SqlitePriceHistoryRepository::new(s.app.db.clone());
+    // Half-hourly for three days; the price climbs 100 to 243.
+    for i in 0..144 {
+        let mut p = point(0, LinkSearchOutcome::Priced, Some(100.0 + f64::from(i)));
+        p.recorded_at = now() - Duration::minutes(30 * (143 - i64::from(i)));
+        repo.record(&p).await.unwrap();
+    }
+    let html = s.app.page(&chart_url(&s, &s.linked), Some(&s.alice)).await;
+    let drawn = html.matches(['M', 'L']).count();
+    assert!(drawn <= 100 + 2, "{drawn} points drawn");
+    assert!(html.contains("100 to 243 ex, now 243"), "{html}");
 }

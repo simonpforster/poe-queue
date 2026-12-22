@@ -47,9 +47,7 @@ use crate::outbound::realtime::GroupBroadcaster;
 use crate::outbound::trade::{PoeTradeClient, QueuedTradeSearch};
 use crate::password::Argon2PasswordHasher;
 use crate::state::AppState;
-use poe_queue_application::port::outbound::group_repo::GroupRepository;
 use poe_queue_application::port::outbound::pricing::PricingError;
-use poe_queue_application::port::outbound::queue_repo::QueueRepository;
 use poe_queue_application::port::outbound::trade::TradeError;
 
 /// Open the SQLite database (creating it if missing) and run migrations.
@@ -189,12 +187,16 @@ fn refresh_policy(config: &AppConfig) -> RefreshPolicy {
 
 /// The price history store and the charts read from it (ADR 0016).
 fn price_history(
-    groups: Arc<dyn GroupRepository>,
-    queues: Arc<dyn QueueRepository>,
+    out: &Outbound,
     pool: &SqlitePool,
 ) -> (Arc<SqlitePriceHistoryRepository>, Arc<PriceHistoryUseCase>) {
     let repo = Arc::new(SqlitePriceHistoryRepository::new(pool.clone()));
-    let use_case = Arc::new(PriceHistoryUseCase::new(groups, queues, repo.clone()));
+    let use_case = Arc::new(PriceHistoryUseCase::new(
+        out.group_repo.clone(),
+        out.queue_repo.clone(),
+        out.item_repo.clone(),
+        repo.clone(),
+    ));
     (repo, use_case)
 }
 
@@ -209,6 +211,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
     let session_layer = session_layer(config, &session_store).await?;
 
     let out = Outbound::new(config, &pool)?;
+    let (history_repo, price_history_use_case) = price_history(&out, &pool);
     let password_hasher = Arc::new(Argon2PasswordHasher::new());
     let events = Arc::new(GroupBroadcaster::new());
 
@@ -252,8 +255,6 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
         domain_duration(config.trade.cache_ttl),
         config.trade.refresh_limit,
     ));
-    let (history_repo, price_history_use_case) =
-        price_history(out.group_repo.clone(), out.queue_repo.clone(), &pool);
     let trade_link_use_case = Arc::new(TradeLinkPriceUseCase::new(
         out.item_repo.clone(),
         link_price_repo,

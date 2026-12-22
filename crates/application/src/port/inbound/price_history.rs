@@ -29,6 +29,10 @@ pub struct EntryHistory {
     pub change_7d: Option<f64>,
     /// The entry has a trade link that is a trade search.
     pub has_search: bool,
+    /// The search has history, though maybe none in the range asked for.
+    pub has_history: bool,
+    /// The name the board shows for the entry.
+    pub entry_name: String,
 }
 
 #[async_trait]
