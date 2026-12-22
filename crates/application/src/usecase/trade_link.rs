@@ -103,7 +103,7 @@ impl TradeLinkPriceUseCase {
         self.prices.save(&record).await?;
         if let Some(icon) = &record.icon {
             let of_link = |url: &str| TradeSearchLink::parse(url).is_ok_and(|l| l == record.link);
-            remember_found(self.queues.as_ref(), icon, |_, e| {
+            remember_found(self.queues.as_ref(), link.search_id(), icon, |_, e| {
                 e.trade_link().is_some_and(of_link)
             })
             .await?;

@@ -115,7 +115,9 @@ impl GemCraftUseCase {
     async fn store(&self, target: &GemTarget, record: &GemPriceRecord) -> Result<(), RepoError> {
         self.gem_prices.save(record).await?;
         if let Some(icon) = &record.icon {
-            remember_found(self.queues.as_ref(), icon, |in_league, e| {
+            // Entries may space a name differently, so look for its first word.
+            let word = target.name().split(' ').next().unwrap_or_default();
+            remember_found(self.queues.as_ref(), word, icon, |in_league, e| {
                 *in_league == record.league
                     && e.custom_name()
                         .and_then(GemTarget::from_entry_name)
@@ -458,6 +460,7 @@ mod tests {
         uc: GemCraftUseCase,
         trade: Arc<FakeTrade>,
         gem_prices: Arc<MemGemPrices>,
+        queues: Arc<MemQueues>,
         events: Arc<RecordedEvents>,
     }
 
@@ -513,7 +516,7 @@ mod tests {
             items,
             gem_prices.clone(),
             trade.clone(),
-            queues,
+            queues.clone(),
             events.clone(),
             Duration::minutes(15),
         );
@@ -521,6 +524,7 @@ mod tests {
             uc,
             trade,
             gem_prices,
+            queues,
             events,
         }
     }
@@ -620,6 +624,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(f.searches(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_found_image_goes_on_the_open_entries_naming_the_gem() {
+        let f = fixture(
+            false,
+            vec![(l(), "Spark  21/20".into()), (l(), "Doom Visor".into())],
+        )
+        .await;
+        f.uc.compare(&l(), &gem("Spark"), TradeLookup::IfStale)
+            .await
+            .unwrap();
+        let icons: Vec<_> = f
+            .queues
+            .all_entries()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, e)| (e.custom_name().unwrap().to_string(), e.icon().cloned()))
+            .collect();
+        assert_eq!(icons.len(), 2);
+        for (name, icon) in icons {
+            assert_eq!(icon.is_some(), name.starts_with("Spark"), "{name}");
+        }
     }
 
     #[tokio::test]

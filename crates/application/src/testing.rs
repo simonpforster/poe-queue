@@ -450,6 +450,26 @@ impl QueueRepository for MemQueues {
             .map(|e| (self.league_of(e.group_id()), e.clone()))
             .collect())
     }
+    async fn open_custom_entries_containing(
+        &self,
+        needle: &str,
+    ) -> Result<Vec<(League, QueueItem)>, RepoError> {
+        self.calls.hit();
+        let needle = needle.to_lowercase();
+        let has = |text: Option<&str>| text.is_some_and(|t| t.to_lowercase().contains(&needle));
+        Ok(self
+            .entries
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|e| {
+                Self::open(e)
+                    && e.poe_item_id().is_none()
+                    && (has(e.custom_name()) || has(e.trade_link()))
+            })
+            .map(|e| (self.league_of(e.group_id()), e.clone()))
+            .collect())
+    }
     async fn remember_icons(&self, icons: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError> {
         self.calls.hit();
         let mut map = self.entries.lock().unwrap();

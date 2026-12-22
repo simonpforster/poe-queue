@@ -31,6 +31,13 @@ pub trait QueueRepository: Send + Sync {
     /// Every entry of every group, purchased ones too, with its group's
     /// league.
     async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError>;
+    /// Queued and staged entries without a catalogue item whose name or
+    /// trade link contains `needle`, ignoring case, each with its group's
+    /// league.
+    async fn open_custom_entries_containing(
+        &self,
+        needle: &str,
+    ) -> Result<Vec<(League, QueueItem)>, RepoError>;
     /// Replace the stored icons of these entries; entries removed meanwhile
     /// are skipped.
     async fn remember_icons(&self, icons: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError>;

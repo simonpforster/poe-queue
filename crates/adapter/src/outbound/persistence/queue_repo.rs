@@ -94,11 +94,27 @@ impl QueueRepository for SqliteQueueRepository {
         .fetch_all(&self.pool)
         .await
         .map_err(db_err)?;
-        // Groups without a league yet are skipped, as in `open_custom_names`.
-        rows.into_iter()
-            .filter_map(|r| Some((League::new(&r.league).ok()?, r.entry)))
-            .map(|(league, row)| Ok((league, row.into_entity()?)))
-            .collect()
+        with_leagues(rows)
+    }
+
+    async fn open_custom_entries_containing(
+        &self,
+        needle: &str,
+    ) -> Result<Vec<(League, QueueItem)>, RepoError> {
+        let rows = sqlx::query_as::<_, LeagueQueueRow>(
+            "SELECT g.league, q.id, q.group_id, q.poe_item_id, q.custom_name, q.trade_link,
+                    q.position, q.status, q.added_by, q.notes, q.icon_url, q.created_at,
+                    q.updated_at
+             FROM queue_items q JOIN groups g ON g.id = q.group_id
+             WHERE q.poe_item_id IS NULL AND q.status IN ('queued', 'staged')
+               AND (instr(lower(q.custom_name), lower(?1)) > 0
+                    OR instr(lower(q.trade_link), lower(?1)) > 0)",
+        )
+        .bind(needle)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        with_leagues(rows)
     }
 
     async fn remember_icons(&self, icons: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError> {
@@ -161,6 +177,14 @@ impl QueueRepository for SqliteQueueRepository {
 
         tx.commit().await.map_err(db_err)
     }
+}
+
+/// Groups without a league yet are skipped, as in `open_custom_names`.
+fn with_leagues(rows: Vec<LeagueQueueRow>) -> Result<Vec<(League, QueueItem)>, RepoError> {
+    rows.into_iter()
+        .filter_map(|r| Some((League::new(&r.league).ok()?, r.entry)))
+        .map(|(league, row)| Ok((league, row.into_entity()?)))
+        .collect()
 }
 
 #[derive(sqlx::FromRow)]
