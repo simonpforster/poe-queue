@@ -357,6 +357,8 @@ test("touch: a swipe on an image scrolls, and a hold without moving changes noth
   await cdp.detach();
   await expect(b.locator(".drag-armed, .gu-mirror")).toHaveCount(0);
   expect(await queueNames(b)).toEqual(before);
+  // The click that follows a hold is not a tap.
+  await expect(b.locator(".tile.open")).toHaveCount(0);
 
   // The long-press menu is blocked on the image only.
   const menuAllowed = (locator) =>

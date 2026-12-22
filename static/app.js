@@ -62,7 +62,7 @@
   // on pages that have one; the entry buttons work without it.
   // Allowed moves match the buttons; staging and purchased are unordered.
   var moves = {queued: ["queued", "staged", "purchased"], staged: ["queued"], purchased: ["staged"]};
-  var drake = null, loading = false, styled = false;
+  var drake = null, loading = false, styled = false, holdFired = false;
 
   // Touch: a swipe on an image scrolls the page, press-and-hold starts a drag.
   // Dragula would grab at once, so it doesn't see these touches; it gets mouse
@@ -89,6 +89,7 @@
       timer = setTimeout(function(){
         timer = null;
         if (!handle.isConnected) return;
+        holdFired = true;
         armed = handle.closest("[data-move-url]");
         armed.classList.add("drag-armed");
         mouse("mousedown");
@@ -185,6 +186,28 @@
   document.addEventListener("fx:swapped", initSortable);
   document.addEventListener("live:swapped", initSortable);
   initSortable();
+
+  // Touch: a tap opens a tile's card as a bottom sheet; a tap elsewhere or
+  // Escape closes it. A hold that armed a drag ends in a click, which isn't a tap.
+  document.addEventListener("touchstart", function(){ holdFired = false; }, {capture: true, passive: true});
+  function closeCards(except){
+    document.querySelectorAll(".tile.open").forEach(function(t){ if (t !== except) t.classList.remove("open"); });
+  }
+  document.addEventListener("click", function(e){
+    if (holdFired) { holdFired = false; return; }
+    var tile = e.target.closest(".tile");
+    if (e.target.closest(".tip-close")) { closeCards(); e.preventDefault(); return; }
+    if (!tile) { closeCards(); return; }
+    if (e.target.closest(".tip") || !matchMedia("(hover:none)").matches) return;
+    closeCards(tile);
+    tile.classList.toggle("open");
+  });
+  document.addEventListener("keydown", function(e){
+    if (e.key !== "Escape") return;
+    closeCards();
+    var a = document.activeElement;
+    if (a && a.closest(".tile")) a.blur();
+  });
 
   // Edit forms load when opened, keeping them out of the first round trip.
   // Live updates restore open <details>, which fires toggle and reloads them.

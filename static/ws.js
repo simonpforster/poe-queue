@@ -52,7 +52,7 @@
     // touch screens leave :hover on the last tile tapped.
     var recent = Date.now() - touched < HOLD_MS;
     if (recent && matchMedia("(hover:hover)").matches && document.querySelector(".tile:hover")) return true;
-    if (recent && matchMedia("(hover:none)").matches && document.activeElement && document.activeElement.closest(".tile")) return true;
+    if (recent && document.querySelector(".tile.open")) return true;
     var active = document.activeElement;
     return targets.some(function(t){
       // A push would drop keyboard focus to the body and close its card.
@@ -79,6 +79,8 @@
     pending = null;
 
     // Keep <details> open or closed as the user left them.
+    var shown = document.querySelector(".tile.open .entry-name");
+    var shownId = shown && shown.id;
     var kept = {};
     targets.forEach(function(t){
       t.querySelectorAll("details[data-keep]").forEach(function(d){ kept[d.dataset.keep] = d.open; });
@@ -91,6 +93,9 @@
         if (d.dataset.keep in kept) d.open = kept[d.dataset.keep];
       });
     });
+    // A sheet the user left open stays open on the same entry.
+    var back = shownId && document.getElementById(shownId);
+    if (back && back.closest(".tile")) back.closest(".tile").classList.add("open");
     document.dispatchEvent(new Event("live:swapped"));
   }
 
