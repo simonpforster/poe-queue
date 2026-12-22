@@ -44,7 +44,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/groups/{id}/purchased", get(history::purchased_page))
         .route("/groups/{id}/activity", get(history::activity))
         .route("/items", get(items::search_items))
-        .route("/items/gem-craft", get(crafting::gem_craft))
+        .route("/items/gem-craft", get(crafting::gem::gem_craft))
         .route("/invite/{code}", get(invite::view_invite))
         .layer(middleware::from_fn(auth_optional));
 

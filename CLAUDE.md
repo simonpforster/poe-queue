@@ -26,7 +26,7 @@ Dependencies always point inward: adapter → application → domain.
 - `e2e/` — Playwright browser tests: starts the app on a fresh database with a stub price source and trade site (`stub-pricing.js`); ports come from the checkout path, override with `E2E_APP_PORT`/`E2E_STUB_PORT`
 - `crates/adapter/src/inbound/http/router.rs` — All HTTP routes
 - `crates/domain/src/queue/aggregate.rs` — `GroupQueue` aggregate: queue ordering and entry state changes (ADR 0007)
-- `crates/domain/src/crafting/gem.rs` — 21/20 gem craft-versus-buy model (ADR 0011); trade site client in `crates/adapter/src/outbound/trade.rs`
+- `crates/domain/src/crafting/` — craft-versus-buy models: shared `odds.rs`, `market.rs`, `verdict.rs` plus one module per process, `gem.rs` being the 21/20 gem (ADR 0011). Use case, ports and HTTP view follow the same split under `crafting/` in each crate; to add a process see ADR 0014. Trade site client in `crates/adapter/src/outbound/trade.rs`
 - `crates/application/src/usecase/trade_link.rs` — prices entries from their trade link (ADR 0012); link parsing in `crates/domain/src/trade.rs`, id decoding in `crates/adapter/src/outbound/trade.rs`
 - `crates/application/src/usecase/entry_icon.rs` — the image each entry keeps (ADR 0013); categories in `crates/domain/src/item/category.rs`, their icons in `static/item-icons.svg`
 - `crates/adapter/src/inbound/http/live.rs` — WebSocket handler pushing per-viewer group page updates (ADR 0008)

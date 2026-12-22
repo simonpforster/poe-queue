@@ -8,6 +8,8 @@
 
 use std::fmt;
 
+use super::odds::CraftEstimate;
+
 /// Which uncut gem a gem is cut from; the two are priced separately.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GemKind {
@@ -121,9 +123,8 @@ pub struct CraftInputPrices {
     pub vaal_orb: f64,
 }
 
-/// How a corrupted 21st level is crafted. Every attempt costs the same and
-/// succeeds independently, so the attempts needed follow a geometric
-/// distribution: `1 / success_chance` on average.
+/// How a corrupted 21st level is crafted: attempts repeat until one succeeds
+/// (see `CraftEstimate::retry_until_success`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CorruptionRecipe {
     /// Level of the uncut gem each attempt starts from.
@@ -135,9 +136,6 @@ pub struct CorruptionRecipe {
     /// Chance that a Vaal Orb gives +1 level.
     pub success_chance: f64,
 }
-
-/// Probability the unlucky case covers: that many attempts succeed 9 times in 10.
-pub const UNLUCKY_CONFIDENCE: f64 = 0.9;
 
 impl CorruptionRecipe {
     /// The recipe agreed in issue #19.
@@ -160,104 +158,7 @@ impl CorruptionRecipe {
 
     #[must_use]
     pub fn estimate(&self, p: &CraftInputPrices) -> CraftEstimate {
-        let attempt_cost = self.attempt_cost(p);
-        let expected_attempts = 1.0 / self.success_chance;
-        let unlucky_attempts = attempts_for_confidence(self.success_chance, UNLUCKY_CONFIDENCE);
-        CraftEstimate {
-            attempt_cost,
-            expected_attempts,
-            expected_cost: attempt_cost * expected_attempts + p.final_gem,
-            unlucky_attempts,
-            unlucky_cost: attempt_cost * f64::from(unlucky_attempts) + p.final_gem,
-        }
-    }
-}
-
-/// Expected and unlucky cost of crafting one gem, in Exalted Orbs.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CraftEstimate {
-    pub attempt_cost: f64,
-    pub expected_attempts: f64,
-    /// Average over many crafts: attempts × attempt cost, plus the final gem.
-    pub expected_cost: f64,
-    /// Attempts that succeed with `UNLUCKY_CONFIDENCE` probability.
-    pub unlucky_attempts: u32,
-    pub unlucky_cost: f64,
-}
-
-/// Fewest attempts `n` with `1 - (1 - chance)^n >= confidence`.
-#[must_use]
-pub fn attempts_for_confidence(chance: f64, confidence: f64) -> u32 {
-    if chance >= 1.0 {
-        return 1;
-    }
-    let n = ((1.0 - confidence).ln() / (1.0 - chance).ln()).ceil();
-    ceil_to_u32(n.max(1.0))
-}
-
-/// Smallest `u32` that is at least `x`, saturating at `u32::MAX`.
-fn ceil_to_u32(x: f64) -> u32 {
-    let (mut low, mut high) = (0, u32::MAX);
-    while low < high {
-        let mid = low + (high - low) / 2;
-        if f64::from(mid) >= x {
-            high = mid;
-        } else {
-            low = mid + 1;
-        }
-    }
-    low
-}
-
-/// Listings averaged into the buy price.
-pub const BUY_PRICE_LISTINGS: usize = 5;
-
-/// The buy price from trade asking prices, in Exalted Orbs: the median of the
-/// cheapest `BUY_PRICE_LISTINGS`, so one bait listing doesn't set it.
-pub fn typical_buy_price(asking: &[f64]) -> Option<f64> {
-    let mut prices: Vec<f64> = asking
-        .iter()
-        .copied()
-        .filter(|p| p.is_finite() && *p > 0.0)
-        .collect();
-    prices.sort_by(f64::total_cmp);
-    prices.truncate(BUY_PRICE_LISTINGS);
-    let n = prices.len();
-    match n {
-        0 => None,
-        _ if n % 2 == 1 => Some(prices[n / 2]),
-        _ => {
-            // Adding the two first could overflow to infinity.
-            let (low, high) = (prices[n / 2 - 1], prices[n / 2]);
-            Some(low + (high - low) / 2.0)
-        }
-    }
-}
-
-/// Whether crafting or buying is cheaper on average, and by how much (exalted).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Verdict {
-    Craft {
-        saving: f64,
-    },
-    /// Also when they cost the same: buying is less work.
-    Buy {
-        saving: f64,
-    },
-}
-
-impl Verdict {
-    #[must_use]
-    pub fn compare(expected_craft_cost: f64, buy_price: f64) -> Self {
-        if expected_craft_cost < buy_price {
-            Verdict::Craft {
-                saving: buy_price - expected_craft_cost,
-            }
-        } else {
-            Verdict::Buy {
-                saving: expected_craft_cost - buy_price,
-            }
-        }
+        CraftEstimate::retry_until_success(self.attempt_cost(p), self.success_chance, p.final_gem)
     }
 }
 
@@ -291,47 +192,11 @@ mod tests {
     }
 
     #[test]
-    fn attempts_for_confidence_covers_edge_cases() {
-        // 1 - (7/8)^17 = 0.8971 < 0.9 <= 1 - (7/8)^18 = 0.9100
-        assert_eq!(attempts_for_confidence(1.0 / 8.0, 0.9), 18);
-        assert_eq!(attempts_for_confidence(0.5, 0.75), 2);
-        assert_eq!(attempts_for_confidence(1.0, 0.9), 1);
-        assert_eq!(attempts_for_confidence(0.99, 0.5), 1);
-    }
-
-    #[test]
     fn uncut_gem_keys_match_the_catalogue() {
         assert_eq!(GemKind::Skill.uncut_api_id(18), "uncut-skill-gem-18");
         assert_eq!(GemKind::Spirit.uncut_api_id(20), "uncut-spirit-gem-20");
         assert_eq!(GemKind::parse("spirit"), Some(GemKind::Spirit));
         assert_eq!(GemKind::parse("support"), None);
-    }
-
-    #[test]
-    fn buy_price_is_the_median_of_the_cheapest_five() {
-        assert_eq!(typical_buy_price(&[]), None);
-        assert_eq!(typical_buy_price(&[0.0, f64::NAN]), None);
-        assert_eq!(typical_buy_price(&[700.0]), Some(700.0));
-        assert_eq!(typical_buy_price(&[900.0, 500.0]), Some(700.0));
-        assert_eq!(typical_buy_price(&[1.7e308, 1.7e308]), Some(1.7e308));
-        // A 1 ex bait listing and the expensive tail don't move it much.
-        assert_eq!(
-            typical_buy_price(&[3000.0, 1.0, 2500.0, 2600.0, 2700.0, 9999.0, 2650.0]),
-            Some(2600.0)
-        );
-    }
-
-    #[test]
-    fn verdict_names_the_cheaper_side() {
-        assert_eq!(
-            Verdict::compare(2354.0, 3000.0),
-            Verdict::Craft { saving: 646.0 }
-        );
-        assert_eq!(
-            Verdict::compare(2000.0, 1500.0),
-            Verdict::Buy { saving: 500.0 }
-        );
-        assert_eq!(Verdict::compare(10.0, 10.0), Verdict::Buy { saving: 0.0 });
     }
 
     #[test]

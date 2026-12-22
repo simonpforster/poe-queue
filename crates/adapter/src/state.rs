@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use poe_queue_application::usecase::auth::AuthUseCase;
-use poe_queue_application::usecase::crafting::GemCraftUseCase;
+use poe_queue_application::usecase::crafting::gem::GemCraftUseCase;
 use poe_queue_application::usecase::group::GroupUseCase;
 use poe_queue_application::usecase::item::ItemUseCase;
 use poe_queue_application::usecase::league::LeagueUseCase;

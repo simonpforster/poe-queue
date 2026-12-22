@@ -8,30 +8,20 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 
 use poe_queue_application::port::inbound::crafting::{
-    CompareGemCraft, GemCraftView, RefreshGemPrices, TradeLookup, TradeProblem,
+    CompareGemCraft, GemCraftView, RefreshGemPrices, TradeLookup,
 };
 use poe_queue_application::port::inbound::group::QueryGroups;
-use poe_queue_domain::crafting::gem::{GemTarget, Verdict};
+use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::league::League;
 use poe_queue_domain::user::value::UserId;
 
-use super::error::AppError;
-use super::is_fixi;
-use super::items::{PriceTag, format_price, pick_league};
-use super::pages::render_template;
+use super::{InputRow, VerdictRow, count, input_row, problem_text, tag, verdict_row};
+use crate::inbound::http::error::AppError;
+use crate::inbound::http::is_fixi;
+use crate::inbound::http::items::{PriceTag, pick_league};
+use crate::inbound::http::pages::render_template;
 use crate::state::AppState;
-
-pub struct InputRow {
-    pub name: String,
-    pub quantity: String,
-    pub total: Option<PriceTag>,
-}
-
-pub struct VerdictRow {
-    pub craft: bool,
-    pub saving: PriceTag,
-}
 
 /// A comparison as the panel shows it.
 pub struct GemCraftRow {
@@ -64,47 +54,6 @@ pub struct GemCraftNote {
     pub details_url: String,
 }
 
-fn tag(exalted: f64, rate: Option<f64>) -> PriceTag {
-    format_price(exalted, rate.map(|r| exalted / r))
-}
-
-fn count(n: f64) -> String {
-    if n.fract().abs() < 1e-9 {
-        format!("{n:.0}")
-    } else {
-        format!("{n:.1}")
-    }
-}
-
-fn problem_text(problem: TradeProblem, gem: &str) -> String {
-    match problem {
-        TradeProblem::NotSearched => "No trade price yet.".to_string(),
-        TradeProblem::UnknownGem => {
-            format!("The trade site has no gem called \u{201c}{gem}\u{201d}.")
-        }
-        TradeProblem::NoListings => {
-            "Nobody is selling one for instant buyout right now.".to_string()
-        }
-        TradeProblem::RateLimited { retry_after_secs } => {
-            format!("Trade search is busy; try again in {retry_after_secs}s.")
-        }
-        TradeProblem::Unavailable => "The trade site didn't answer; try again later.".to_string(),
-    }
-}
-
-fn verdict_row(v: &GemCraftView) -> Option<VerdictRow> {
-    v.verdict.map(|verdict| match verdict {
-        Verdict::Craft { saving } => VerdictRow {
-            craft: true,
-            saving: tag(saving, v.divine_rate),
-        },
-        Verdict::Buy { saving } => VerdictRow {
-            craft: false,
-            saving: tag(saving, v.divine_rate),
-        },
-    })
-}
-
 pub(crate) fn details_url(league: &League, target: &GemTarget) -> String {
     format!(
         "/items?gem={}&league={}",
@@ -122,15 +71,7 @@ impl From<GemCraftView> for GemCraftRow {
             icon_url: v.icon.as_ref().map_or_default(|i| i.as_str().to_string()),
             kind: v.kind.as_str(),
             chance: format!("1 in {}", count(1.0 / v.recipe.success_chance)),
-            inputs: v
-                .inputs
-                .iter()
-                .map(|i| InputRow {
-                    name: i.name.clone(),
-                    quantity: count(i.quantity),
-                    total: i.unit_exalted.map(|u| tag(u * i.quantity, rate)),
-                })
-                .collect(),
+            inputs: v.inputs.iter().map(|i| input_row(i, rate)).collect(),
             attempt: e.map(|e| tag(e.attempt_cost, rate)),
             expected_attempts: count(1.0 / v.recipe.success_chance),
             expected: e.map(|e| tag(e.expected_cost, rate)),
@@ -138,7 +79,7 @@ impl From<GemCraftView> for GemCraftRow {
             unlucky: e.map(|e| tag(e.unlucky_cost, rate)),
             buy: v.buy.as_ref().map(|b| tag(b.exalted, rate)),
             buy_listings: v.buy.as_ref().map_or(0, |b| b.listings),
-            verdict: verdict_row(&v),
+            verdict: verdict_row(v.verdict, v.divine_rate),
             problem: v.problem.map(|p| problem_text(p, v.target.name())),
             search_url: v.search_url,
         }
@@ -150,7 +91,7 @@ impl From<GemCraftView> for GemCraftNote {
         Self {
             expected: v.estimate.map(|e| tag(e.expected_cost, v.divine_rate)),
             buy: v.buy.as_ref().map(|b| tag(b.exalted, v.divine_rate)),
-            verdict: verdict_row(&v),
+            verdict: verdict_row(v.verdict, v.divine_rate),
             problem: v
                 .problem
                 .filter(|_| v.buy.is_none())
@@ -283,12 +224,5 @@ mod tests {
             url,
             "/items?gem=Alchemist%27s%20Boon&league=HC%20Conquerors"
         );
-    }
-
-    #[test]
-    fn counts_drop_needless_decimals() {
-        assert_eq!(count(8.0), "8");
-        assert_eq!(count(32.0), "32");
-        assert_eq!(count(2.5), "2.5");
     }
 }

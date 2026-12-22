@@ -1,4 +1,9 @@
-//! Craft-or-buy estimates (ADR 0011). Pure maths over prices in Exalted
-//! Orbs; where the prices come from is the application layer's concern.
+//! Crafting processes and what they cost against buying the result.
+//!
+//! `odds`, `market` and `verdict` don't depend on any one process; `gem` is
+//! the first process (ADR 0011). ADR 0014 lists the steps to add another.
 
 pub mod gem;
+pub mod market;
+pub mod odds;
+pub mod verdict;

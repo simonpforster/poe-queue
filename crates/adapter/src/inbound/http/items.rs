@@ -12,7 +12,7 @@ use poe_queue_application::port::inbound::league::QueryLeagues;
 use poe_queue_domain::item::category::ItemCategory;
 use poe_queue_domain::league::League;
 
-use super::crafting::{self, GemCraftPanel};
+use super::crafting::gem::{self as crafting, GemCraftPanel};
 use super::error::AppError;
 use super::item_icons::icon_ref;
 use super::pages::render_template;

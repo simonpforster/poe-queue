@@ -1,0 +1,8 @@
+{#- Pieces every craft-versus-buy view shares (ADR 0014). -#}
+{%- import "partials/price.html" as price -%}
+{%- macro verdict(v) -%}
+<p class="verdict"><strong>{% if v.craft %}Craft it{% else %}Buy it{% endif %}</strong>: about {% call price::tag(Some(v.saving.clone())) %}{% endcall %} cheaper on average.</p>
+{%- endmacro -%}
+{%- macro inputs(list) -%}
+{% for i in list %}<li class="row">{{ i.quantity }} &times; {{ i.name }}<span class="push price">{% call price::tag(i.total) %}{% endcall %}</span></li>{% endfor %}
+{%- endmacro -%}
