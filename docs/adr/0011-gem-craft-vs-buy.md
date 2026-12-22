@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. ADR 0012 puts an entry's trade-link price ahead of the sources below.
+Accepted. ADR 0012 puts an entry's trade-link price ahead of the sources below. ADR 0014 describes how the code is organised, and how to add another process; the file paths below predate it.
 
 ## Context
 
@@ -17,7 +17,7 @@ ADR 0003 avoided the official trade API because of its strict limits. Tested in 
 
 ### The model
 
-The recipe was agreed with the project owner. GGG doesn't publish corruption odds, so the odds are an input rather than derived. `CorruptionRecipe::LEVEL_21` in `crates/domain/src/crafting/gem.rs` holds it:
+The recipe was agreed with the project owner. GGG doesn't publish corruption odds, so the odds are an input rather than derived. `CorruptionRecipe::LEVEL_21` in `crates/domain/src/crafting/gem.rs` (ADR 0014) holds it:
 
 1. Start each attempt from an uncut **level 18** gem (cheap), cut to the skill.
 2. Apply **4 Gemcutter's Prisms** (20% quality) and a **Perfect Jeweller's Orb** (5 support sockets) before corrupting. A corrupted gem can't be changed.
