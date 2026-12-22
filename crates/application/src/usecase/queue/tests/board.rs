@@ -382,6 +382,7 @@ impl crate::port::outbound::trade::TradeSearch for NoTrade {
         &self,
         _: &League,
         _: &GemTarget,
+        _: crate::port::outbound::trade::TradePriority,
     ) -> Result<crate::port::outbound::trade::GemListings, crate::port::outbound::trade::TradeError>
     {
         unreachable!("boards don't search")
@@ -389,6 +390,7 @@ impl crate::port::outbound::trade::TradeSearch for NoTrade {
     async fn link_listings(
         &self,
         _: &poe_queue_domain::trade::TradeSearchLink,
+        _: crate::port::outbound::trade::TradePriority,
     ) -> Result<
         crate::port::outbound::trade::SearchListings,
         crate::port::outbound::trade::TradeError,

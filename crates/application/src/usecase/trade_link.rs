@@ -22,7 +22,7 @@ use crate::port::outbound::RepoError;
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
-use crate::port::outbound::trade::{TradeError, TradeSearch};
+use crate::port::outbound::trade::{TradeError, TradePriority, TradeSearch};
 use crate::port::outbound::trade_link_price_repo::{
     LinkSearchOutcome, TradeLinkPriceRecord, TradeLinkPriceRepository,
 };
@@ -67,9 +67,10 @@ impl TradeLinkPriceUseCase {
     async fn search(
         &self,
         link: &TradeSearchLink,
+        priority: TradePriority,
     ) -> Result<Result<TradeLinkPriceRecord, TradeError>, RepoError> {
         let league = link.league();
-        let found = self.trade.link_listings(link).await;
+        let found = self.trade.link_listings(link, priority).await;
         let (icon, unique_name) = match &found {
             Ok(f) => (f.icon.clone(), f.unique_name.clone()),
             Err(_) => (None, None),
@@ -206,8 +207,9 @@ impl CachedSearch for TradeLinkPriceUseCase {
     async fn search_and_store(
         &self,
         link: &Self::Key,
+        priority: TradePriority,
     ) -> Result<Result<(), TradeError>, RepoError> {
-        Ok(self.search(link).await?.map(drop))
+        Ok(self.search(link, priority).await?.map(drop))
     }
 }
 
@@ -217,7 +219,7 @@ impl RefreshTradeLinkPrices for TradeLinkPriceUseCase {
         let Ok(link) = TradeSearchLink::parse(link) else {
             return Ok(false);
         };
-        let searched = trade_pricing::refresh_one(self, &link).await?;
+        let searched = trade_pricing::refresh_one(self, &link, TradePriority::Interactive).await?;
         if searched {
             self.events.publish(DomainEvent::PricesRefreshed);
         }
@@ -266,10 +268,17 @@ mod tests {
     struct FakeTrade {
         rate_limited: bool,
         searches: Mutex<u32>,
+        priorities: Mutex<Vec<TradePriority>>,
+        queue_full: std::sync::atomic::AtomicBool,
     }
     #[async_trait]
     impl TradeSearch for FakeTrade {
-        async fn gem_listings(&self, _: &League, _: &GemTarget) -> Result<GemListings, TradeError> {
+        async fn gem_listings(
+            &self,
+            _: &League,
+            _: &GemTarget,
+            _: TradePriority,
+        ) -> Result<GemListings, TradeError> {
             unreachable!("trade links don't search gems")
         }
         fn link_category(&self, _: &TradeSearchLink) -> Option<ItemCategory> {
@@ -278,8 +287,13 @@ mod tests {
         async fn link_listings(
             &self,
             link: &TradeSearchLink,
+            priority: TradePriority,
         ) -> Result<SearchListings, TradeError> {
             *self.searches.lock().unwrap() += 1;
+            self.priorities.lock().unwrap().push(priority);
+            if self.queue_full.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(TradeError::QueueFull);
+            }
             if self.rate_limited {
                 return Err(TradeError::RateLimited {
                     retry_after_secs: 60,
@@ -367,6 +381,8 @@ mod tests {
         let trade = Arc::new(FakeTrade {
             rate_limited,
             searches: Mutex::new(0),
+            priorities: Mutex::new(Vec::new()),
+            queue_full: std::sync::atomic::AtomicBool::new(false),
         });
         let prices = Arc::new(MemLinkPrices::default());
         let queues = Arc::new(MemQueues::default());
@@ -411,6 +427,34 @@ mod tests {
             "the item's image from the cached search"
         );
         assert_eq!(p.unique_name.as_deref(), Some("Headhunter"));
+    }
+
+    #[tokio::test]
+    async fn an_entry_is_priced_ahead_of_the_refresh() {
+        let empty = url("Conquerors", "empty");
+        let f = fixture(false, &[empty.as_str()]).await;
+        f.uc.refresh_one(PRICED).await.unwrap();
+        f.uc.refresh_queued().await.unwrap();
+        assert_eq!(
+            *f.trade.priorities.lock().unwrap(),
+            [TradePriority::Interactive, TradePriority::Background]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_full_queue_leaves_the_price_pending() {
+        let f = fixture(false, &[]).await;
+        f.trade
+            .queue_full
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(!f.uc.refresh_one(PRICED).await.unwrap());
+        assert!(
+            f.prices
+                .find(&TradeSearchLink::parse(PRICED).unwrap())
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]

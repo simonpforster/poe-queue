@@ -128,6 +128,7 @@ impl Outbound {
                     config.trade_rate_margin,
                 )?,
                 config.trade_queue_size,
+                config.trade_page_wait,
             )),
         })
     }

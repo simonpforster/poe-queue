@@ -24,7 +24,7 @@ use tokio::sync::{Mutex, OnceCell};
 use tokio::time::Instant;
 
 use poe_queue_application::port::outbound::trade::{
-    GemListings, SearchListings, TradeError, TradeSearch,
+    GemListings, SearchListings, TradeError, TradePriority, TradeSearch,
 };
 use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::item::category::ItemCategory;
@@ -41,7 +41,7 @@ mod queue;
 use codec::{decode_search_id, instant_buyout_query, query_category, search_query};
 use limits::{DEFAULT_RETRY, RateLimiter};
 use listings::{FetchResult, ItemData, SearchResult};
-pub use queue::{DEFAULT_QUEUE_SIZE, QueuedTradeSearch};
+pub use queue::{DEFAULT_PAGE_WAIT, DEFAULT_QUEUE_SIZE, QueuedTradeSearch};
 use queue::{Outcome, Upstream};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -284,10 +284,14 @@ impl PoeTradeClient {
 impl Upstream for PoeTradeClient {
     async fn run(&self, request: &TradeRequest) -> Result<Outcome, TradeError> {
         match request {
-            TradeRequest::Gem { league, target } => {
-                self.gem_listings(league, target).await.map(Outcome::Gem)
-            }
-            TradeRequest::Link(link) => self.link_listings(link).await.map(Outcome::Link),
+            TradeRequest::Gem { league, target } => self
+                .gem_listings(league, target, TradePriority::Background)
+                .await
+                .map(Outcome::Gem),
+            TradeRequest::Link(link) => self
+                .link_listings(link, TradePriority::Background)
+                .await
+                .map(Outcome::Link),
         }
     }
 
@@ -307,6 +311,7 @@ impl TradeSearch for PoeTradeClient {
         &self,
         league: &League,
         target: &GemTarget,
+        _: TradePriority,
     ) -> Result<GemListings, TradeError> {
         let name = self
             .gem_name(target.name())
@@ -343,7 +348,11 @@ impl TradeSearch for PoeTradeClient {
         })
     }
 
-    async fn link_listings(&self, link: &TradeSearchLink) -> Result<SearchListings, TradeError> {
+    async fn link_listings(
+        &self,
+        link: &TradeSearchLink,
+        _: TradePriority,
+    ) -> Result<SearchListings, TradeError> {
         let query = decode_search_id(link.search_id()).ok_or(TradeError::SearchExpired)?;
         let league_path = encode_component(link.league().as_str());
         let url = format!("{}/api/trade2/search/poe2/{league_path}", self.base_url);

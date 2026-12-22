@@ -75,7 +75,11 @@ fn listings(total: u32) -> SearchListings {
 }
 
 fn queue(script: &Arc<Script>, capacity: usize) -> Arc<QueuedTradeSearch<Arc<Script>>> {
-    Arc::new(QueuedTradeSearch::with_upstream(script.clone(), capacity))
+    Arc::new(QueuedTradeSearch::with_upstream(
+        script.clone(),
+        capacity,
+        secs(120),
+    ))
 }
 
 /// Ask for `id` in the background and let the request reach the queue.
@@ -83,8 +87,16 @@ async fn ask(
     queue: &Arc<QueuedTradeSearch<Arc<Script>>>,
     id: &str,
 ) -> tokio::task::JoinHandle<Result<SearchListings, TradeError>> {
+    ask_as(queue, id, TradePriority::Interactive).await
+}
+
+async fn ask_as(
+    queue: &Arc<QueuedTradeSearch<Arc<Script>>>,
+    id: &str,
+    priority: TradePriority,
+) -> tokio::task::JoinHandle<Result<SearchListings, TradeError>> {
     let (queue, link) = (queue.clone(), link(id));
-    let task = tokio::spawn(async move { queue.link_listings(&link).await });
+    let task = tokio::spawn(async move { queue.link_listings(&link, priority).await });
     tokio::task::yield_now().await;
     task
 }
@@ -199,7 +211,9 @@ async fn a_full_queue_refuses_new_requests_and_says_why() {
     let first = ask(&queue, "a").await;
     let second = ask(&queue, "b").await;
     tokio::time::sleep(secs(3)).await;
-    let refused = queue.link_listings(&link("c")).await;
+    let refused = queue
+        .link_listings(&link("c"), TradePriority::Interactive)
+        .await;
     assert_eq!(refused.unwrap_err(), TradeError::QueueFull);
     // The same search as a pending one still joins it.
     let joined = ask(&queue, "b").await;
@@ -209,6 +223,7 @@ async fn a_full_queue_refuses_new_requests_and_says_why() {
     let warning = logs.line("WARN").expect("a warning");
     for field in [
         "reason=\"full\"",
+        "lane=\"interactive\"",
         "queue_depth=2",
         "oldest_age_ms=3000",
         "rule=\"search/ip\"",
@@ -228,7 +243,9 @@ async fn failures_are_passed_on_not_repeated() {
         TradeError::Unavailable("502".into()),
     ] {
         let script = Arc::new(Script::new(Duration::ZERO, vec![Err(error.clone())]));
-        let got = queue(&script, 10).link_listings(&link("a")).await;
+        let got = queue(&script, 10)
+            .link_listings(&link("a"), TradePriority::Interactive)
+            .await;
         assert_eq!(got.unwrap_err(), error);
         assert_eq!(script.calls.load(Ordering::SeqCst), 1);
     }
@@ -285,7 +302,10 @@ async fn a_request_pending_during_a_pause_says_so_when_refused() {
     let held = ask(&queue, "a").await;
     tokio::time::sleep(secs(10)).await;
     assert_eq!(
-        queue.link_listings(&link("b")).await.unwrap_err(),
+        queue
+            .link_listings(&link("b"), TradePriority::Interactive)
+            .await
+            .unwrap_err(),
         TradeError::QueueFull
     );
     let warning = logs.line("WARN").unwrap();
@@ -308,7 +328,7 @@ async fn a_long_penalty_is_reported_instead_of_waited_for() {
     let script = Arc::new(Script::new(Duration::ZERO, vec![Err(day.clone())]));
     let start = Instant::now();
     let error = queue(&script, 10)
-        .link_listings(&link("a"))
+        .link_listings(&link("a"), TradePriority::Interactive)
         .await
         .unwrap_err();
     assert_eq!(error, day);
@@ -328,7 +348,7 @@ async fn a_limit_that_does_not_lift_gives_up() {
         vec![limited(), limited(), limited(), limited()],
     ));
     let error = queue(&script, 10)
-        .link_listings(&link("a"))
+        .link_listings(&link("a"), TradePriority::Interactive)
         .await
         .unwrap_err();
     assert_eq!(
@@ -351,7 +371,10 @@ async fn statistics_are_logged_now_and_then() {
     }
     assert!(logs.line("statistics").is_none(), "not yet");
     tokio::time::sleep(STATS_EVERY).await;
-    queue.link_listings(&link("c")).await.unwrap();
+    queue
+        .link_listings(&link("c"), TradePriority::Interactive)
+        .await
+        .unwrap();
     let stats = logs.line("statistics").expect("statistics");
     for field in [
         "DEBUG",
@@ -382,7 +405,126 @@ async fn a_panic_fails_what_waited_and_the_queue_carries_on() {
             None
         }
     }
-    let queue = QueuedTradeSearch::with_upstream(Panics(AtomicUsize::new(0)), 10);
-    assert!(queue.link_listings(&link("a")).await.is_err());
-    assert_eq!(queue.link_listings(&link("b")).await.unwrap().total, 1);
+    let queue = QueuedTradeSearch::with_upstream(Panics(AtomicUsize::new(0)), 10, secs(120));
+    assert!(
+        queue
+            .link_listings(&link("a"), TradePriority::Interactive)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        queue
+            .link_listings(&link("b"), TradePriority::Interactive)
+            .await
+            .unwrap()
+            .total,
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn people_go_ahead_of_the_refresh_and_each_lane_keeps_its_order() {
+    let script = Arc::new(Script::new(secs(1), vec![]));
+    let queue = queue(&script, 10);
+    let running = ask_as(&queue, "running", TradePriority::Background).await;
+    let tasks = [
+        ask_as(&queue, "refresh1", TradePriority::Background).await,
+        ask_as(&queue, "refresh2", TradePriority::Background).await,
+        ask_as(&queue, "entry", TradePriority::Interactive).await,
+        ask_as(&queue, "page", TradePriority::Waiting).await,
+    ];
+    running.await.unwrap().unwrap();
+    for task in tasks {
+        task.await.unwrap().unwrap();
+    }
+    let asked = script.asked.lock().unwrap().clone();
+    let names: Vec<_> = asked.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["running", "entry", "page", "refresh1", "refresh2"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refresh_someone_now_wants_moves_up() {
+    let script = Arc::new(Script::new(secs(1), vec![]));
+    let queue = queue(&script, 10);
+    let running = ask_as(&queue, "running", TradePriority::Background).await;
+    let first = ask_as(&queue, "first", TradePriority::Background).await;
+    let wanted = ask_as(&queue, "wanted", TradePriority::Background).await;
+    let page = ask_as(&queue, "wanted", TradePriority::Waiting).await;
+    for task in [running, first, wanted, page] {
+        task.await.unwrap().unwrap();
+    }
+    let asked = script.asked.lock().unwrap().clone();
+    let names: Vec<_> = asked.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["running", "wanted", "first"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_refresh_cannot_fill_the_queue_people_need() {
+    let script = Arc::new(Script::new(secs(100), vec![]));
+    let queue = queue(&script, 4);
+    // Three of four places go to the refresh.
+    let held: Vec<_> = vec![
+        ask_as(&queue, "r1", TradePriority::Background).await,
+        ask_as(&queue, "r2", TradePriority::Background).await,
+        ask_as(&queue, "r3", TradePriority::Background).await,
+    ];
+    let refused = queue
+        .link_listings(&link("r4"), TradePriority::Background)
+        .await;
+    assert_eq!(refused.unwrap_err(), TradeError::QueueFull);
+    let page = ask_as(&queue, "page", TradePriority::Interactive).await;
+    for task in held.into_iter().chain([page]) {
+        task.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_gives_up_after_its_wait_and_says_why() {
+    let (logs, _guard) = Logs::capture();
+    let script = Arc::new(Script::new(secs(100), vec![]));
+    let queue = queue(&script, 10);
+    let running = ask(&queue, "running").await;
+    let _also = ask(&queue, "also").await;
+    let start = Instant::now();
+    let error = queue
+        .link_listings(&link("page"), TradePriority::Waiting)
+        .await
+        .unwrap_err();
+    assert!(start.elapsed() >= secs(120) && start.elapsed() < secs(121));
+    assert_eq!(
+        error,
+        TradeError::RateLimited {
+            retry_after_secs: 20
+        }
+    );
+    let warning = logs.line("waited too long").expect("a warning");
+    for field in [
+        "WARN",
+        "reason=\"max_wait\"",
+        "lane=\"interactive\"",
+        "queue_depth=2",
+        "oldest_age_ms=120000",
+        "rule=\"search/ip\"",
+        "rule_state=\"4/5 per 10s\"",
+        "paused_for_secs=0",
+    ] {
+        assert!(warning.contains(field), "{field} in {warning}");
+    }
+    // Given up, so it is not sent when its turn comes.
+    running.await.unwrap().unwrap();
+    tokio::time::sleep(secs(300)).await;
+    let asked = script.asked.lock().unwrap().clone();
+    assert!(asked.iter().all(|(n, _)| n != "page"), "{asked:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_nobody_is_waiting_on_has_no_time_limit() {
+    let script = Arc::new(Script::new(secs(100), vec![]));
+    let queue = queue(&script, 10);
+    let first = ask(&queue, "a").await;
+    let entry = ask_as(&queue, "entry", TradePriority::Interactive).await;
+    let refresh = ask_as(&queue, "refresh", TradePriority::Background).await;
+    for task in [first, entry, refresh] {
+        task.await.unwrap().unwrap();
+    }
 }
