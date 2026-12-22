@@ -124,7 +124,9 @@ test("a dismissed card returns after the pointer or focus leaves", async () => {
   await tile("Second").getByRole("link", { name: "Close" }).focus();
   await phone.keyboard.press("Enter");
   await expect(tile("Second")).toHaveClass(/dismissed/);
-  await phone.keyboard.press("Tab");
+  await phone.mouse.move(2, 2); // the tap left the pointer over the tile, which keeps it dismissed too
+  await tile("Third").focus(); // focus moves on
+  await phone.mouse.move(300, 5); // and the pointer, if the emulation still had it on the tile
   await expect(tile("Second")).not.toHaveClass(/dismissed/);
 });
 

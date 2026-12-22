@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="">
+<html lang="en" data-theme=""{% block html_attrs %}{% endblock %}>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -131,6 +131,50 @@
       .tip,.tiles>:nth-child(n) .tip{position:fixed;left:0;right:auto;top:auto;bottom:0;max-height:80vh;border-radius:var(--r-lg) var(--r-lg) 0 0;padding:var(--s4) var(--s4) var(--s5)}
       .entry-actions .btn{padding:var(--s3) var(--s3);font-size:var(--t-base)}
     }
+    {#- The board: a bar that stays in view, then the lists. From 1280px staging and purchased sit in collapsible rails either side of the queue; phones show one list at a time. .jsl is set by the loader, so these layouts hold before app.js has run. -#}
+    html{scroll-padding-top:5rem}
+    {#- Not a box of its own, so the bar sticks for the whole page, not just the board. -#}
+    #board{display:contents}
+    .board-bar{position:sticky;top:0;z-index:5;background:var(--bg);padding:var(--s2) 0;margin-bottom:var(--s3);border-bottom:1px solid var(--border)}
+    .total{font-size:var(--t-lg)}
+    .tabs,.rail-toggle{display:none}
+    .tab{min-height:44px;padding:0 var(--s3);border:1px solid var(--border);border-radius:var(--r);background:var(--bg-raised);color:var(--fg);font:inherit;cursor:pointer}
+    .tab[aria-pressed=true]{border-color:var(--accent);color:var(--accent);font-weight:600}
+    .rail-toggle::before{content:"\25BE"}
+    .rail-toggle[aria-expanded=false]::before{content:"\25B8"}
+    .rail-toggle{min-width:44px;min-height:44px;margin:calc(var(--s3)*-1) 0;border:0;background:none;color:var(--fg-dim);font:inherit;cursor:pointer;align-items:center;justify-content:center}
+    {#- A folded rail's body is hidden; while dragging it opens, over the queue on wide screens. -#}
+    @media not all and (max-width:800px){
+      .jsl .rail-toggle{display:inline-flex;margin-left:auto}
+      html[data-staging=closed]:not(.dragging) #staging .rail-body,html[data-purchased=closed]:not(.dragging) #purchased .rail-body{display:none}
+      html[data-staging=closed]:not(.dragging) #staging .rail-head,html[data-purchased=closed]:not(.dragging) #purchased .rail-head{margin-bottom:0}
+      .tile.up .tip{top:auto;bottom:100%}
+    }
+    @media(min-width:1280px){
+      .container.wide{max-width:1320px}
+      .lists{display:grid;grid-template-columns:var(--rail-l,18rem) minmax(0,1fr) var(--rail-r,18rem);gap:0 var(--s4);align-items:start}
+      .lists:not(:has(#purchased)){grid-template-columns:var(--rail-l,18rem) minmax(0,1fr)}
+      #staging{grid-column:1;grid-row:1}
+      #queue{grid-column:2;grid-row:1}
+      #purchased{grid-column:3;grid-row:1;justify-self:end}
+      html[data-staging=closed]{--rail-l:4rem}
+      html[data-purchased=closed]{--rail-r:4rem}
+      .rail .tile{flex:0 0 112px}
+      html[data-staging=closed]:not(.dragging) #staging .rail-head,html[data-purchased=closed]:not(.dragging) #purchased .rail-head{flex-direction:column;gap:var(--s3)}
+      html[data-staging=closed]:not(.dragging) #staging h2,html[data-purchased=closed]:not(.dragging) #purchased h2{writing-mode:vertical-rl}
+      html[data-staging=closed]:not(.dragging) #staging .rail-toggle,html[data-purchased=closed]:not(.dragging) #purchased .rail-toggle{margin:0}
+      html.dragging[data-staging=closed] #staging,html.dragging[data-purchased=closed] #purchased{position:relative;z-index:6;width:18rem}
+      #staging .tiles>:nth-child(n) .tip{left:0;right:auto}
+      #purchased .tiles>:nth-child(n) .tip{left:auto;right:0}
+    }
+    @media(max-width:800px){
+      html{scroll-padding-top:9rem}
+      .counts{display:none}
+      .jsl .tabs{display:flex;gap:var(--s2);margin-top:var(--s2)}
+      .jsl .tab{flex:1;white-space:nowrap;padding:0 var(--s2)}
+      .jsl #queue,.jsl #staging,.jsl #purchased{display:none}
+      html:not([data-tab]) #queue,html[data-tab=queue] #queue,html[data-tab=staging] #staging,html[data-tab=purchased] #purchased{display:block}
+    }
     {#- Presses land on the handle, so the browser never drags the image itself. #}
     .js .drag-handle>*{pointer-events:none}
     details.edit{width:100%}
@@ -144,6 +188,7 @@
   <script id="loader" data-js="{{ crate::inbound::http::assets::url("fixi.js") }} {{ crate::inbound::http::assets::url("app.js") }}" data-dragula="{{ crate::inbound::http::assets::url("dragula.min.js") }}" data-ws="{{ crate::inbound::http::assets::url("ws.js") }}">
     (function(){
       var urls=document.currentScript.dataset.js.split(' ');
+      document.documentElement.classList.add('jsl');
       document.addEventListener('submit',function(e){
         var m=(e.submitter&&e.submitter.dataset.confirm)||e.target.dataset.confirm;
         if(m&&!confirm(m)){e.preventDefault();e.stopImmediatePropagation()}
@@ -159,6 +204,10 @@
       // Last: this throws where storage is blocked.
       var t=localStorage.getItem('theme');
       if(t)document.documentElement.setAttribute('data-theme',t);
+      (localStorage.getItem('rails')||'').split(' ').forEach(function(p){
+        var kv=p.split('=');
+        if(kv[0]=='staging'||kv[0]=='purchased')document.documentElement.dataset[kv[0]]=kv[1]=='open'?'open':'closed';
+      });
     })();
   </script>
 </head>
@@ -170,7 +219,7 @@
       {% block nav_user %}{% endblock %}
     </div>
   </nav>
-  <main class="container">
+  <main class="{% block main_class %}container{% endblock %}">
     {% block content %}{% endblock %}
   </main>
 </body>

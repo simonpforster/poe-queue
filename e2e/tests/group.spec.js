@@ -51,12 +51,21 @@ async function dragTo(page, handle, target, { touch = false, hold = true, straig
   const hb = await handle.boundingBox();
   const tb = await target.boundingBox();
   const from = { x: hb.x + hb.width / 2, y: hb.y + hb.height / 2 };
-  const to = { x: straight ? from.x : tb.x + tb.width * 0.75, y: tb.y + tb.height * 0.8 };
+  let to = { x: straight ? from.x : tb.x + tb.width * 0.75, y: tb.y + tb.height * 0.8 };
   const at = (i) => ({ x: from.x + (to.x - from.x) * (i / 12), y: from.y + (to.y - from.y) * (i / 12) });
+  // The drag's shadow moves the tiles as it goes: aim again at where the target is now.
+  const aimAgain = async () => {
+    if (straight) return;
+    const nb = await target.boundingBox();
+    to = { x: nb.x + nb.width * 0.75, y: nb.y + nb.height * 0.8 };
+    return to;
+  };
   if (!touch) {
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
     for (let i = 1; i <= 12; i++) await page.mouse.move(at(i).x, at(i).y);
+    const again = await aimAgain();
+    if (again) await page.mouse.move(again.x, again.y, { steps: 4 });
     await page.mouse.up();
     return;
   }
@@ -84,7 +93,7 @@ test.beforeAll(async ({ browser, request }) => {
     .poll(async () => (await request.get("/items?q=divine")).text(), { timeout: 30_000 })
     .toContain("Divine Orb");
 
-  const alice = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+  const alice = await browser.newContext({ viewport: { width: 1400, height: 900 } });
   await stubItemImages(alice);
   await alice.grantPermissions(["clipboard-read", "clipboard-write"]);
   a = await alice.newPage();
@@ -227,10 +236,9 @@ test("only the 5 newest purchases are shown; Show all opens the history", async 
     await addCustom(a, `Rare ring ${i}`, "Add to queue");
     const row = a.locator("#queue-list li.entry", { hasText: `Rare ring ${i}` });
     await press(row, "Purchased");
-    await expect(a.locator("#purchased summary")).toContainText(`Purchased (${i})`);
+    await expect(a.locator("#purchased h2")).toContainText(`Purchased (${i})`);
   }
   await expect(a.locator("#purchased li.entry")).toHaveCount(5);
-  await a.evaluate(() => { document.querySelector("#purchased details").open = true; });
   await Promise.all([a.waitForURL(/\/purchased$/), a.getByText("Show all 7 purchased items").click()]);
   await expect(a.locator("li.entry")).toHaveCount(7);
   await Promise.all([a.waitForURL(/\/groups\/[^/]+(#purchased)?$/), a.getByText("Back to Raid Shopping").click()]);
@@ -303,21 +311,22 @@ test("drag between lists: staging into the queue, then the queue to purchased", 
     document.querySelectorAll("#board details.edit[open]").forEach((d) => { d.open = false; });
   });
   await settle(a);
-  // Seven purchases collapse the list; open it to drop there.
-  await a.evaluate(() => { document.querySelector("#purchased details").open = true; });
+  // Seven purchases fold the rail by default, and a folded rail opens over the queue's far edge while dragging: open it first.
+  await a.getByRole("button", { name: "Purchased list" }).click();
 
-  // Staging → queue, dropped after the first entry.
+  // Staging → queue, dropped on the right half of the last entry, so it goes after it.
   await a.evaluate(() => window.scrollTo(0, document.querySelector("#queue").offsetTop - 20));
   const boots = a.locator("#staging-list li.entry", { hasText: "Bob's boots" });
-  await dragTo(a, boots.locator("svg.item-icon"), queueEntry(a, 0));
-  await expect(queueEntry(a, 1)).toContainText("Bob's boots");
+  const queued = await a.locator("#queue-list li.entry").count();
+  await dragTo(a, boots.locator("svg.item-icon"), a.locator("#queue-list li.entry", { hasText: "Bob's chest" }));
+  await expect(queueEntry(a, queued)).toContainText("Bob's boots");
   await expect(a.locator("#staging-list")).not.toContainText("Bob's boots");
   await settle(a);
 
   // Queue → purchased.
   const chest = a.locator("#queue-list li.entry", { hasText: "Bob's chest" });
   // Both lists on screen: Dragula doesn't scroll while dragging.
-  await chest.evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 10));
+  await chest.evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 100));
   const bought = a.locator("#purchased-list li.entry").first();
   await expect(bought).toBeInViewport();
   await dragTo(a, chest.locator(".item-icon"), bought);
@@ -325,7 +334,7 @@ test("drag between lists: staging into the queue, then the queue to purchased", 
   await expect(a.locator("#queue-list")).not.toContainText("Bob's chest");
 
   // Saved, audited like the buttons, and pushed to Bob.
-  await expect(b.locator("#queue-list li.entry").nth(1)).toContainText("Bob's boots");
+  await expect(b.locator("#queue-list li.entry").last()).toContainText("Bob's boots");
   await expect(b.locator("#purchased")).toContainText("Bob's chest");
   await expect(a.locator("#activity")).toContainText("promoted an item to the queue");
   await settle(a);
@@ -338,7 +347,7 @@ test("touch: a swipe on an image scrolls, and a hold without moving changes noth
   const before = await queueNames(b);
   // The tile grids are short: make sure the page has room to scroll.
   await b.evaluate(() => { document.body.style.paddingBottom = "2000px"; });
-  await b.evaluate(() => window.scrollTo(0, document.querySelector("#queue").offsetTop - 10));
+  await b.evaluate(() => window.scrollTo(0, document.querySelector("#queue").offsetTop - 130));
   const top = await b.evaluate(() => window.scrollY);
   const image = queueEntry(b, 1).locator(".item-icon");
   await dragTo(b, image, b.locator("#queue h2"), { touch: true, hold: false, straight: true });
@@ -372,28 +381,35 @@ test("touch: a swipe on an image scrolls, and a hold without moving changes noth
 test("hold and drag by touch: purchased back to staging undoes the purchase", async () => {
   // Alice only watches: live updates wait while her pointer rests on a tile.
   await a.mouse.move(0, 0);
-  await jsReady(b);
-  await b.waitForFunction(() => !!window.dragula);
-  await settle(b);
-  await b.evaluate(() => { document.querySelector("#purchased details").open = true; });
-  const chest = b.locator("#purchased-list li.entry", { hasText: "Bob's chest" });
+  // A tablet-width touch screen: the lists are stacked, where a phone shows one at a time.
+  const tablet = await b.context().browser().newContext({ viewport: { width: 820, height: 900 }, isMobile: true, hasTouch: true });
+  await stubItemImages(tablet);
+  await tablet.addCookies(await b.context().cookies());
+  const t = await tablet.newPage();
+  await t.goto(groupUrl);
+  await jsReady(t);
+  await t.getByRole("button", { name: "Purchased list" }).tap(); // folded: it has more than 5
+  await t.waitForFunction(() => !!window.dragula);
+  await settle(t);
+  const chest = t.locator("#purchased-list li.entry", { hasText: "Bob's chest" });
   // Both lists on screen: Dragula doesn't scroll while dragging.
-  await b.evaluate(() => window.scrollTo(0, document.querySelector("#staging").offsetTop - 10));
+  await t.evaluate(() => window.scrollTo(0, document.querySelector("#staging").offsetTop - 10));
   await expect(chest.locator(".item-icon")).toBeInViewport();
-  const top = await b.evaluate(() => window.scrollY);
-  await dragTo(b, chest.locator(".item-icon"), b.locator("#staging-list li.entry").first(), { touch: true });
-  expect(await b.evaluate(() => window.scrollY)).toBe(top);
-  await expect(b.locator("#staging-list")).toContainText("Bob's chest");
-  await expect(b.locator("#purchased-list")).not.toContainText("Bob's chest");
+  const top = await t.evaluate(() => window.scrollY);
+  await dragTo(t, chest.locator(".item-icon"), t.locator("#staging-list li.entry").first(), { touch: true });
+  expect(await t.evaluate(() => window.scrollY)).toBe(top);
+  await expect(t.locator("#staging-list")).toContainText("Bob's chest");
+  await expect(t.locator("#purchased-list")).not.toContainText("Bob's chest");
   await expect(a.locator("#staging-list")).toContainText("Bob's chest");
-  expect(await listNames(a, "staging-list")).toEqual(await listNames(b, "staging-list"));
+  expect(await listNames(a, "staging-list")).toEqual(await listNames(t, "staging-list"));
+  await tablet.close();
 });
 
 test("league: new groups start in the current softcore league; the owner switches it", async () => {
   const badge = (page) => page.locator('.badge[title="Prices are from this league"]');
   // An entry's price: the total is in divine orbs, which scale with the league too, so it can stay put.
   const total = (page) => page.locator("#queue-list .price").first().textContent();
-  const queueTotal = (page) => page.locator("#queue .row .price").first().textContent();
+  const queueTotal = (page) => page.locator(".board-bar .price").first().textContent();
   await expect(badge(a)).toHaveText("E2E League");
   await expect(badge(b)).toHaveText("E2E League");
   const before = await total(a);
@@ -406,8 +422,8 @@ test("league: new groups start in the current softcore league; the owner switche
   await a.mouse.move(0, 0); // the page reloaded under the pointer; live updates wait while it is on a tile
   // The stub prices Standard at a quarter of the challenge league.
   await expect.poll(() => total(a)).not.toBe(before);
-  // Every stub price scales with the league, so a total in divine orbs stays put.
-  expect((await queueTotal(a)).trim()).toBe(beforeTotal);
+  // The bar's total scales with the league's prices (a quarter in Standard).
+  await expect.poll(async () => Number((await queueTotal(a)).trim())).toBeCloseTo(Number(beforeTotal) * 0.25, 1);
   // Bob's open page reloads for the new league.
   await expect(badge(b)).toHaveText("Standard");
   await jsReady(b);

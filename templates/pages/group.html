@@ -3,6 +3,9 @@
 {% import "partials/nav_user.html" as nav %}
 {% block nav_user %}{% call nav::or_login(user) %}{% endcall %}{% endblock %}
 {% import "partials/leagues.html" as leagues %}
+{#- A long purchased list starts folded; a saved choice (the loader) wins. -#}
+{% block html_attrs %}{% if board.purchased_count > 5 %} data-purchased="closed"{% endif %}{% endblock %}
+{% block main_class %}container wide{% endblock %}
 {% block content %}
 <div class="row gap-bottom" data-live="/groups/{{ id }}/ws">
   <h1 class="flush">{{ name }}</h1>

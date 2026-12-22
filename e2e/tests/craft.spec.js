@@ -100,7 +100,7 @@ test("a 21/20 gem in the queue shows craft versus buy once priced", async ({ pag
   const arc = page.locator("#queue-list li").filter({ hasText: "Arc 21/20" });
   await expect(arc.locator(".price").first()).toHaveText(/^\s*5\s*$/);
   await expect(arc.locator(".price img").first()).toHaveAttribute("alt", "divine");
-  await expect(page.locator("#queue")).toContainText("Total 5");
+  await expect(page.locator(".board-bar")).toContainText("Total 5");
 
   // Nobody sells Herald of Ice, so it falls back to the expected craft cost.
   await page.evaluate(() => { document.querySelector("#add details.edit").open = true; });
