@@ -107,7 +107,30 @@ test("a keyboard user closes the sheet with Close and keeps their place", async 
   expect(await phone.evaluate(() => document.activeElement.classList.contains("tile"))).toBe(true);
 });
 
+test("a dismissed card returns after the pointer or focus leaves", async () => {
+  // Mouse Close (a click with detail 1): nothing keeps the tile dismissed, so the next hover shows the card.
+  await tile("Second").locator(".tile-icon").tap();
+  await tile("Second").getByRole("link", { name: "Close" }).evaluate((a) => {
+    a.focus();
+    a.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+  });
+  await closed("Second");
+  expect(await phone.evaluate(() => !!document.activeElement.closest(".tile"))).toBe(false);
+  // The pointer is still over the tile; it lifts as soon as it leaves, with no click elsewhere.
+  await phone.mouse.move(2, 2);
+  await expect(tile("Second")).not.toHaveClass(/dismissed/);
+  // Keyboard Close: it returns once focus moves on.
+  await tile("Second").locator(".tile-icon").tap();
+  await tile("Second").getByRole("link", { name: "Close" }).focus();
+  await phone.keyboard.press("Enter");
+  await expect(tile("Second")).toHaveClass(/dismissed/);
+  await phone.keyboard.press("Tab");
+  await expect(tile("Second")).not.toHaveClass(/dismissed/);
+});
+
 test("Escape closes a card but not while typing", async () => {
+  // The previous test's Tab left keyboard focus, and so a card, on the next tile.
+  await phone.evaluate(() => document.activeElement.blur());
   await tile("Second").locator(".tile-icon").tap();
   await tile("Second").locator("details.edit summary").tap();
   const name = tile("Second").locator('input[name="custom_name"]');

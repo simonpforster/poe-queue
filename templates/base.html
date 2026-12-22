@@ -110,7 +110,7 @@
     .tile:has(:focus-visible) .tip{width:var(--tip-w);max-width:100vw;height:auto;overflow:var(--tip-o);clip-path:none;white-space:normal}
     @media(hover:hover){.tile:hover .tip{width:var(--tip-w);max-width:100vw;height:auto;overflow:var(--tip-o);clip-path:none;white-space:normal}}
     @media(hover:none){html:not(.js) .tile:focus-within .tip{width:var(--tip-w);max-width:100vw;height:auto;overflow:var(--tip-o);clip-path:none;white-space:normal}}
-    .tile.dismissed .tip{width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%)!important;white-space:nowrap!important}
+    .tile.dismissed .tip{visibility:hidden!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%)!important;white-space:nowrap!important}
     .gu-mirror .tip,.gu-unselectable .tip,.drag-armed .tip{display:none!important}
     .tip .entry-main>*{margin-top:var(--s1)}
     .entry-actions{display:flex;gap:var(--s1);flex-wrap:wrap;align-items:center;margin-top:var(--s3)}

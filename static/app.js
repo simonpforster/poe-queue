@@ -223,7 +223,9 @@
     if (e.target.closest(".tip-close")) {
       closeCards();
       tile.classList.add("dismissed");
-      tile.focus({preventScroll: true});
+      // From the keyboard, keep their place; otherwise let go, so the card can return on the next hover.
+      if (e.detail === 0) tile.focus({preventScroll: true});
+      else if (document.activeElement && tile.contains(document.activeElement)) document.activeElement.blur();
       e.preventDefault();
       return;
     }
@@ -234,6 +236,12 @@
     tile.classList.remove("dismissed");
     tile.classList.toggle("open");
   });
+  // A list folded away takes its open sheet with it, so it doesn't pop back when unfolded.
+  document.addEventListener("toggle", function(e){
+    if (e.target.matches && e.target.matches("details") && !e.target.open) {
+      e.target.querySelectorAll(".tile.open").forEach(function(t){ t.classList.remove("open"); });
+    }
+  }, true);
   document.addEventListener("keydown", function(e){
     if (e.key !== "Escape" || e.isComposing) return;
     var a = document.activeElement;
