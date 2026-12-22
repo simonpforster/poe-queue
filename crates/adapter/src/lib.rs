@@ -37,6 +37,7 @@ use crate::outbound::persistence::gem_price_repo::SqliteGemPriceRepository;
 use crate::outbound::persistence::group_repo::SqliteGroupRepository;
 use crate::outbound::persistence::item_repo::SqliteItemRepository;
 use crate::outbound::persistence::league_repo::SqliteLeagueRepository;
+use crate::outbound::persistence::price_history_repo::SqlitePriceHistoryRepository;
 use crate::outbound::persistence::queue_repo::SqliteQueueRepository;
 use crate::outbound::persistence::trade_link_price_repo::SqliteTradeLinkPriceRepository;
 use crate::outbound::persistence::user_repo::SqliteUserRepository;
@@ -230,15 +231,18 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
         domain_duration(config.trade.cache_ttl),
         config.trade.refresh_limit,
     ));
-    let trade_link_use_case = Arc::new(TradeLinkPriceUseCase::new(
-        out.item_repo.clone(),
-        link_price_repo,
-        out.trade,
-        out.queue_repo.clone(),
-        events.clone(),
-        domain_duration(config.trade.cache_ttl),
-        config.trade.refresh_limit,
-    ));
+    let trade_link_use_case = Arc::new(
+        TradeLinkPriceUseCase::new(
+            out.item_repo.clone(),
+            link_price_repo,
+            out.trade,
+            out.queue_repo.clone(),
+            events.clone(),
+            domain_duration(config.trade.cache_ttl),
+            config.trade.refresh_limit,
+        )
+        .with_history(Arc::new(SqlitePriceHistoryRepository::new(pool.clone()))),
+    );
     let queue_use_case = Arc::new(
         QueueUseCase::new(
             out.group_repo,
