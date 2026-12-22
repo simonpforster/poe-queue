@@ -8,7 +8,8 @@ use poe_queue_domain::audit::value::{AuditAction, AuditEntryId};
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::user::value::UserId;
 
-use super::{db_err, parse_ts, parse_uuid};
+use super::{db_err, parse_db_string, parse_uuid};
+use poe_queue_domain::time::to_db_string;
 
 pub struct SqliteAuditRepository {
     pool: SqlitePool,
@@ -32,7 +33,7 @@ impl AuditRepository for SqliteAuditRepository {
         .bind(entry.actor_id().as_uuid().to_string())
         .bind(entry.action().to_string())
         .bind(entry.details())
-        .bind(entry.created_at().to_rfc3339())
+        .bind(to_db_string(*entry.created_at()))
         .execute(&self.pool)
         .await
         .map_err(db_err)?;
@@ -65,7 +66,7 @@ impl AuditRepository for SqliteAuditRepository {
                     UserId::from_uuid(parse_uuid(&r.actor_id)?),
                     action,
                     r.details,
-                    parse_ts(&r.created_at)?,
+                    parse_db_string(&r.created_at)?,
                 ))
             })
             .collect()

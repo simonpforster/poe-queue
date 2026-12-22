@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{Duration, Utc};
 use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::item::value::Price;
 use poe_queue_domain::league::League;
+use poe_queue_domain::time::{Duration, now};
 use tracing::{info, warn};
 
 use crate::port::inbound::item::{
@@ -214,7 +214,7 @@ impl RefreshPrices for ItemUseCase {
     async fn needs_refresh(&self) -> Result<bool, ItemServiceError> {
         for league in self.leagues_needed().await? {
             let fresh = match self.items.last_price_update(&league).await? {
-                Some(at) => Utc::now() - at <= self.stale_after,
+                Some(at) => now() - at <= self.stale_after,
                 None => false,
             };
             if !fresh {

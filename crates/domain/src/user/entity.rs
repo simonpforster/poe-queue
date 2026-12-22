@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use crate::time::{Timestamp, now};
 
 use super::value::UserId;
 
@@ -8,7 +8,7 @@ pub struct User {
     email: String,
     password_hash: String,
     display_name: String,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 }
 
 impl User {
@@ -18,7 +18,7 @@ impl User {
             email,
             password_hash,
             display_name,
-            created_at: Utc::now(),
+            created_at: now(),
         }
     }
 
@@ -27,7 +27,7 @@ impl User {
         email: String,
         password_hash: String,
         display_name: String,
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
     ) -> Self {
         Self {
             id,
@@ -54,7 +54,7 @@ impl User {
         &self.display_name
     }
 
-    pub fn created_at(&self) -> &DateTime<Utc> {
+    pub fn created_at(&self) -> &Timestamp {
         &self.created_at
     }
 }

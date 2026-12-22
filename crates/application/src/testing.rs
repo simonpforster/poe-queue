@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use poe_queue_domain::audit::entity::AuditEntry;
 use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::group::entity::Group;
@@ -17,6 +16,7 @@ use poe_queue_domain::league::League;
 use poe_queue_domain::queue::aggregate::GroupQueue;
 use poe_queue_domain::queue::entity::QueueItem;
 use poe_queue_domain::queue::value::{Destination, EntryDetails, QueueItemId, QueueStatus};
+use poe_queue_domain::time::Timestamp;
 use poe_queue_domain::trade::TradeSearchLink;
 use poe_queue_domain::user::entity::User;
 use poe_queue_domain::user::value::UserId;
@@ -52,7 +52,7 @@ impl Calls {
 }
 
 /// A price in one league, keyed by league and item `api_id`.
-type Prices = HashMap<(League, String), (Price, DateTime<Utc>)>;
+type Prices = HashMap<(League, String), (Price, Timestamp)>;
 
 /// Items by `api_id`, and their prices per league.
 #[derive(Default)]
@@ -196,7 +196,7 @@ impl ItemRepository for MemItems {
             .map(|i| (i.api_id().to_string(), self.priced(league, i)))
             .collect())
     }
-    async fn last_price_update(&self, league: &League) -> Result<Option<DateTime<Utc>>, RepoError> {
+    async fn last_price_update(&self, league: &League) -> Result<Option<Timestamp>, RepoError> {
         self.calls.hit();
         Ok(self
             .prices
@@ -599,7 +599,7 @@ impl GemPriceRepository for MemGemPrices {
             .insert((r.league.clone(), r.target.key()), r.clone());
         Ok(())
     }
-    async fn delete_unknown_before(&self, cutoff: DateTime<Utc>) -> Result<(), RepoError> {
+    async fn delete_unknown_before(&self, cutoff: Timestamp) -> Result<(), RepoError> {
         self.calls.hit();
         self.records
             .lock()

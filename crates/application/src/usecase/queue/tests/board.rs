@@ -188,7 +188,7 @@ impl PricedCraft {
                 exalted: 150.0,
                 divine: Some(0.5),
                 listings: 5,
-                fetched_at: chrono::Utc::now(),
+                fetched_at: poe_queue_domain::time::now(),
             }),
             search_url: None,
             icon: ItemIcon::parse(&format!("https://web.poecdn.com/gem/{name}.png")),
@@ -477,7 +477,7 @@ async fn board_calls(n: usize) -> usize {
                 listings: 3,
                 search_url: String::new(),
                 icon: None,
-                fetched_at: chrono::Utc::now(),
+                fetched_at: poe_queue_domain::time::now(),
             })
             .await
             .unwrap();
@@ -490,7 +490,7 @@ async fn board_calls(n: usize) -> usize {
                 listings: 5,
                 icon: None,
                 unique_name: None,
-                fetched_at: chrono::Utc::now(),
+                fetched_at: poe_queue_domain::time::now(),
             })
             .await
             .unwrap();

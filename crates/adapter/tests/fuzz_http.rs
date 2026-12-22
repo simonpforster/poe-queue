@@ -154,7 +154,7 @@ async fn entry_ids(app: &TestApp, group: &str) -> Vec<String> {
 
 async fn seed_item(app: &TestApp, api_id: &str, name: &str, price: f64) {
     let id = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = poe_queue_domain::time::to_db_string(poe_queue_domain::time::now());
     sqlx::query("INSERT INTO poe_items (id, api_id, name, category, icon_url, is_currency, cached_at) VALUES (?, ?, ?, 'currency', '', 1, ?)")
         .bind(&id).bind(api_id).bind(name).bind(&now)
         .execute(&app.db).await.unwrap();

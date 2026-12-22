@@ -130,7 +130,8 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
         league_use_case.clone(),
     ));
     // Prices count as stale once a scheduled refresh has been missed.
-    let stale_after = chrono::Duration::minutes(config.price_refresh_minutes as i64 * 2);
+    let stale_after =
+        poe_queue_domain::time::Duration::minutes(config.price_refresh_minutes as i64 * 2);
     let item_use_case = Arc::new(ItemUseCase::new(
         item_repo.clone(),
         league_repo,
@@ -154,7 +155,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
         trade.clone(),
         queue_repo.clone(),
         events.clone(),
-        chrono::Duration::minutes(GEM_PRICE_CACHE_MINUTES),
+        poe_queue_domain::time::Duration::minutes(GEM_PRICE_CACHE_MINUTES),
     ));
     let trade_link_use_case = Arc::new(TradeLinkPriceUseCase::new(
         item_repo.clone(),
@@ -162,7 +163,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
         trade,
         queue_repo.clone(),
         events.clone(),
-        chrono::Duration::minutes(GEM_PRICE_CACHE_MINUTES),
+        poe_queue_domain::time::Duration::minutes(GEM_PRICE_CACHE_MINUTES),
     ));
     let queue_use_case = Arc::new(
         QueueUseCase::new(

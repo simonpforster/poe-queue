@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use crate::time::{Timestamp, now};
 
 use super::value::Role;
 use crate::user::value::UserId;
@@ -7,7 +7,7 @@ use crate::user::value::UserId;
 pub struct Membership {
     user_id: UserId,
     role: Role,
-    joined_at: DateTime<Utc>,
+    joined_at: Timestamp,
 }
 
 impl Membership {
@@ -15,11 +15,11 @@ impl Membership {
         Self {
             user_id,
             role,
-            joined_at: Utc::now(),
+            joined_at: now(),
         }
     }
 
-    pub fn reconstitute(user_id: UserId, role: Role, joined_at: DateTime<Utc>) -> Self {
+    pub fn reconstitute(user_id: UserId, role: Role, joined_at: Timestamp) -> Self {
         Self {
             user_id,
             role,
@@ -35,7 +35,7 @@ impl Membership {
         &self.role
     }
 
-    pub fn joined_at(&self) -> &DateTime<Utc> {
+    pub fn joined_at(&self) -> &Timestamp {
         &self.joined_at
     }
 }

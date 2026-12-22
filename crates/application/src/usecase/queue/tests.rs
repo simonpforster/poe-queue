@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 
 use async_trait::async_trait;
-use chrono::Duration;
 use poe_queue_domain::audit::value::AuditAction;
 use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::event::DomainEvent;
@@ -15,6 +14,7 @@ use poe_queue_domain::item::category::ItemCategory;
 use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::queue::value::{Destination, QueueStatus};
+use poe_queue_domain::time::Duration;
 use poe_queue_domain::user::value::UserId;
 
 use poe_queue_domain::group::entity::Group;

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use poe_queue_domain::time::{Timestamp, to_db_string};
 use sqlx::SqlitePool;
 
 use poe_queue_application::port::outbound::RepoError;
@@ -10,7 +10,7 @@ use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
 
-use super::{db_err, parse_ts};
+use super::{db_err, parse_db_string};
 
 pub struct SqliteGemPriceRepository {
     pool: SqlitePool,
@@ -93,16 +93,16 @@ impl GemPriceRepository for SqliteGemPriceRepository {
         .bind(i64::from(r.listings))
         .bind(&r.search_url)
         .bind(r.icon.as_ref().map(ItemIcon::as_str))
-        .bind(r.fetched_at.to_rfc3339())
+        .bind(to_db_string(r.fetched_at))
         .execute(&self.pool)
         .await
         .map_err(db_err)?;
         Ok(())
     }
 
-    async fn delete_unknown_before(&self, cutoff: DateTime<Utc>) -> Result<(), RepoError> {
+    async fn delete_unknown_before(&self, cutoff: Timestamp) -> Result<(), RepoError> {
         sqlx::query("DELETE FROM gem_prices WHERE known = 0 AND fetched_at < ?")
-            .bind(cutoff.to_rfc3339())
+            .bind(to_db_string(cutoff))
             .execute(&self.pool)
             .await
             .map_err(db_err)?;
@@ -137,7 +137,7 @@ impl GemPriceRow {
             search_url: self.search_url,
             // Checked again on the way out, as on the way in.
             icon: self.icon_url.as_deref().and_then(ItemIcon::parse),
-            fetched_at: parse_ts(&self.fetched_at)?,
+            fetched_at: parse_db_string(&self.fetched_at)?,
         })
     }
 }

@@ -5,13 +5,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{Duration, Utc};
 use poe_queue_domain::crafting::gem::{
     CorruptionRecipe, CraftInputPrices, GemKind, GemTarget, Verdict, typical_buy_price,
 };
 use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::league::League;
+use poe_queue_domain::time::{Duration, now};
 use tracing::{info, warn};
 
 use super::entry_icon::remember_found;
@@ -92,7 +92,7 @@ impl GemCraftUseCase {
                     listings: found.total,
                     search_url: found.search_url,
                     icon: found.icon,
-                    fetched_at: Utc::now(),
+                    fetched_at: now(),
                 }
             }
             Err(TradeError::UnknownGem) => GemPriceRecord {
@@ -104,7 +104,7 @@ impl GemCraftUseCase {
                 listings: 0,
                 search_url: String::new(),
                 icon: None,
-                fetched_at: Utc::now(),
+                fetched_at: now(),
             },
             Err(e) => return Ok(Err(e)),
         };
@@ -361,7 +361,7 @@ impl RefreshGemPrices for GemCraftUseCase {
 
     async fn refresh_queued(&self) -> Result<usize, CraftServiceError> {
         self.gem_prices
-            .delete_unknown_before(Utc::now() - UNKNOWN_KEPT_FOR)
+            .delete_unknown_before(now() - UNKNOWN_KEPT_FOR)
             .await?;
         let wanted = self
             .queues

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use poe_queue_domain::time::{Timestamp, to_db_string};
 use sqlx::SqlitePool;
 
 use poe_queue_application::port::outbound::RepoError;
@@ -11,7 +11,7 @@ use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::item::value::{PoeItemId, Price};
 use poe_queue_domain::league::League;
 
-use super::{db_err, parse_ts, parse_uuid};
+use super::{db_err, parse_db_string, parse_uuid};
 
 /// Item columns plus its price in the league bound as `?1`.
 const SELECT: &str = "SELECT i.id, i.api_id, i.name, i.base_type, i.category, i.icon_url,
@@ -81,7 +81,7 @@ impl ItemRepository for SqliteItemRepository {
             .bind(item.category())
             .bind(item.icon_url())
             .bind(item.is_currency())
-            .bind(item.cached_at().to_rfc3339())
+            .bind(to_db_string(*item.cached_at()))
             .fetch_one(&mut *tx)
             .await
             .map_err(db_err)?;
@@ -98,7 +98,7 @@ impl ItemRepository for SqliteItemRepository {
                     .bind(&id)
                     .bind(league.as_str())
                     .bind(price.amount)
-                    .bind(at.to_rfc3339())
+                    .bind(to_db_string(*at))
                     .execute(&mut *tx)
                     .await
                     .map_err(db_err)?;
@@ -234,14 +234,14 @@ impl ItemRepository for SqliteItemRepository {
             .collect()
     }
 
-    async fn last_price_update(&self, league: &League) -> Result<Option<DateTime<Utc>>, RepoError> {
+    async fn last_price_update(&self, league: &League) -> Result<Option<Timestamp>, RepoError> {
         let latest: Option<String> =
             sqlx::query_scalar("SELECT MAX(updated_at) FROM item_prices WHERE league = ?")
                 .bind(league.as_str())
                 .fetch_one(&self.pool)
                 .await
                 .map_err(db_err)?;
-        latest.as_deref().map(parse_ts).transpose()
+        latest.as_deref().map(parse_db_string).transpose()
     }
 }
 
@@ -273,8 +273,11 @@ impl ItemRow {
                 .unwrap_or_default(),
             self.price_exalted.map(Price::exalted),
             self.is_currency,
-            self.price_updated_at.as_deref().map(parse_ts).transpose()?,
-            parse_ts(&self.cached_at)?,
+            self.price_updated_at
+                .as_deref()
+                .map(parse_db_string)
+                .transpose()?,
+            parse_db_string(&self.cached_at)?,
         ))
     }
 }

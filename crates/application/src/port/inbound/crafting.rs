@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use poe_queue_domain::crafting::gem::{
     CorruptionRecipe, CraftEstimate, GemKind, GemTarget, Verdict,
 };
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
+use poe_queue_domain::time::Timestamp;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CraftServiceError {
@@ -52,7 +52,7 @@ pub struct BuyPrice {
     pub exalted: f64,
     pub divine: Option<f64>,
     pub listings: u32,
-    pub fetched_at: DateTime<Utc>,
+    pub fetched_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq)]

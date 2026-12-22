@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
+use poe_queue_domain::time::Timestamp;
 
 use super::RepoError;
 
@@ -26,7 +26,7 @@ pub struct GemPriceRecord {
     /// The gem's image from the listings; `None` for searches stored before
     /// images were kept.
     pub icon: Option<ItemIcon>,
-    pub fetched_at: DateTime<Utc>,
+    pub fetched_at: Timestamp,
 }
 
 /// Cached trade searches, keyed by league and `GemTarget::key`.
@@ -47,5 +47,5 @@ pub trait GemPriceRepository: Send + Sync {
     /// keeps the stored one.
     async fn save(&self, record: &GemPriceRecord) -> Result<(), RepoError>;
     /// Delete records of unknown gems last searched before `cutoff`.
-    async fn delete_unknown_before(&self, cutoff: DateTime<Utc>) -> Result<(), RepoError>;
+    async fn delete_unknown_before(&self, cutoff: Timestamp) -> Result<(), RepoError>;
 }

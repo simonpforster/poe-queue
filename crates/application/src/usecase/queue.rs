@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use chrono::Duration;
 use poe_queue_domain::audit::entity::AuditEntry;
 use poe_queue_domain::audit::value::AuditAction;
 use poe_queue_domain::event::DomainEvent;
@@ -9,6 +8,7 @@ use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::queue::aggregate::GroupQueue;
 use poe_queue_domain::queue::entity::QueueItem;
 use poe_queue_domain::queue::value::QueueItemId;
+use poe_queue_domain::time::Duration;
 use poe_queue_domain::user::value::UserId;
 use tokio::sync::OwnedMutexGuard;
 use tracing::warn;

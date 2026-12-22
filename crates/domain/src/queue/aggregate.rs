@@ -263,7 +263,7 @@ impl GroupQueue {
     }
 
     fn renumber(&mut self) {
-        let mut queued: Vec<(Option<Position>, chrono::DateTime<chrono::Utc>, QueueItemId)> = self
+        let mut queued: Vec<(Option<Position>, crate::time::Timestamp, QueueItemId)> = self
             .with_status(QueueStatus::Queued)
             .map(|e| (e.position().copied(), *e.created_at(), e.id().clone()))
             .collect();

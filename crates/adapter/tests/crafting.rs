@@ -13,7 +13,7 @@ const LEAGUE: &str = "Standard";
 
 async fn seed_price(app: &TestApp, api_id: &str, name: &str, exalted: f64) {
     let id = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = poe_queue_domain::time::to_db_string(poe_queue_domain::time::now());
     sqlx::query(
         "INSERT INTO poe_items (id, api_id, name, category, icon_url, is_currency, cached_at)
          VALUES (?, ?, ?, 'currency', '', 1, ?)",
@@ -67,7 +67,9 @@ async fn seed_trade(app: &TestApp, name: &str, exalted: f64, listings: i64) {
     .bind(listings)
     .bind(format!("https://trade.test/{name}"))
     .bind(format!("https://web.poecdn.com/gen/image/{name}.png"))
-    .bind(chrono::Utc::now().to_rfc3339())
+    .bind(poe_queue_domain::time::to_db_string(
+        poe_queue_domain::time::now(),
+    ))
     .execute(&app.db)
     .await
     .unwrap();

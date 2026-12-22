@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;
+use poe_queue_domain::time::Timestamp;
 
 use super::RepoError;
 
@@ -50,5 +50,5 @@ pub trait ItemRepository: Send + Sync {
         api_ids: &[String],
     ) -> Result<HashMap<String, PoeItem>, RepoError>;
     /// Most recent price update in `league`, if it has any prices.
-    async fn last_price_update(&self, league: &League) -> Result<Option<DateTime<Utc>>, RepoError>;
+    async fn last_price_update(&self, league: &League) -> Result<Option<Timestamp>, RepoError>;
 }

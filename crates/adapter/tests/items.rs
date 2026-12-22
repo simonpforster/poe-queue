@@ -6,7 +6,7 @@ use support::{TestApp, spawn};
 
 async fn seed_item(app: &TestApp, api_id: &str, name: &str, exalted: f64) {
     let id = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = poe_queue_domain::time::to_db_string(poe_queue_domain::time::now());
     sqlx::query(
         "INSERT INTO poe_items (id, api_id, name, category, icon_url, is_currency, cached_at)
          VALUES (?, ?, ?, 'currency', '', 1, ?)",
