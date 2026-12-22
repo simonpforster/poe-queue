@@ -101,7 +101,7 @@ async fn price_check_compares_crafting_with_buying() {
     assert!(page.contains("12 listed"));
     assert!(page.contains(r#"href="https://trade.test/Spark""#));
     assert!(
-        page.contains(r#"<img class="item-icon" src="https://web.poecdn.com/gen/image/Spark.png" alt="" width="32" height="32" loading="lazy">"#),
+        page.contains(r#"<img class="item-icon" src="https://web.poecdn.com/gen/image/Spark.png" alt="" width="64" height="64" loading="lazy">"#),
         "the gem's image from its cached search"
     );
     assert!(page.contains("32 &times; Gemcutter&#39;s Prism"));
