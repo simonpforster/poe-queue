@@ -168,7 +168,7 @@
     @media(max-width:800px){
       .counts{display:none}
       .js .tabs{display:flex;gap:var(--s2);margin-top:var(--s2)}
-      .js .tab{flex:1}
+      .js .tab{flex:1;white-space:nowrap;padding:0 var(--s2)}
       .js #queue,.js #staging,.js #purchased{display:none}
       html:not([data-tab]) #queue,html[data-tab=queue] #queue,html[data-tab=staging] #staging,html[data-tab=purchased] #purchased{display:block}
     }

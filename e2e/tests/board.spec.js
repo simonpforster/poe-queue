@@ -106,6 +106,11 @@ test("on a phone the tabs pick one list and the bar stays in view", async () => 
   await expect(page.locator("#staging")).toBeVisible();
   await expect(page.getByRole("button", { name: /^Staging/ })).toHaveAttribute("aria-pressed", "true");
 
+  // A link to a list opens its tab.
+  await page.evaluate(() => { location.hash = "#purchased"; });
+  await expect(page.locator("#purchased")).toBeVisible();
+  await expect(page.locator("#staging")).toBeHidden();
+
   await page.getByRole("button", { name: /^Queue/ }).tap();
   await page.evaluate(() => { document.body.style.paddingBottom = "2000px"; window.scrollTo(0, 400); });
   await expect.poll(() => page.locator(".board-bar").evaluate((el) => el.getBoundingClientRect().top)).toBe(0);

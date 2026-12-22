@@ -313,9 +313,16 @@
     }
     syncBoard();
   });
+  // Links like /groups/ID#purchased land on the list they name, whatever tab was showing.
+  function tabFromHash(){
+    var name = location.hash.slice(1);
+    if (["queue", "staging", "purchased"].indexOf(name) >= 0 && document.getElementById(name)) root.dataset.tab = name;
+    syncBoard();
+  }
+  window.addEventListener("hashchange", tabFromHash);
   document.addEventListener("fx:swapped", syncBoard);
   document.addEventListener("live:swapped", syncBoard);
-  syncBoard();
+  tabFromHash();
 
   // Open the card upward when it would run off the bottom of the window.
   function flip(e){
@@ -323,7 +330,9 @@
     if (!tile || innerWidth <= 800 || (e.relatedTarget && tile.contains(e.relatedTarget))) return;
     tile.classList.remove("up");
     requestAnimationFrame(function(){
-      var tip = tile.querySelector(".tip").getBoundingClientRect();
+      var card = tile.querySelector(".tip");
+      if (!card) return;
+      var tip = card.getBoundingClientRect();
       if (tip.bottom > innerHeight && tile.getBoundingClientRect().top > tip.height) tile.classList.add("up");
     });
   }
