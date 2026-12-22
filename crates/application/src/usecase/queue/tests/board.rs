@@ -499,6 +499,7 @@ async fn board_calls(n: usize) -> usize {
         queues.clone(),
         events.clone(),
         Duration::minutes(15),
+        100,
     );
     let links = TradeLinkPriceUseCase::new(
         items.clone(),
@@ -507,6 +508,7 @@ async fn board_calls(n: usize) -> usize {
         queues.clone(),
         events.clone(),
         Duration::minutes(15),
+        100,
     );
     let uc = QueueUseCase::new(
         groups.clone(),

@@ -26,9 +26,7 @@ use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
 use crate::port::outbound::trade::{TradeError, TradePriority, TradeSearch};
 use crate::usecase::entry_icon::remember_found;
-use crate::usecase::trade_pricing::{
-    self, CachedSearch, DEFAULT_SWEEP_LIMIT, asking_exalted, is_fresh,
-};
+use crate::usecase::trade_pricing::{self, CachedSearch, asking_exalted, is_fresh};
 
 /// Catalogue keys of the currency the recipe uses.
 const GEMCUTTERS_PRISM: &str = "gcp";
@@ -59,6 +57,7 @@ impl GemCraftUseCase {
         queues: Arc<dyn QueueRepository>,
         events: Arc<dyn EventPublisher>,
         cache_for: Duration,
+        sweep_limit: usize,
     ) -> Self {
         Self {
             items,
@@ -67,15 +66,9 @@ impl GemCraftUseCase {
             queues,
             events,
             cache_for,
-            sweep_limit: DEFAULT_SWEEP_LIMIT,
+            sweep_limit,
             recipe: CorruptionRecipe::LEVEL_21,
         }
-    }
-
-    #[must_use]
-    pub fn with_sweep_limit(mut self, limit: usize) -> Self {
-        self.sweep_limit = limit;
-        self
     }
 
     /// Search trade without storing the result. An unknown gem gives a record
@@ -498,6 +491,7 @@ mod tests {
             queues.clone(),
             events.clone(),
             Duration::minutes(15),
+            100,
         );
         Fixture {
             uc,

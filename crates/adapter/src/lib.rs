@@ -28,7 +28,6 @@ use poe_queue_application::usecase::item::ItemUseCase;
 use poe_queue_application::usecase::league::LeagueUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
 use poe_queue_application::usecase::trade_link::TradeLinkPriceUseCase;
-use poe_queue_domain::league::League;
 
 use crate::config::AppConfig;
 use crate::inbound::http::middleware::security_headers;
@@ -115,16 +114,16 @@ impl Outbound {
             item_repo: Arc::new(SqliteItemRepository::new(pool.clone())),
             league_repo: Arc::new(SqliteLeagueRepository::new(pool.clone())),
             queue_repo: Arc::new(SqliteQueueRepository::new(pool.clone())),
-            pricing: Arc::new(Poe2ScoutClient::new(&config.poe2scout_url)?),
+            pricing: Arc::new(Poe2ScoutClient::new(&config.pricing.poe2scout_url)?),
             trade: Arc::new(QueuedTradeSearch::new(
                 PoeTradeClient::new(
-                    &config.trade_url,
-                    config.trade_contact.as_deref(),
-                    config.trade_min_interval,
-                    config.trade_rate_margin,
+                    &config.trade.url,
+                    config.trade.contact.as_deref(),
+                    config.trade.min_interval,
+                    config.trade.rate_margin_percent,
                 )?,
-                config.trade_queue_size,
-                config.trade_page_wait,
+                config.trade.queue_size,
+                config.trade.page_wait,
             )),
         })
     }
@@ -135,30 +134,22 @@ async fn session_layer(
     store: &SqliteStore,
 ) -> Result<SessionManagerLayer<SqliteStore>, sqlx::Error> {
     store.migrate().await?;
-    if !config.cookie_secure {
+    if !config.session.cookie_secure {
         tracing::warn!("COOKIE_SECURE=false: session cookies will be sent over plain HTTP");
     }
     Ok(SessionManagerLayer::new(store.clone())
         .with_expiry(Expiry::OnInactivity(Duration::days(7)))
         .with_same_site(tower_sessions::cookie::SameSite::Lax)
-        .with_secure(config.cookie_secure))
-}
-
-fn configured_league(config: &AppConfig) -> Option<League> {
-    config.poe_league.as_deref().and_then(|l| {
-        League::new(l)
-            .inspect_err(|e| tracing::warn!(league = l, error = %e, "ignoring POE_LEAGUE"))
-            .ok()
-    })
+        .with_secure(config.session.cookie_secure))
 }
 
 /// Prices count as stale once a scheduled refresh has been missed.
 fn stale_after(config: &AppConfig) -> poe_queue_domain::time::Duration {
-    poe_queue_domain::time::Duration::minutes(
-        i64::try_from(config.price_refresh_minutes)
-            .unwrap_or(i64::MAX)
-            .saturating_mul(2),
-    )
+    domain_duration(config.pricing.refresh_interval.saturating_mul(2))
+}
+
+fn domain_duration(d: std::time::Duration) -> poe_queue_domain::time::Duration {
+    poe_queue_domain::time::Duration::try_from(d).unwrap_or(poe_queue_domain::time::Duration::MAX)
 }
 
 fn router(
@@ -201,7 +192,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
     let auth_use_case = Arc::new(AuthUseCase::new(out.user_repo.clone(), password_hasher));
     let league_use_case = Arc::new(LeagueUseCase::new(
         out.league_repo.clone(),
-        configured_league(config),
+        config.pricing.league.clone(),
     ));
     let group_use_case = Arc::new(GroupUseCase::new(
         out.group_repo.clone(),
@@ -228,28 +219,24 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
         link_price_repo.clone(),
         events.clone(),
     ));
-    let crafting_use_case = Arc::new(
-        GemCraftUseCase::new(
-            out.item_repo.clone(),
-            gem_price_repo,
-            out.trade.clone(),
-            out.queue_repo.clone(),
-            events.clone(),
-            poe_queue_domain::time::Duration::minutes(i64::from(config.trade_cache_minutes)),
-        )
-        .with_sweep_limit(config.trade_refresh_limit),
-    );
-    let trade_link_use_case = Arc::new(
-        TradeLinkPriceUseCase::new(
-            out.item_repo.clone(),
-            link_price_repo,
-            out.trade,
-            out.queue_repo.clone(),
-            events.clone(),
-            poe_queue_domain::time::Duration::minutes(i64::from(config.trade_cache_minutes)),
-        )
-        .with_sweep_limit(config.trade_refresh_limit),
-    );
+    let crafting_use_case = Arc::new(GemCraftUseCase::new(
+        out.item_repo.clone(),
+        gem_price_repo,
+        out.trade.clone(),
+        out.queue_repo.clone(),
+        events.clone(),
+        domain_duration(config.trade.cache_ttl),
+        config.trade.refresh_limit,
+    ));
+    let trade_link_use_case = Arc::new(TradeLinkPriceUseCase::new(
+        out.item_repo.clone(),
+        link_price_repo,
+        out.trade,
+        out.queue_repo.clone(),
+        events.clone(),
+        domain_duration(config.trade.cache_ttl),
+        config.trade.refresh_limit,
+    ));
     let queue_use_case = Arc::new(
         QueueUseCase::new(
             out.group_repo,
@@ -283,12 +270,12 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
         events,
         limits: limits.clone(),
         shutdown: shutdown_rx,
-        trusted_proxy_hops: config.trusted_proxy_hops,
-        invite_base: config.public_url.clone().unwrap_or_default(),
+        trusted_proxy_hops: config.server.trusted_proxy_hops,
+        invite_base: config.server.public_url.clone().unwrap_or_default(),
     };
 
     Ok(App {
-        router: router(app_state, session_layer, config.cookie_secure),
+        router: router(app_state, session_layer, config.session.cookie_secure),
         items: item_use_case,
         crafting: crafting_use_case,
         trade_links: trade_link_use_case,

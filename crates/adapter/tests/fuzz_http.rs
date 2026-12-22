@@ -606,7 +606,7 @@ async fn a_nul_in_a_search_does_not_match_everything() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_joins_all_count() {
-    let app = std::sync::Arc::new(spawn_with(|c| c.trusted_proxy_hops = 1).await);
+    let app = std::sync::Arc::new(spawn_with(|c| c.server.trusted_proxy_hops = 1).await);
     let owner = register_from(&app, 0).await;
     let group = app.create_group(&owner, "Raid").await;
     let code = app.invite_code(&owner, &group).await;
@@ -794,7 +794,7 @@ async fn login_time_does_not_reveal_accounts() {
 
 #[tokio::test]
 async fn a_forged_forwarded_header_does_not_dodge_the_limit() {
-    let app = spawn_with(|c| c.trusted_proxy_hops = 1).await;
+    let app = spawn_with(|c| c.server.trusted_proxy_hops = 1).await;
     let mut statuses = BTreeSet::new();
     for i in 0..12 {
         let mut h = HeaderMap::new();

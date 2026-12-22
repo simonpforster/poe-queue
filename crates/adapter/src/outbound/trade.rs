@@ -41,12 +41,10 @@ mod queue;
 use codec::{decode_search_id, instant_buyout_query, query_category, search_query};
 use limits::{DEFAULT_RETRY, RateLimiter};
 use listings::{FetchResult, ItemData, SearchResult};
-pub use queue::{DEFAULT_PAGE_WAIT, DEFAULT_QUEUE_SIZE, QueuedTradeSearch};
+pub use queue::QueuedTradeSearch;
 use queue::{Outcome, Upstream};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
-/// The default pause between requests, whatever the limits allow.
-pub const DEFAULT_MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(250);
 const GEM_NAMES_FOR: Duration = Duration::from_hours(24);
 /// How long a failure to load the gem names is remembered.
 const GEM_NAMES_RETRY: Duration = Duration::from_secs(30);
@@ -59,8 +57,6 @@ const MAX_INLINE_WAIT: Duration = Duration::from_secs(15);
 /// jitter. A request the site refused as wrong is never sent again: it counts
 /// our mistakes against us (ADR 0015).
 const RETRY_BACKOFFS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(8)];
-/// The default share of every rate-limit window kept free (ADR 0015).
-pub const DEFAULT_RATE_MARGIN_PERCENT: u8 = 10;
 /// Decoded search ids kept for `link_category`. Ids come from users, so the
 /// cache is emptied when full rather than grown.
 const MAX_CATEGORIES: usize = 2048;
@@ -427,6 +423,9 @@ mod tests {
     use super::codec::DIVINE_ORB_SEARCH;
     use super::*;
 
+    const RATE_MARGIN_PERCENT: u8 = 10;
+    const MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(250);
+
     #[tokio::test]
     async fn requests_keep_the_minimum_interval() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -441,7 +440,7 @@ mod tests {
             }
         });
         let gap = Duration::from_millis(300);
-        let client = PoeTradeClient::new(&base, None, gap, DEFAULT_RATE_MARGIN_PERCENT).unwrap();
+        let client = PoeTradeClient::new(&base, None, gap, RATE_MARGIN_PERCENT).unwrap();
         let started = Instant::now();
         for _ in 0..3 {
             client
@@ -501,7 +500,7 @@ mod tests {
 
     fn quick_retries(base: &str) -> PoeTradeClient {
         let mut client =
-            PoeTradeClient::new(base, None, Duration::ZERO, DEFAULT_RATE_MARGIN_PERCENT).unwrap();
+            PoeTradeClient::new(base, None, Duration::ZERO, RATE_MARGIN_PERCENT).unwrap();
         client.retry_backoffs = [Duration::from_millis(20), Duration::from_millis(40)];
         client
     }
@@ -542,8 +541,7 @@ mod tests {
     #[tokio::test]
     async fn requests_wait_for_the_window_to_have_room() {
         let (base, hits) = limited_site("2:1:60", "1:1:0").await;
-        let client =
-            PoeTradeClient::new(&base, None, Duration::ZERO, DEFAULT_RATE_MARGIN_PERCENT).unwrap();
+        let client = PoeTradeClient::new(&base, None, Duration::ZERO, RATE_MARGIN_PERCENT).unwrap();
         let started = Instant::now();
         for _ in 0..3 {
             client
@@ -564,8 +562,7 @@ mod tests {
     #[tokio::test]
     async fn a_long_wait_is_refused_without_sending() {
         let (base, hits) = limited_site("2:60:60", "2:60:0").await;
-        let client =
-            PoeTradeClient::new(&base, None, Duration::ZERO, DEFAULT_RATE_MARGIN_PERCENT).unwrap();
+        let client = PoeTradeClient::new(&base, None, Duration::ZERO, RATE_MARGIN_PERCENT).unwrap();
         client
             .send(Endpoint::Search, client.http.get(&base))
             .await
@@ -586,8 +583,8 @@ mod tests {
         let client = PoeTradeClient::new(
             "http://trade.test",
             None,
-            DEFAULT_MIN_REQUEST_INTERVAL,
-            DEFAULT_RATE_MARGIN_PERCENT,
+            MIN_REQUEST_INTERVAL,
+            RATE_MARGIN_PERCENT,
         )
         .unwrap();
         let url =

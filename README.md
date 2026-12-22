@@ -32,7 +32,7 @@ Open http://127.0.0.1:8080 and register an account. The SQLite database is creat
 
 ### Configuration
 
-Set these as environment variables or in a `.env` file:
+Set these as environment variables or in a `.env` file: A blank value counts as unset and takes the default. A value that is set but invalid stops startup, and every invalid setting is listed together.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|

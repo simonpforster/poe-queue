@@ -46,7 +46,7 @@ async fn a_huge_retry_after_is_not_a_server_error() {
             .into_response()
     })
     .await;
-    let app = spawn_with(|c| c.trade_url = url).await;
+    let app = spawn_with(|c| c.trade.url = url).await;
     let res = app.get("/items?gem=Spark", None).await;
     assert!(!res.status().is_server_error(), "{}", res.status());
 }
@@ -57,7 +57,7 @@ async fn slow_gem_lookups_do_not_queue_up() {
         StatusCode::BAD_GATEWAY.into_response()
     })
     .await;
-    let app = spawn_with(|c| c.trade_url = url).await;
+    let app = spawn_with(|c| c.trade.url = url).await;
     let start = Instant::now();
     let get = |g| app.get(g, None);
     tokio::join!(
@@ -79,7 +79,7 @@ async fn slow_gem_lookups_do_not_queue_up() {
 #[tokio::test]
 async fn made_up_gems_are_not_stored_without_limit() {
     let (url, _) = stub(Duration::ZERO, |_| GEMS.into_response()).await;
-    let app = spawn_with(|c| c.trade_url = url).await;
+    let app = spawn_with(|c| c.trade.url = url).await;
     for i in 0..100 {
         app.page(&format!("/items?gem=nonsense{i}"), None).await;
     }
@@ -95,7 +95,7 @@ async fn trade_links_only_reach_the_search_endpoint() {
     // `{}`, gzipped and encoded.
     const EMPTY_QUERY: &str = "H4sIAAAAAAAAA6uuBQBDv6ajAgAAAA";
     let (url, seen) = stub(Duration::ZERO, |_| r#"{"id":"x"}"#.into_response()).await;
-    let app = spawn_with(|c| c.trade_url = url).await;
+    let app = spawn_with(|c| c.trade.url = url).await;
     let alice = app.register("Alice", "alice@example.test").await;
     let group = app.create_group(&alice, "Raid").await;
     let link = format!("https://www.pathofexile.com/trade2/search/poe2/../{EMPTY_QUERY}");

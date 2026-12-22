@@ -43,28 +43,9 @@ pub struct User {
 
 /// Settings for a test server on `database_url`.
 pub fn config(database_url: &str) -> AppConfig {
-    AppConfig {
-        database_url: database_url.to_string(),
-        host: "127.0.0.1".into(),
-        port: 0,
-        // Nothing listens here; tests never refresh prices, and without a
-        // league list the only league on offer is Standard.
-        poe2scout_url: "http://127.0.0.1:1".into(),
-        poe_league: None,
-        price_refresh_minutes: 30,
-        cookie_secure: false,
-        trusted_proxy_hops: 0,
-        public_url: None,
-        // Nothing listens here either: tests seed trade prices in SQLite.
-        trade_url: "http://127.0.0.1:1".into(),
-        trade_contact: None,
-        trade_min_interval: Duration::from_secs(1),
-        trade_rate_margin: 10,
-        trade_queue_size: 200,
-        trade_page_wait: Duration::from_secs(120),
-        trade_cache_minutes: 15,
-        trade_refresh_limit: 100,
-    }
+    let mut config = AppConfig::test();
+    config.database.url = database_url.to_string();
+    config
 }
 
 pub async fn spawn() -> TestApp {

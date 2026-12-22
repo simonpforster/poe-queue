@@ -187,7 +187,7 @@ async fn stored_icon(app: &TestApp) -> Option<String> {
 async fn an_image_survives_sold_out_and_expired_searches_and_losing_the_link() {
     let market = Arc::new(Mutex::new(Market::Selling));
     let trade_url = trade_site(market.clone()).await;
-    let app = spawn_with(|c| c.trade_url = trade_url).await;
+    let app = spawn_with(|c| c.trade.url = trade_url).await;
     let (alice, group) = member(&app).await;
     app.add_entry(&alice, &group, "Doom Loop", false).await;
     let url = edit_url(&app, &group).await;

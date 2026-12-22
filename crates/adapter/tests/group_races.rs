@@ -10,7 +10,7 @@ use support::{TestApp, User, Via, location, session_cookie, spawn, spawn_with};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_joins_all_count() {
-    let app = Arc::new(spawn_with(|c| c.trusted_proxy_hops = 1).await);
+    let app = Arc::new(spawn_with(|c| c.server.trusted_proxy_hops = 1).await);
     let owner = register_from(&app, 0).await;
     let group = app.create_group(&owner, "Raid").await;
     let code = app.invite_code(&owner, &group).await;

@@ -57,10 +57,6 @@ pub(crate) async fn asking_exalted(
     Ok(asking)
 }
 
-/// Most searches of one refresh pass, when none is configured. At the pace
-/// the trade site allows (about one search per 10 seconds, ADR 0015), a pass
-/// of this size takes under 20 minutes.
-pub const DEFAULT_SWEEP_LIMIT: usize = 100;
 /// How many searches of one pass wait in the trade queue at once: enough to
 /// keep it busy, few enough to leave its background room to others.
 const SWEEP_IN_QUEUE: usize = 16;

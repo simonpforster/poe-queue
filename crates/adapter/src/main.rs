@@ -33,7 +33,9 @@ async fn main() {
     let config = match AppConfig::from_env() {
         Ok(c) => c,
         Err(e) => {
-            tracing::error!("invalid configuration: {e}");
+            for problem in e.problems() {
+                tracing::error!("invalid configuration: {problem}");
+            }
             std::process::exit(2);
         }
     };
@@ -44,7 +46,7 @@ async fn main() {
         tracing::warn!("could not create {}: {e}", dir.display());
     }
 
-    let pool = connect_database(&config.database_url)
+    let pool = connect_database(&config.database.url)
         .await
         .expect("failed to open database");
     let app = build_app(&config, pool.clone())
@@ -52,7 +54,7 @@ async fn main() {
         .expect("failed to set up the app");
 
     // Background jobs
-    let refresh_every = std::time::Duration::from_secs(config.price_refresh_minutes * 60);
+    let refresh_every = config.pricing.refresh_interval;
     jobs::spawn_price_refresh(
         app.items.clone(),
         app.crafting.clone(),
