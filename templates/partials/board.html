@@ -27,13 +27,30 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
 </details>
 {%- endmacro -%}
 
+{#- Stays in view while the lists scroll; its tabs only show on phones with JS. -#}
+{%- macro tab(name, label, count) -%}
+<button type="button" class="tab" data-tab="{{ name }}" aria-pressed="{% if name == "queue" %}true{% else %}false{% endif %}">{{ label }} <span class="dim">{{ count }}</span></button>
+{%- endmacro -%}
+{%- macro rail_toggle(name, label) -%}
+<button type="button" class="rail-toggle" data-rail="{{ name }}" aria-expanded="true" aria-controls="{{ name }}-body" aria-label="{{ label }} list"></button>
+{%- endmacro -%}
+
+<div class="board-bar">
+  <div class="row">
+    <span class="total">{% if let Some(t) = board.total %}Total <span class="price">{% call price::amount(t) %}{% endcall %}</span>{% if board.unpriced > 0 %} + {{ board.unpriced }} unpriced{% endif %}{% else %}<span class="dim">No total yet</span>{% endif %}</span>
+    <span class="push small dim counts">Staged {{ board.staged.len() }} &middot; Bought {{ board.purchased_count }}</span>
+  </div>
+  <nav class="tabs" aria-label="Lists">
+    {%- call tab("queue", "Queue", board.queued.len()) %}{% endcall %}
+    {%- call tab("staging", "Staging", board.staged.len()) %}{% endcall %}
+    {%- call tab("purchased", "Purchased", board.purchased_count) %}{% endcall %}
+  </nav>
+</div>
+
 {% if let Some(msg) = board.error %}<p class="error" role="alert">{{ msg }}</p>{% endif %}
 
 <section class="card" id="queue" tabindex="-1">
-  <div class="row">
-    <h2 class="flush">Queue ({{ board.queued.len() }})</h2>
-    {% if let Some(t) = board.total %}<span class="push small dim">Total <span class="price">{% call price::amount(t) %}{% endcall %}</span>{% if board.unpriced > 0 %} + {{ board.unpriced }} unpriced{% endif %}</span>{% endif %}
-  </div>
+  <h2>Queue ({{ board.queued.len() }})</h2>
   {% if board.queued.is_empty() %}
     <p class="dim">Nothing queued yet.{% if board.can_modify %} Search below to add items.{% endif %}</p>
   {% endif %}
@@ -67,8 +84,12 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
   {% endif %}
 </section>
 
-<section class="card" id="staging" tabindex="-1">
-  <h2>Staging ({{ board.staged.len() }})</h2>
+<section class="card rail" id="staging" tabindex="-1">
+  <div class="row rail-head">
+    <h2 class="flush">Staging ({{ board.staged.len() }})</h2>
+    {% call rail_toggle("staging", "Staging") %}{% endcall %}
+  </div>
+  <div id="staging-body" class="rail-body">
   {% if board.staged.is_empty() %}
     <p class="dim">Items you're considering but haven't committed to.</p>
   {% endif %}
@@ -96,13 +117,17 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
     {% if board.can_modify %}<li class="tile-end" aria-hidden="true"></li>{% endif %}
   </ul>
   {% endif %}
+  </div>
 </section>
 
 {#- Members always see the section, so there is somewhere to drop. -#}
 {% if board.purchased_count > 0 || board.can_modify %}
-<section class="card" id="purchased" tabindex="-1">
-  <details data-keep="purchased"{% if board.purchased_count <= 5 %} open{% endif %}>
-    <summary><h2>Purchased ({{ board.purchased_count }})</h2></summary>
+<section class="card rail" id="purchased" tabindex="-1">
+  <div class="row rail-head">
+    <h2 class="flush">Purchased ({{ board.purchased_count }})</h2>
+    {% call rail_toggle("purchased", "Purchased") %}{% endcall %}
+  </div>
+  <div id="purchased-body" class="rail-body">
     {% if board.purchased_count == 0 %}<p class="dim">Nothing purchased yet.</p>{% endif %}
     <ul class="tiles" id="purchased-list" {% call list_attrs(board.can_modify, "purchased") %}{% endcall %}>
       {% for e in board.purchased %}
@@ -126,6 +151,6 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
       {% if board.can_modify %}<li class="tile-end" aria-hidden="true"></li>{% endif %}
     </ul>
     {% if board.purchased_count > board.purchased.len() %}<p class="small"><a href="{{ board.purchased_url }}">Show all {{ board.purchased_count }} purchased items</a></p>{% endif %}
-  </details>
+  </div>
 </section>
 {% endif %}

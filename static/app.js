@@ -62,6 +62,7 @@
   // on pages that have one; the entry buttons work without it.
   // Allowed moves match the buttons; staging and purchased are unordered.
   var moves = {queued: ["queued", "staged", "purchased"], staged: ["queued"], purchased: ["staged"]};
+  var root = document.documentElement;
   var drake = null, loading = false, styled = false, holdFired = false, holdTimer = null;
 
   // Touch: a swipe on an image scrolls the page, press-and-hold starts a drag.
@@ -129,6 +130,7 @@
 
   function initSortable(){
     if (drake) { drake.destroy(); drake = null; }
+    root.classList.remove("dragging");
     var lists = Array.prototype.slice.call(document.querySelectorAll("[data-sortable]"));
     if (!lists.length) return;
     if (!window.dragula) {
@@ -161,6 +163,9 @@
         return (moves[source.dataset.list] || []).indexOf(target.dataset.list) >= 0;
       }
     });
+    // Collapsed rails open while dragging, so there is somewhere to drop.
+    drake.on("drag", function(){ root.classList.add("dragging"); });
+    drake.on("dragend", function(){ root.classList.remove("dragging"); });
     drake.on("drop", function(el, target){
       // The list ends in an empty cell: a drop after it still means "last".
       var index = Math.min(Array.prototype.indexOf.call(target.children, el), target.querySelectorAll(":scope > li.entry").length - 1);
@@ -282,6 +287,48 @@
   }
   document.addEventListener("live:swapped", reopenChart);
   document.addEventListener("fx:swapped", reopenChart);
+
+  // Rails fold away on wide screens, tabs pick the list on phones. Both live on
+  // <html>, so a live update that replaces the board keeps them; the loader
+  // restores the rails before first paint.
+  function syncBoard(){
+    document.querySelectorAll(".rail-toggle").forEach(function(b){
+      b.setAttribute("aria-expanded", root.dataset[b.dataset.rail] !== "closed");
+    });
+    document.querySelectorAll(".tab").forEach(function(b){
+      b.setAttribute("aria-pressed", b.dataset.tab === (root.dataset.tab || "queue"));
+    });
+  }
+  document.addEventListener("click", function(e){
+    var t = e.target.closest && e.target.closest(".tab, .rail-toggle");
+    if (!t) return;
+    if (t.classList.contains("tab")) {
+      root.dataset.tab = t.dataset.tab;
+    } else {
+      var name = t.dataset.rail;
+      if (root.dataset[name] === "closed") delete root.dataset[name]; else root.dataset[name] = "closed";
+      try {
+        localStorage.setItem("rails", ["staging", "purchased"].filter(function(k){ return root.dataset[k] === "closed"; }).join(" "));
+      } catch (_) { /* storage blocked: the state lasts until reload */ }
+    }
+    syncBoard();
+  });
+  document.addEventListener("fx:swapped", syncBoard);
+  document.addEventListener("live:swapped", syncBoard);
+  syncBoard();
+
+  // Open the card upward when it would run off the bottom of the window.
+  function flip(e){
+    var tile = e.target.closest && e.target.closest(".tile");
+    if (!tile || innerWidth <= 800 || (e.relatedTarget && tile.contains(e.relatedTarget))) return;
+    tile.classList.remove("up");
+    requestAnimationFrame(function(){
+      var tip = tile.querySelector(".tip").getBoundingClientRect();
+      if (tip.bottom > innerHeight && tile.getBoundingClientRect().top > tip.height) tile.classList.add("up");
+    });
+  }
+  document.addEventListener("mouseover", flip);
+  document.addEventListener("focusin", flip);
 
   // Edit forms load when opened, keeping them out of the first round trip.
   // Live updates restore open <details>, which fires toggle and reloads them.

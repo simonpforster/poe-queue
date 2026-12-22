@@ -131,6 +131,47 @@
       .tip,.tiles>:nth-child(n) .tip{position:fixed;left:0;right:auto;top:auto;bottom:0;max-height:80vh;border-radius:var(--r-lg) var(--r-lg) 0 0;padding:var(--s4) var(--s4) var(--s5)}
       .entry-actions .btn{padding:var(--s3) var(--s3);font-size:var(--t-base)}
     }
+    {#- The board: a bar that stays in view, then the lists. Wide screens put staging and purchased in collapsible rails either side of the queue; phones show one list at a time. -#}
+    {#- Not a box of its own, so the bar sticks for the whole page, not just the board. -#}
+    #board{display:contents}
+    .board-bar{position:sticky;top:0;z-index:5;background:var(--bg);padding:var(--s2) 0;margin-bottom:var(--s3);border-bottom:1px solid var(--border)}
+    .total{font-size:var(--t-lg)}
+    .tabs,.rail-toggle{display:none}
+    .tab{min-height:44px;padding:0 var(--s3);border:1px solid var(--border);border-radius:var(--r);background:var(--bg-raised);color:var(--fg);font:inherit;cursor:pointer}
+    .tab[aria-pressed=true]{border-color:var(--accent);color:var(--accent);font-weight:600}
+    .rail-toggle::before{content:"\25BE"}
+    .rail-toggle[aria-expanded=false]::before{content:"\25B8"}
+    .rail-toggle{min-width:44px;min-height:44px;margin:calc(var(--s3)*-1) 0;border:0;background:none;color:var(--fg-dim);font:inherit;cursor:pointer;align-items:center;justify-content:center}
+    @media(min-width:801px){
+      .js .rail-toggle{display:inline-flex;margin-left:auto}
+      html[data-staging=closed]:not(.dragging) #staging .rail-body,html[data-purchased=closed]:not(.dragging) #purchased .rail-body{display:none}
+      html[data-staging=closed]:not(.dragging) #staging .rail-head,html[data-purchased=closed]:not(.dragging) #purchased .rail-head{margin-bottom:0}
+    }
+    @media(min-width:1100px){
+      .container.wide{max-width:1320px}
+      #board{display:grid;grid-template-columns:var(--rail-l,18rem) minmax(0,1fr) var(--rail-r,18rem);gap:0 var(--s4);align-items:start}
+      #board>.board-bar,#board>.error{grid-column:1/-1}
+      #staging{grid-column:1;grid-row:3}
+      #queue{grid-column:2;grid-row:3}
+      #purchased{grid-column:3;grid-row:3}
+      html[data-staging=closed]:not(.dragging){--rail-l:4rem}
+      html[data-purchased=closed]:not(.dragging){--rail-r:4rem}
+      .rail .tile{flex:0 0 112px}
+      html[data-staging=closed]:not(.dragging) #staging .rail-head,html[data-purchased=closed]:not(.dragging) #purchased .rail-head{flex-direction:column;gap:var(--s3)}
+      html[data-staging=closed]:not(.dragging) #staging h2,html[data-purchased=closed]:not(.dragging) #purchased h2{writing-mode:vertical-rl}
+      html[data-staging=closed]:not(.dragging) #staging .rail-toggle,html[data-purchased=closed]:not(.dragging) #purchased .rail-toggle{margin:0}
+      #staging .tiles>:nth-child(n) .tip{left:0;right:auto}
+      #purchased .tiles>:nth-child(n) .tip{left:auto;right:0}
+    }
+    {#- Near the bottom of the window the card opens upward (app.js sets .up). -#}
+    @media(min-width:801px){.tile.up .tip{top:auto;bottom:100%}}
+    @media(max-width:800px){
+      .counts{display:none}
+      .js .tabs{display:flex;gap:var(--s2);margin-top:var(--s2)}
+      .js .tab{flex:1}
+      .js #queue,.js #staging,.js #purchased{display:none}
+      html:not([data-tab]) #queue,html[data-tab=queue] #queue,html[data-tab=staging] #staging,html[data-tab=purchased] #purchased{display:block}
+    }
     {#- Presses land on the handle, so the browser never drags the image itself. #}
     .js .drag-handle>*{pointer-events:none}
     details.edit{width:100%}
@@ -159,6 +200,8 @@
       // Last: this throws where storage is blocked.
       var t=localStorage.getItem('theme');
       if(t)document.documentElement.setAttribute('data-theme',t);
+      var r=(localStorage.getItem('rails')||'').split(' ');
+      ['staging','purchased'].forEach(function(k){if(r.indexOf(k)>-1)document.documentElement.dataset[k]='closed'});
     })();
   </script>
 </head>
@@ -170,7 +213,7 @@
       {% block nav_user %}{% endblock %}
     </div>
   </nav>
-  <main class="container">
+  <main class="{% block main_class %}container{% endblock %}">
     {% block content %}{% endblock %}
   </main>
 </body>

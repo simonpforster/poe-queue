@@ -4,7 +4,7 @@ const { test, expect } = require("@playwright/test");
 const { stubItemImages } = require("../item-images");
 
 test("dropping in the space after the last tile moves the entry to the end", async ({ browser }) => {
-  const context = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+  const context = await browser.newContext({ viewport: { width: 1000, height: 900 } });
   await stubItemImages(context);
   const page = await context.newPage();
   await page.goto("/register");

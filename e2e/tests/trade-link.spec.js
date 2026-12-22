@@ -61,7 +61,7 @@ test("an entry with a trade link is priced from its instant buyout listings", as
   await expect(ring.locator(".price").first()).toHaveAttribute("title", /instant buyout listings/);
   await ring.hover();
   await expect(ring.getByRole("link", { name: /trade/ })).toBeVisible();
-  await expect(page.locator("#queue")).toContainText("Total 2");
+  await expect(page.locator(".board-bar")).toContainText("Total 2");
 
   // The card draws its price history (ADR 0016) once it has been hovered for
   // a moment; each search left a point behind. A live update that replaces
@@ -103,8 +103,8 @@ test("an entry with a trade link is priced from its instant buyout listings", as
   await expect(rejected.locator(".trade-note")).toHaveText("search expired or unreadable: no price");
   const inPerson = await addEntry(page, "Ruby Ring", tradeLink({ type: "Ruby Ring" }));
   await expect(inPerson.locator(".trade-note")).toHaveText("no instant buyout listings");
-  await expect(page.locator("#queue")).toContainText("Total 2");
-  await expect(page.locator("#queue")).toContainText("+ 4 unpriced");
+  await expect(page.locator(".board-bar")).toContainText("Total 2");
+  await expect(page.locator(".board-bar")).toContainText("+ 4 unpriced");
 
   // Without a listing the entry shows its kind, or a placeholder; the sprite
   // draws in rows pushed over the live socket too.

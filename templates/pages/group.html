@@ -3,6 +3,7 @@
 {% import "partials/nav_user.html" as nav %}
 {% block nav_user %}{% call nav::or_login(user) %}{% endcall %}{% endblock %}
 {% import "partials/leagues.html" as leagues %}
+{% block main_class %}container wide{% endblock %}
 {% block content %}
 <div class="row gap-bottom" data-live="/groups/{{ id }}/ws">
   <h1 class="flush">{{ name }}</h1>
