@@ -14,9 +14,9 @@ use poe_queue_domain::user::value::UserId;
 const USER_ID_KEY: &str = "user_id";
 const DISPLAY_NAME_KEY: &str = "display_name";
 
-/// What inline scripts the pages may run. Once they have a single constant
-/// one, make this its `'sha256-…'` hash: a test prints the hash to use.
-const INLINE_SCRIPTS: &str = "'unsafe-inline'";
+/// The hash of the one inline script in `templates/base.html`. A test fails
+/// and prints the new hash when that script changes.
+const INLINE_SCRIPTS: &str = "'sha256-wvk0JLCb1nt5eg3GHwD44vg9VgJaqoO0v8UU+lyhslU='";
 
 /// Item images come from the game's image server.
 static CONTENT_SECURITY_POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
