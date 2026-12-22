@@ -29,10 +29,12 @@ async function jsReady(page) {
 }
 
 async function addEntry(page, name, link) {
+  await page.focus('input[name="q"]'); // the add dropdown shows while focus is in it
   await page.evaluate(() => { document.querySelector("#add details.edit").open = true; });
   await page.fill("#custom_name", name);
   await page.fill("#trade_link", link);
   await page.locator("#add").getByRole("button", { name: "Add to queue" }).click();
+  await expect(page.locator("#custom_name")).toHaveValue(""); // the form clears once the entry is in
   return page.locator("#queue-list li").filter({ hasText: name });
 }
 
@@ -155,10 +157,12 @@ test("trade link prices render without JavaScript", async ({ browser }) => {
   await Promise.all([page.waitForURL(/\/dashboard$/), page.click("button[type=submit]")]);
   await page.fill('input[name="name"]', "Plain Group");
   await Promise.all([page.waitForURL(/\/groups\//), page.click('form[action="/groups"] button[type=submit]')]);
+  await page.focus('input[name="q"]');
   await page.locator("#add details.edit summary").click();
   await page.fill("#custom_name", "Plain Ring");
   await page.fill("#trade_link", tradeLink({ type: "Sapphire Ring" }));
   await page.locator("#add").getByRole("button", { name: "Add to queue" }).click();
+  await expect(page.locator("#custom_name")).toHaveValue(""); // the form clears once the entry is in
   const ring = page.locator("#queue-list li").filter({ hasText: "Plain Ring" });
   await expect(ring).toBeVisible();
   // The search finishes in the background; a reload shows the cached price.

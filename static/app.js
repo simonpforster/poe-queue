@@ -338,6 +338,54 @@
   document.addEventListener("live:swapped", syncBoard);
   tabFromHash();
 
+  // The group menu: a drawer for invite, members, activity, settings and leave.
+  var menu = document.querySelector("a[data-menu]"), drawer = document.getElementById("group");
+  if (menu && drawer) {
+    menu.setAttribute("role", "button");
+    var setMenu = function(open){
+      if (open) root.dataset.menu = "open"; else delete root.dataset.menu;
+      menu.setAttribute("aria-expanded", open);
+      (open ? drawer : menu).focus();
+    };
+    menu.setAttribute("aria-expanded", "false");
+    menu.addEventListener("click", function(e){ e.preventDefault(); setMenu(root.dataset.menu !== "open"); });
+    menu.addEventListener("keydown", function(e){ if (e.key === " ") { e.preventDefault(); menu.click(); } });
+    drawer.querySelector(".menu-close").addEventListener("click", function(){ setMenu(false); });
+    // A tap outside the drawer closes it; a link to #group opens it.
+    document.addEventListener("click", function(e){
+      if (root.dataset.menu === "open" && !e.target.closest("#group, a[data-menu]")) setMenu(false);
+    });
+    var fromHash = function(){ if (location.hash === "#group" && root.dataset.menu !== "open") setMenu(true); };
+    window.addEventListener("hashchange", fromHash);
+    fromHash();
+    document.addEventListener("keydown", function(e){
+      if (e.key !== "Escape" || root.dataset.menu !== "open") return;
+      setMenu(false);
+    });
+  }
+  // A custom item that was added clears its form and closes the dropdown.
+  document.addEventListener("fx:swapped", function(e){
+    var f = e.target.closest && e.target.closest("#add form");
+    if (!f || !f.querySelector("#custom_name") || document.querySelector("#board .error")) return;
+    f.reset();
+    f.closest("details").open = false;
+    if (f.contains(document.activeElement)) document.activeElement.blur();
+  });
+  // A press on a result's button would blur the search field in Safari and close the dropdown before the click lands.
+  document.addEventListener("mousedown", function(e){
+    if (e.target.closest(".dropdown") && !e.target.closest("input,textarea,select,summary,label,a")) e.preventDefault();
+  });
+  // The sticky bar sits under the sticky top bar, whatever its height.
+  var topBar = document.querySelector("nav");
+  function navHeight(){ root.style.setProperty("--nav-h", topBar.offsetHeight + "px"); }
+  navHeight();
+  window.addEventListener("resize", navHeight);
+  // Escape closes the search dropdown (it shows while focus is inside).
+  document.addEventListener("keydown", function(e){
+    var box = e.key === "Escape" && document.activeElement && document.activeElement.closest(".nav-search");
+    if (box) document.activeElement.blur();
+  });
+
   // Open the card upward when it would run off the bottom of the window.
   function flip(e){
     var tile = e.target.closest && e.target.closest(".tile");

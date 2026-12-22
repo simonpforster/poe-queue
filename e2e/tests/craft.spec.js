@@ -86,9 +86,11 @@ test("a 21/20 gem in the queue shows craft versus buy once priced", async ({ pag
   await Promise.all([page.waitForURL(/\/groups\//), page.click('form[action="/groups"] button[type=submit]')]);
   await jsReady(page);
 
+  await page.focus('input[name="q"]'); // the add dropdown shows while focus is in it
   await page.evaluate(() => { document.querySelector("#add details.edit").open = true; });
   await page.fill("#custom_name", "Arc 21/20");
   await page.locator("#add").getByRole("button", { name: "Add to queue" }).click();
+  await expect(page.locator("#custom_name")).toHaveValue(""); // the form clears once the entry is in
 
   // The trade search runs in the background; the live board updates when it lands.
   const note = page.locator("#queue-list .gem-craft");
@@ -103,9 +105,11 @@ test("a 21/20 gem in the queue shows craft versus buy once priced", async ({ pag
   await expect(page.locator(".board-bar")).toContainText("Total 5");
 
   // Nobody sells Herald of Ice, so it falls back to the expected craft cost.
+  await page.focus('input[name="q"]'); // the add dropdown shows while focus is in it
   await page.evaluate(() => { document.querySelector("#add details.edit").open = true; });
   await page.fill("#custom_name", "Herald of Ice 21/20");
   await page.locator("#add").getByRole("button", { name: "Add to queue" }).click();
+  await expect(page.locator("#custom_name")).toHaveValue(""); // the form clears once the entry is in
   const herald = page.locator("#queue-list li").filter({ hasText: "Herald of Ice 21/20" });
   await expect(herald.locator(".gem-craft")).toContainText("Nobody is selling one");
   await expect(herald.locator(".price").first()).toHaveText(/^\s*~\d/);
@@ -115,9 +119,11 @@ test("a 21/20 gem in the queue shows craft versus buy once priced", async ({ pag
   await expect(herald.locator("svg.item-icon use")).toHaveAttribute("href", /item-icons\.svg\?v=\w+#gem$/);
 
   // Gem entries show the gem's image from their trade listings.
+  await page.focus('input[name="q"]'); // the add dropdown shows while focus is in it
   await page.evaluate(() => { document.querySelector("#add details.edit").open = true; });
   await page.fill("#custom_name", "Spark 21/20");
   await page.locator("#add").getByRole("button", { name: "Add to queue" }).click();
+  await expect(page.locator("#custom_name")).toHaveValue(""); // the form clears once the entry is in
   const spark = page.locator("#queue-list li").filter({ hasText: "Spark 21/20" });
   await expect(spark.locator("img.item-icon")).toHaveAttribute(
     "src",

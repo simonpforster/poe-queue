@@ -1,7 +1,30 @@
 {% extends "base.html" %}
 {% block title %}{{ name }} - poe-queue{% endblock %}
 {% import "partials/nav_user.html" as nav %}
-{% block nav_user %}{% call nav::or_login(user) %}{% endcall %}{% endblock %}
+{#- The top bar: search to add items, and the group menu. Without JS the menu link jumps to the same sections at the foot of the page. -#}
+{% block nav_mid %}{% if board.can_modify %}
+<div class="nav-search">
+  <form method="get" action="/groups/{{ id }}#add" role="search">
+    <input type="search" name="q" value="{{ add_query }}" placeholder="Add item: search, e.g. Headhunter" aria-label="Search items to add"
+      autocomplete="off"
+      fx-action="/groups/{{ id }}" fx-trigger="input" fx-target="#add-results" fx-swap="innerHTML" fx-latest>
+  </form>
+  <div id="add" class="dropdown">
+    <div id="add-results" aria-live="polite">{% include "partials/add_item_results.html" %}</div>
+    <details class="edit">
+      <summary class="small">Add a custom item (e.g. a rare)</summary>
+      <form method="post" action="/groups/{{ id }}/entries" fx-action="/groups/{{ id }}/entries" fx-method="post" fx-target="#board" fx-swap="innerHTML">
+        <div class="form-group"><label for="custom_name">Name</label><input type="text" id="custom_name" name="custom_name" maxlength="64" required placeholder="e.g. Doom Visor (rare helmet)"></div>
+        <div class="form-group"><label for="trade_link">Trade link</label><input type="url" id="trade_link" name="trade_link" maxlength="500" placeholder="https://www.pathofexile.com/trade2/..."></div>
+        <div class="form-group"><label for="notes">Notes</label><textarea id="notes" name="notes" maxlength="500" rows="2"></textarea></div>
+        <button type="submit" name="destination" value="queue" class="btn btn-sm">Add to queue</button>
+        <button type="submit" name="destination" value="staging" class="btn btn-secondary btn-sm">Stage</button>
+      </form>
+    </details>
+  </div>
+</div>
+{% endif %}{% endblock %}
+{% block nav_user %}<a href="#group" class="btn btn-secondary btn-sm" data-menu aria-controls="group">Group</a>{% call nav::or_login(user) %}{% endcall %}{% endblock %}
 {% import "partials/leagues.html" as leagues %}
 {#- A long purchased list starts folded; a saved choice (the loader) wins. -#}
 {% block html_attrs %}{% if board.purchased_count > 5 %} data-purchased="closed"{% endif %}{% endblock %}
@@ -24,29 +47,9 @@
 {% include "partials/board.html" %}
 </div>
 
-{% if board.can_modify %}
-<section class="card" id="add">
-  <h2>Add item</h2>
-  <form method="get" action="/groups/{{ id }}#add" class="row" role="search">
-    <input type="search" name="q" value="{{ add_query }}" placeholder="Search items, e.g. Headhunter" aria-label="Search items to add"
-      autocomplete="off" class="grow"
-      fx-action="/groups/{{ id }}" fx-trigger="input" fx-target="#add-results" fx-swap="innerHTML" fx-latest>
-    <button type="submit" class="btn">Search</button>
-  </form>
-  <div id="add-results" aria-live="polite">{% include "partials/add_item_results.html" %}</div>
-  <details class="edit">
-    <summary class="small">Add a custom item (e.g. a rare)</summary>
-    <form method="post" action="/groups/{{ id }}/entries" fx-action="/groups/{{ id }}/entries" fx-method="post" fx-target="#board" fx-swap="innerHTML">
-      <div class="form-group"><label for="custom_name">Name</label><input type="text" id="custom_name" name="custom_name" maxlength="64" required placeholder="e.g. Doom Visor (rare helmet)"></div>
-      <div class="form-group"><label for="trade_link">Trade link</label><input type="url" id="trade_link" name="trade_link" maxlength="500" placeholder="https://www.pathofexile.com/trade2/..."></div>
-      <div class="form-group"><label for="notes">Notes</label><textarea id="notes" name="notes" maxlength="500" rows="2"></textarea></div>
-      <button type="submit" name="destination" value="queue" class="btn btn-sm">Add to queue</button>
-      <button type="submit" name="destination" value="staging" class="btn btn-secondary btn-sm">Stage</button>
-    </form>
-  </details>
-</section>
-{% endif %}
 
+<aside id="group" tabindex="-1" aria-label="Group">
+<div class="row"><h2 class="flush">Group</h2><button type="button" class="btn btn-secondary btn-sm push menu-close">Close</button></div>
 {% include "partials/invite.html" %}
 
 {% include "partials/members.html" %}
@@ -84,4 +87,5 @@
   <h2>Activity</h2>
   <p class="small"><a href="/groups/{{ id }}/activity">Show activity</a></p>
 </div>
+</aside>
 {% endblock %}
