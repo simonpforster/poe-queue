@@ -10,7 +10,7 @@
       (matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light");
     theme = theme === "dark" ? "light" : "dark";
     root.setAttribute("data-theme", theme);
-    localStorage.setItem("theme", theme);
+    try { localStorage.setItem("theme", theme); } catch (_) { /* storage blocked: the choice lasts for this page */ }
   });
 
   // Price check: the gem panel prices in the league picked for the search.
