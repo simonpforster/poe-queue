@@ -8,7 +8,7 @@
 // the browser tests answer those image requests themselves (item-images.js).
 const http = require("http");
 
-const PORT = Number(process.env.PORT || 18151);
+const PORT = Number(process.env.PORT || 20001);
 // The running challenge league pair, then the permanent leagues.
 const LEAGUES = [
   { Value: "E2E League", IsCurrent: true },
