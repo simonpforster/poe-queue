@@ -8,7 +8,7 @@ use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;
 use poe_queue_domain::queue::aggregate::GroupQueue;
-use poe_queue_domain::queue::entity::QueueItem;
+use poe_queue_domain::queue::entity::{QueueItem, QueueItemRecord};
 use poe_queue_domain::queue::value::{Position, QueueItemId, QueueStatus};
 use poe_queue_domain::time::to_db_string;
 use poe_queue_domain::user::value::UserId;
@@ -218,23 +218,24 @@ struct QueueRow {
 impl QueueRow {
     fn into_entity(self) -> Result<QueueItem, RepoError> {
         let status: QueueStatus = self.status.parse().map_err(RepoError::Database)?;
-        Ok(QueueItem::reconstitute(
-            QueueItemId::from_uuid(parse_uuid(&self.id)?),
-            GroupId::from_uuid(parse_uuid(&self.group_id)?),
-            self.poe_item_id
+        Ok(QueueItem::reconstitute(QueueItemRecord {
+            id: QueueItemId::from_uuid(parse_uuid(&self.id)?),
+            group_id: GroupId::from_uuid(parse_uuid(&self.group_id)?),
+            poe_item_id: self
+                .poe_item_id
                 .as_deref()
                 .map(parse_uuid)
                 .transpose()?
                 .map(PoeItemId::from_uuid),
-            self.custom_name,
-            self.trade_link,
-            self.position.map(Position::new),
+            custom_name: self.custom_name,
+            trade_link: self.trade_link,
+            position: self.position.map(Position::new),
             status,
-            UserId::from_uuid(parse_uuid(&self.added_by)?),
-            self.notes,
-            self.icon_url.as_deref().and_then(ItemIcon::parse),
-            parse_db_string(&self.created_at)?,
-            parse_db_string(&self.updated_at)?,
-        ))
+            added_by: UserId::from_uuid(parse_uuid(&self.added_by)?),
+            notes: self.notes,
+            icon: self.icon_url.as_deref().and_then(ItemIcon::parse),
+            created_at: parse_db_string(&self.created_at)?,
+            updated_at: parse_db_string(&self.updated_at)?,
+        }))
     }
 }

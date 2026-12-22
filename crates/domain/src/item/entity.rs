@@ -16,6 +16,21 @@ pub struct PoeItem {
     cached_at: Timestamp,
 }
 
+/// The persisted fields of a [`PoeItem`], for rebuilding one from storage.
+#[derive(Debug, Clone)]
+pub struct PoeItemRecord {
+    pub id: PoeItemId,
+    pub api_id: String,
+    pub name: String,
+    pub base_type: Option<String>,
+    pub category: String,
+    pub icon_url: String,
+    pub current_price: Option<Price>,
+    pub is_currency: bool,
+    pub last_price_update: Option<Timestamp>,
+    pub cached_at: Timestamp,
+}
+
 impl PoeItem {
     #[must_use]
     pub fn new(
@@ -40,20 +55,20 @@ impl PoeItem {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[must_use]
-    pub fn reconstitute(
-        id: PoeItemId,
-        api_id: String,
-        name: String,
-        base_type: Option<String>,
-        category: String,
-        icon_url: String,
-        current_price: Option<Price>,
-        is_currency: bool,
-        last_price_update: Option<Timestamp>,
-        cached_at: Timestamp,
-    ) -> Self {
+    pub fn reconstitute(record: PoeItemRecord) -> Self {
+        let PoeItemRecord {
+            id,
+            api_id,
+            name,
+            base_type,
+            category,
+            icon_url,
+            current_price,
+            is_currency,
+            last_price_update,
+            cached_at,
+        } = record;
         Self {
             id,
             api_id,
