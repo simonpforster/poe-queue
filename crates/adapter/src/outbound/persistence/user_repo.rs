@@ -108,8 +108,9 @@ mod tests {
 
     async fn repo_with(id: &str, created_at: &str) -> (SqliteUserRepository, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
-        let url = format!("sqlite://{}", dir.path().join("test.db").display());
-        let pool = crate::connect_database(&url).await.unwrap();
+        let pool = crate::connect_database(dir.path().join("test.db"))
+            .await
+            .unwrap();
         sqlx::query(
             "INSERT INTO users (id, email, password_hash, display_name, created_at)
              VALUES (?, 'a@example.test', 'hash', 'A', ?)",

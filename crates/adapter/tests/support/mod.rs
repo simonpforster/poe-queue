@@ -53,10 +53,9 @@ pub async fn spawn() -> TestApp {
 /// Like `spawn`, with a chance to change the configuration first.
 pub async fn spawn_with(configure: impl FnOnce(&mut AppConfig)) -> TestApp {
     let dir = tempfile::tempdir().unwrap();
-    let database_url = format!("sqlite://{}", dir.path().join("test.db").display());
     let mut config = config();
     configure(&mut config);
-    let pool = connect_database(&database_url).await.unwrap();
+    let pool = connect_database(dir.path().join("test.db")).await.unwrap();
     let app = build_app(&config, pool.clone()).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

@@ -10,7 +10,6 @@ pub mod password;
 pub mod state;
 pub mod url;
 
-use std::str::FromStr;
 use std::sync::Arc;
 
 use axum::Router;
@@ -53,9 +52,12 @@ use poe_queue_application::port::outbound::trade::TradeError;
 ///
 /// # Errors
 ///
-/// Returns the database error when the URL is invalid, the connection fails or a migration fails.
-pub async fn connect_database(database_url: &str) -> Result<SqlitePool, sqlx::Error> {
-    let connect_options = SqliteConnectOptions::from_str(database_url)?
+/// Returns the database error when the connection fails or a migration fails.
+pub async fn connect_database(
+    path: impl AsRef<std::path::Path>,
+) -> Result<SqlitePool, sqlx::Error> {
+    let connect_options = SqliteConnectOptions::new()
+        .filename(path)
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
@@ -284,4 +286,26 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
         sessions: session_store,
         shutdown,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::connect_database;
+
+    #[tokio::test]
+    async fn the_database_opens_from_a_path_with_url_characters() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("my data?x#1%20.db");
+        let pool = connect_database(&path).await.unwrap();
+        let (mode, keys): (String, i64) = sqlx::query_as(
+            "SELECT (SELECT journal_mode FROM pragma_journal_mode), (SELECT foreign_keys FROM pragma_foreign_keys)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((mode.as_str(), keys), ("wal", 1));
+        pool.close().await;
+        assert!(path.exists(), "created at the path as given");
+        connect_database(&path).await.unwrap().close().await;
+    }
 }

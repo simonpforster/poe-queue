@@ -48,7 +48,7 @@ async fn main() {
         tracing::warn!("could not create {}: {e}", dir.display());
     }
 
-    let pool = connect_database(&config.database.url())
+    let pool = connect_database(&config.database.path)
         .await
         .expect("failed to open database");
     let app = build_app(&config, pool.clone())
