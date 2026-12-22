@@ -21,7 +21,10 @@ test("dropping in the space after the last tile moves the entry to the end", asy
   }
   await page.goto(url);
   await page.waitForFunction(() => !!window.dragula);
-  await page.waitForTimeout(600);
+  await expect(page.locator("#queue-list .drag-handle").first()).toHaveAttribute("title", "Drag to move");
+  // The activity log loads after first paint with a view transition, whose overlay takes pointer input until it ends.
+  await expect(page.locator("#activity > ul.list")).toBeVisible();
+  await page.waitForFunction(() => document.getAnimations().length === 0);
 
   const list = page.locator("#queue-list");
   const order = () => list.locator("li.entry .entry-name").allTextContents();
@@ -39,7 +42,6 @@ test("dropping in the space after the last tile moves the entry to the end", asy
       icon.y + icon.height / 2 + (to.y - icon.y - icon.height / 2) * (i / 12),
     );
   }
-  console.log("DBG", JSON.stringify(to), JSON.stringify(await page.evaluate(([x,y]) => { const e=document.querySelector(".tile-end"); const r=e.getBoundingClientRect(); const els=document.elementsFromPoint(x,y).slice(0,4).map(n=>n.tagName+"."+n.className); return {end:[r.x,r.y,r.width,r.height], els, kids:[...document.querySelector("#queue-list").children].map(c=>c.className.slice(0,12)+":"+Math.round(c.getBoundingClientRect().x)+","+Math.round(c.getBoundingClientRect().y))}; },[to.x,to.y])));
   await page.mouse.up();
   const moved = [...names.slice(1), "T1"];
   await expect.poll(order).toEqual(moved);

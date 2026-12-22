@@ -116,6 +116,7 @@
     .purchased .entry-name{text-decoration:line-through;color:var(--purchased)}
     .js .drag-handle{cursor:grab;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
     section[tabindex="-1"]:focus{outline:0}
+    @media(max-width:800px) and (hover:none){.tip-close{display:inline-flex;min-width:44px;min-height:44px;margin-top:var(--s3)}}
     @media(max-width:800px){
       .tiles{--tip-w:100vw;--tip-o:auto}
       .tile{flex-basis:calc(100%/3)}
@@ -123,7 +124,6 @@
       .tname{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--t-sm)}
       {#- A bottom sheet; its Close link moves focus out, which closes it without JS. -#}
       .tip,.tiles>:nth-child(n) .tip{position:fixed;left:0;right:auto;top:auto;bottom:0;max-height:80vh;border-radius:var(--r-lg) var(--r-lg) 0 0;padding:var(--s4) var(--s4) var(--s5)}
-      .tip-close{display:inline-flex;margin-top:var(--s3)}
       .entry-actions .btn{padding:var(--s3) var(--s3);font-size:var(--t-base)}
     }
     {#- Presses land on the handle, so the browser never drags the image itself. #}

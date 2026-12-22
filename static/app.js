@@ -157,7 +157,8 @@
       }
     });
     drake.on("drop", function(el, target){
-      var index = Array.prototype.indexOf.call(target.children, el);
+      // The list ends in an empty cell: a drop after it still means "last".
+      var index = Math.min(Array.prototype.indexOf.call(target.children, el), target.querySelectorAll(":scope > li.entry").length - 1);
       var board = document.getElementById("board");
       fetch(el.dataset.moveUrl, {
         method: "POST",
