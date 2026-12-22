@@ -571,7 +571,7 @@ async fn the_configured_register_limit_is_the_one_enforced() {
     let form = [("display_name", ""), ("email", "x"), ("password", "x")];
     for _ in 0..3 {
         let res = app.post("/register", None, Via::Page, &form).await;
-        assert_ne!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(res.status(), StatusCode::OK);
     }
     let res = app.post("/register", None, Via::Page, &form).await;
     assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);

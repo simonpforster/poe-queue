@@ -10,7 +10,7 @@ const MAX_RATE_MARGIN_PERCENT: u8 = 50;
 /// short of where a timer's deadline arithmetic overflows.
 const MAX_DURATION: Duration = Duration::from_hours(24 * 365);
 /// The most registrations per hour `REGISTER_LIMIT` can allow: far past any
-/// real use, and low enough that the limiter's memory stays bounded.
+/// real use; one address's hits stay a few MB.
 const MAX_REGISTER_LIMIT: usize = 100_000;
 
 /// A setting read from the environment, for the reference in the README and
@@ -1236,8 +1236,9 @@ mod tests {
             ("TRADE_QUEUE_SIZE", "0"),
             ("PUBLIC_URL", "queue.example.com"),
             ("POE_LEAGUE", &"x".repeat(65)),
+            ("REGISTER_LIMIT", "0"),
         ])
         .unwrap_err();
-        assert_eq!(err.problems().len(), 5, "{err}");
+        assert_eq!(err.problems().len(), 6, "{err}");
     }
 }
