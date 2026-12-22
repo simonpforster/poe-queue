@@ -65,6 +65,25 @@ impl QueueRepository for SqliteQueueRepository {
         rows.into_iter().map(QueueRow::into_entity).collect()
     }
 
+    async fn find_entry(
+        &self,
+        group_id: &GroupId,
+        entry: &QueueItemId,
+    ) -> Result<Option<QueueItem>, RepoError> {
+        sqlx::query_as::<_, QueueRow>(
+            "SELECT id, group_id, poe_item_id, custom_name, trade_link, position, status,
+                    added_by, notes, icon_url, created_at, updated_at
+             FROM queue_items WHERE group_id = ? AND id = ?",
+        )
+        .bind(group_id.as_uuid().to_string())
+        .bind(entry.as_uuid().to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_err)?
+        .map(QueueRow::into_entity)
+        .transpose()
+    }
+
     async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError> {
         let rows = sqlx::query_as::<_, LeagueQueueRow>(
             "SELECT g.league, q.id, q.group_id, q.poe_item_id, q.custom_name, q.trade_link,

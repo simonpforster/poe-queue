@@ -131,7 +131,10 @@ pub struct BoardView {
     pub league: League,
     pub queued: Vec<EntryView>,
     pub staged: Vec<EntryView>,
+    /// The purchased entries asked for, newest first.
     pub purchased: Vec<EntryView>,
+    /// All purchased entries, shown or not.
+    pub purchased_count: usize,
     /// Sum of queued entries' values, in exalted.
     pub queued_total_exalted: f64,
     pub queued_total_divine: Option<f64>,
@@ -156,13 +159,43 @@ pub struct EntryEdit {
     pub notes: Option<String>,
 }
 
+/// How many purchased entries a board loads and prices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PurchasedShown {
+    /// The most recent ones.
+    Latest(usize),
+    All,
+}
+
+/// What a viewer may do in a group, without loading its queue.
+#[derive(Debug, Clone)]
+pub struct BoardAccess {
+    pub league: League,
+    pub can_modify: bool,
+}
+
 #[async_trait]
 pub trait QueryQueue: Send + Sync {
     async fn board(
         &self,
         group_id: &GroupId,
         viewer: Option<&UserId>,
+        purchased: PurchasedShown,
     ) -> Result<BoardView, QueueServiceError>;
+    /// The group's league and whether the viewer may change its queue, for
+    /// requests that don't need the board.
+    async fn access(
+        &self,
+        group_id: &GroupId,
+        viewer: Option<&UserId>,
+    ) -> Result<BoardAccess, QueueServiceError>;
+    /// One entry a member may edit, as the board shows it.
+    async fn editable_entry(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        entry: &QueueItemId,
+    ) -> Result<EntryView, QueueServiceError>;
 }
 
 #[async_trait]

@@ -29,7 +29,7 @@ use poe_queue_domain::user::value::UserId;
 use super::error::AppError;
 use super::origin::origin_matches_host;
 use super::pages::GroupLive;
-use super::queue::BoardRows;
+use super::queue::{BoardRows, RECENT_PURCHASED};
 use crate::state::AppState;
 
 /// Close code telling the client to reload the page: the viewer's access or
@@ -176,7 +176,10 @@ async fn render(
     viewer: Option<&UserId>,
 ) -> Result<Rendered, AppError> {
     let view = state.groups.view(group_id, viewer).await?;
-    let board = state.queue.board(group_id, viewer).await?;
+    let board = state
+        .queue
+        .board(group_id, viewer, RECENT_PURCHASED)
+        .await?;
     let layout = Layout {
         can_modify: view.access.can_modify(),
         is_owner: view.access.is_owner(),

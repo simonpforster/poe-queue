@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
@@ -28,7 +30,7 @@ impl GemPriceRepository for SqliteGemPriceRepository {
         target: &GemTarget,
     ) -> Result<Option<GemPriceRecord>, RepoError> {
         let row = sqlx::query_as::<_, GemPriceRow>(
-            "SELECT name, known, kind, price_exalted, listings, search_url, icon_url, fetched_at
+            "SELECT gem, name, known, kind, price_exalted, listings, search_url, icon_url, fetched_at
              FROM gem_prices WHERE league = ? AND gem = ?",
         )
         .bind(league.as_str())
@@ -37,6 +39,37 @@ impl GemPriceRepository for SqliteGemPriceRepository {
         .await
         .map_err(db_err)?;
         row.map(|r| r.into_record(league)).transpose()
+    }
+
+    async fn find_many(
+        &self,
+        league: &League,
+        targets: &[GemTarget],
+    ) -> Result<HashMap<String, GemPriceRecord>, RepoError> {
+        if targets.is_empty() {
+            return Ok(HashMap::new());
+        }
+        // Only numbered placeholders are interpolated; values are bound.
+        let placeholders = (2..targets.len() + 2)
+            .map(|n| format!("?{n}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut query = sqlx::query_as::<_, GemPriceRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT gem, name, known, kind, price_exalted, listings, search_url, icon_url,
+                    fetched_at
+             FROM gem_prices WHERE league = ?1 AND gem IN ({placeholders})"
+        )))
+        .bind(league.as_str());
+        for t in targets {
+            query = query.bind(t.key());
+        }
+        let rows = query.fetch_all(&self.pool).await.map_err(db_err)?;
+        rows.into_iter()
+            .map(|r| {
+                let key = r.gem.clone();
+                r.into_record(league).map(|rec| (key, rec))
+            })
+            .collect()
     }
 
     async fn save(&self, r: &GemPriceRecord) -> Result<(), RepoError> {
@@ -79,6 +112,7 @@ impl GemPriceRepository for SqliteGemPriceRepository {
 
 #[derive(sqlx::FromRow)]
 struct GemPriceRow {
+    gem: String,
     name: String,
     known: bool,
     kind: Option<String>,

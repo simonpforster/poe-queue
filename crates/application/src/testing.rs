@@ -387,6 +387,20 @@ impl QueueRepository for MemQueues {
             .cloned()
             .collect())
     }
+    async fn find_entry(
+        &self,
+        group_id: &GroupId,
+        entry: &QueueItemId,
+    ) -> Result<Option<QueueItem>, RepoError> {
+        self.calls.hit();
+        Ok(self
+            .entries
+            .lock()
+            .unwrap()
+            .get(entry)
+            .filter(|e| e.group_id() == group_id)
+            .cloned())
+    }
     async fn save(&self, queue: &GroupQueue) -> Result<(), RepoError> {
         self.calls.hit();
         let mut map = self.entries.lock().unwrap();
@@ -545,6 +559,21 @@ impl GemPriceRepository for MemGemPrices {
             .get(&(league.clone(), target.key()))
             .cloned())
     }
+    async fn find_many(
+        &self,
+        league: &League,
+        targets: &[GemTarget],
+    ) -> Result<HashMap<String, GemPriceRecord>, RepoError> {
+        self.calls.hit();
+        let records = self.records.lock().unwrap();
+        Ok(targets
+            .iter()
+            .filter_map(|t| {
+                let r = records.get(&(league.clone(), t.key()))?;
+                Some((t.key(), r.clone()))
+            })
+            .collect())
+    }
     async fn save(&self, r: &GemPriceRecord) -> Result<(), RepoError> {
         self.calls.hit();
         self.records
@@ -577,6 +606,17 @@ impl TradeLinkPriceRepository for MemLinkPrices {
     ) -> Result<Option<TradeLinkPriceRecord>, RepoError> {
         self.calls.hit();
         Ok(self.records.lock().unwrap().get(link).cloned())
+    }
+    async fn find_many(
+        &self,
+        links: &[TradeSearchLink],
+    ) -> Result<HashMap<TradeSearchLink, TradeLinkPriceRecord>, RepoError> {
+        self.calls.hit();
+        let records = self.records.lock().unwrap();
+        Ok(links
+            .iter()
+            .filter_map(|l| Some((l.clone(), records.get(l)?.clone())))
+            .collect())
     }
     async fn save(&self, r: &TradeLinkPriceRecord) -> Result<(), RepoError> {
         self.calls.hit();

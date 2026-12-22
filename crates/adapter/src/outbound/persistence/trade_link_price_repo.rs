@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use sqlx::SqlitePool;
 
@@ -26,15 +28,9 @@ impl TradeLinkPriceRepository for SqliteTradeLinkPriceRepository {
         &self,
         link: &TradeSearchLink,
     ) -> Result<Option<TradeLinkPriceRecord>, RepoError> {
-        let row: Option<(
-            String,
-            Option<f64>,
-            i64,
-            Option<String>,
-            Option<String>,
-            String,
-        )> = sqlx::query_as(
-            "SELECT outcome, price_exalted, listings, icon_url, unique_name, fetched_at
+        let row = sqlx::query_as::<_, LinkRow>(
+            "SELECT league, search_id, outcome, price_exalted, listings, icon_url, unique_name,
+                    fetched_at
              FROM trade_link_prices WHERE league = ? AND search_id = ?",
         )
         .bind(link.league().as_str())
@@ -42,21 +38,41 @@ impl TradeLinkPriceRepository for SqliteTradeLinkPriceRepository {
         .fetch_optional(&self.pool)
         .await
         .map_err(db_err)?;
-        let Some((outcome, price_exalted, listings, icon_url, unique_name, fetched_at)) = row
-        else {
-            return Ok(None);
-        };
-        let outcome = LinkSearchOutcome::parse(&outcome)
-            .ok_or_else(|| RepoError::Database(format!("unknown outcome {outcome:?}")))?;
-        Ok(Some(TradeLinkPriceRecord {
-            link: link.clone(),
-            outcome,
-            price_exalted,
-            listings: u32::try_from(listings).unwrap_or(0),
-            icon: icon_url.as_deref().and_then(ItemIcon::parse),
-            unique_name,
-            fetched_at: parse_ts(&fetched_at)?,
-        }))
+        row.map(|r| r.into_record(link)).transpose()
+    }
+
+    async fn find_many(
+        &self,
+        links: &[TradeSearchLink],
+    ) -> Result<HashMap<TradeSearchLink, TradeLinkPriceRecord>, RepoError> {
+        if links.is_empty() {
+            return Ok(HashMap::new());
+        }
+        // Only numbered placeholders are interpolated; values are bound.
+        let pairs = (0..links.len())
+            .map(|n| format!("(?{},?{})", 2 * n + 1, 2 * n + 2))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut query = sqlx::query_as::<_, LinkRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT league, search_id, outcome, price_exalted, listings, icon_url, unique_name,
+                    fetched_at
+             FROM trade_link_prices WHERE (league, search_id) IN (VALUES {pairs})"
+        )));
+        for l in links {
+            query = query.bind(l.league().as_str()).bind(l.search_id());
+        }
+        let rows = query.fetch_all(&self.pool).await.map_err(db_err)?;
+        let mut found = HashMap::new();
+        for row in rows {
+            let Some(link) = links
+                .iter()
+                .find(|l| l.league().as_str() == row.league && l.search_id() == row.search_id)
+            else {
+                continue;
+            };
+            found.insert(link.clone(), row.into_record(link)?);
+        }
+        Ok(found)
     }
 
     async fn save(&self, r: &TradeLinkPriceRecord) -> Result<(), RepoError> {
@@ -82,5 +98,33 @@ impl TradeLinkPriceRepository for SqliteTradeLinkPriceRepository {
         .await
         .map_err(db_err)?;
         Ok(())
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct LinkRow {
+    league: String,
+    search_id: String,
+    outcome: String,
+    price_exalted: Option<f64>,
+    listings: i64,
+    icon_url: Option<String>,
+    unique_name: Option<String>,
+    fetched_at: String,
+}
+
+impl LinkRow {
+    fn into_record(self, link: &TradeSearchLink) -> Result<TradeLinkPriceRecord, RepoError> {
+        let outcome = LinkSearchOutcome::parse(&self.outcome)
+            .ok_or_else(|| RepoError::Database(format!("unknown outcome {:?}", self.outcome)))?;
+        Ok(TradeLinkPriceRecord {
+            link: link.clone(),
+            outcome,
+            price_exalted: self.price_exalted,
+            listings: u32::try_from(self.listings).unwrap_or(0),
+            icon: self.icon_url.as_deref().and_then(ItemIcon::parse),
+            unique_name: self.unique_name,
+            fetched_at: parse_ts(&self.fetched_at)?,
+        })
     }
 }

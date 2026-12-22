@@ -49,9 +49,12 @@ pub struct TradeLinkPrice {
 
 #[async_trait]
 pub trait PriceTradeLinks: Send + Sync {
-    /// The cached price of a trade link. Never searches, so pages that
-    /// re-render on every change can call it.
-    async fn cached(&self, link: &str) -> Result<TradeLinkPrice, TradeLinkServiceError>;
+    /// The cached prices of trade links, in order, in one query. Never
+    /// searches, so pages that re-render on every change can call it.
+    async fn cached_many(
+        &self,
+        links: &[&str],
+    ) -> Result<Vec<TradeLinkPrice>, TradeLinkServiceError>;
 }
 
 #[async_trait]

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use poe_queue_domain::crafting::gem::{
@@ -83,6 +85,13 @@ pub trait CompareGemCraft: Send + Sync {
         target: &GemTarget,
         lookup: TradeLookup,
     ) -> Result<GemCraftView, CraftServiceError>;
+    /// The same from cached prices only, for many targets in a few queries.
+    /// Keyed by `GemTarget::key`.
+    async fn compare_cached(
+        &self,
+        league: &League,
+        targets: &[GemTarget],
+    ) -> Result<HashMap<String, GemCraftView>, CraftServiceError>;
 }
 
 #[async_trait]

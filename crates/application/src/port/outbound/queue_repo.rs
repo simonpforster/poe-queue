@@ -12,6 +12,12 @@ use super::RepoError;
 pub trait QueueRepository: Send + Sync {
     /// Every queue, staging and purchased entry of the group.
     async fn load(&self, group_id: &GroupId) -> Result<Vec<QueueItem>, RepoError>;
+    /// One entry of the group.
+    async fn find_entry(
+        &self,
+        group_id: &GroupId,
+        entry: &QueueItemId,
+    ) -> Result<Option<QueueItem>, RepoError>;
     /// Persist all entries (batch upsert, including positions) and delete the
     /// aggregate's removed entries, in one transaction. Leaves stored icons
     /// alone: only `remember_icons` writes them, so a save can't undo one.

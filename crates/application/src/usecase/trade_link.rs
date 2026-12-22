@@ -2,6 +2,7 @@
 //! cheapest instant buyout listings of the linked search, cached like 21/20
 //! gem prices (ADR 0011).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -112,24 +113,14 @@ impl TradeLinkPriceUseCase {
     }
 }
 
-#[async_trait]
-impl PriceTradeLinks for TradeLinkPriceUseCase {
-    async fn cached(&self, link: &str) -> Result<TradeLinkPrice, TradeLinkServiceError> {
-        let Ok(link) = TradeSearchLink::parse(link) else {
-            return Ok(TradeLinkPrice {
-                league: None,
-                exalted: None,
-                listings: 0,
-                fetched_at: None,
-                icon: None,
-                category: None,
-                unique_name: None,
-                problem: Some(TradeLinkProblem::NotASearch),
-            });
-        };
-        let record = self.prices.find(&link).await?;
+impl TradeLinkPriceUseCase {
+    fn price_of(
+        &self,
+        link: &TradeSearchLink,
+        record: Option<&TradeLinkPriceRecord>,
+    ) -> TradeLinkPrice {
         let league = link.league().clone();
-        let problem = match record.as_ref().map(|r| r.outcome) {
+        let problem = match record.map(|r| r.outcome) {
             None => Some(TradeLinkProblem::NotSearched),
             Some(LinkSearchOutcome::Priced) => None,
             Some(LinkSearchOutcome::NoListings) => Some(TradeLinkProblem::NoListings),
@@ -138,17 +129,56 @@ impl PriceTradeLinks for TradeLinkPriceUseCase {
                 league: league.clone(),
             }),
         };
-        let exalted = record.as_ref().and_then(|r| r.price_exalted);
-        Ok(TradeLinkPrice {
+        let exalted = record.and_then(|r| r.price_exalted);
+        TradeLinkPrice {
             league: Some(league),
             problem: problem.or(exalted.is_none().then_some(TradeLinkProblem::NoListings)),
             exalted,
-            listings: record.as_ref().map_or(0, |r| r.listings),
-            icon: record.as_ref().and_then(|r| r.icon.clone()),
-            category: self.trade.link_category(&link),
-            unique_name: record.as_ref().and_then(|r| r.unique_name.clone()),
+            listings: record.map_or(0, |r| r.listings),
+            icon: record.and_then(|r| r.icon.clone()),
+            category: self.trade.link_category(link),
+            unique_name: record.and_then(|r| r.unique_name.clone()),
             fetched_at: record.map(|r| r.fetched_at),
-        })
+        }
+    }
+}
+
+#[async_trait]
+impl PriceTradeLinks for TradeLinkPriceUseCase {
+    async fn cached_many(
+        &self,
+        links: &[&str],
+    ) -> Result<Vec<TradeLinkPrice>, TradeLinkServiceError> {
+        let parsed: Vec<Option<TradeSearchLink>> = links
+            .iter()
+            .map(|l| TradeSearchLink::parse(l).ok())
+            .collect();
+        let mut distinct: Vec<TradeSearchLink> = parsed.iter().flatten().cloned().collect();
+        distinct.sort_by(|a, b| {
+            (a.league().as_str(), a.search_id()).cmp(&(b.league().as_str(), b.search_id()))
+        });
+        distinct.dedup();
+        let records = if distinct.is_empty() {
+            HashMap::new()
+        } else {
+            self.prices.find_many(&distinct).await?
+        };
+        Ok(parsed
+            .iter()
+            .map(|link| match link {
+                Some(link) => self.price_of(link, records.get(link)),
+                None => TradeLinkPrice {
+                    league: None,
+                    exalted: None,
+                    listings: 0,
+                    fetched_at: None,
+                    icon: None,
+                    category: None,
+                    unique_name: None,
+                    problem: Some(TradeLinkProblem::NotASearch),
+                },
+            })
+            .collect())
     }
 }
 
@@ -289,6 +319,13 @@ mod tests {
         }
     }
 
+    async fn cached(
+        uc: &TradeLinkPriceUseCase,
+        link: &str,
+    ) -> Result<TradeLinkPrice, TradeLinkServiceError> {
+        Ok(uc.cached_many(&[link]).await?.remove(0))
+    }
+
     struct Fixture {
         uc: TradeLinkPriceUseCase,
         trade: Arc<FakeTrade>,
@@ -356,14 +393,14 @@ mod tests {
     #[tokio::test]
     async fn prices_a_link_at_the_median_of_the_five_cheapest_listings() {
         let f = fixture(false, &[]).await;
-        let before = f.uc.cached(PRICED).await.unwrap();
+        let before = cached(&f.uc, PRICED).await.unwrap();
         assert_eq!(before.problem, Some(TradeLinkProblem::NotSearched));
         assert_eq!((before.icon, before.unique_name), (None, None));
         assert_eq!(f.searches(), 0, "reading the cache never searches");
 
         assert!(f.uc.refresh_one(PRICED).await.unwrap());
         assert_eq!(f.events.take(), [DomainEvent::PricesRefreshed]);
-        let p = f.uc.cached(PRICED).await.unwrap();
+        let p = cached(&f.uc, PRICED).await.unwrap();
         assert_eq!(p.exalted, Some(900.0));
         assert_eq!(p.listings, 17);
         assert_eq!(p.problem, None);
@@ -409,7 +446,7 @@ mod tests {
             "links that aren't searches are never searched"
         );
         assert_eq!(
-            f.uc.cached(not_search).await.unwrap().problem,
+            cached(&f.uc, not_search).await.unwrap().problem,
             Some(TradeLinkProblem::NotASearch)
         );
 
@@ -425,7 +462,7 @@ mod tests {
         ];
         for (link, problem) in cases {
             assert!(f.uc.refresh_one(&link).await.unwrap(), "{link}");
-            let p = f.uc.cached(&link).await.unwrap();
+            let p = cached(&f.uc, &link).await.unwrap();
             assert_eq!((p.exalted, p.problem), (None, Some(problem)), "{link}");
         }
         assert!(
@@ -442,7 +479,7 @@ mod tests {
         let f = fixture(false, &[]).await;
         let elsewhere = url("Standard", "priced");
         assert!(f.uc.refresh_one(&elsewhere).await.unwrap());
-        let p = f.uc.cached(&elsewhere).await.unwrap();
+        let p = cached(&f.uc, &elsewhere).await.unwrap();
         assert_eq!(p.exalted, None, "no Standard prices to convert with");
         assert_eq!(
             p.problem,
@@ -458,7 +495,7 @@ mod tests {
         assert!(!f.uc.refresh_one(PRICED).await.unwrap());
         assert!(f.events.take().is_empty());
         assert_eq!(
-            f.uc.cached(PRICED).await.unwrap().problem,
+            cached(&f.uc, PRICED).await.unwrap().problem,
             Some(TradeLinkProblem::NotSearched),
             "rate limits aren't stored"
         );

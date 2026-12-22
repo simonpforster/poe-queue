@@ -1,19 +1,21 @@
 //! Craft versus buy for 21/20 gems (ADR 0011): craft inputs from the price
 //! catalogue, the buy price from cached trade searches.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use poe_queue_domain::crafting::gem::{
-    typical_buy_price, CorruptionRecipe, CraftInputPrices, GemTarget, Verdict,
+    typical_buy_price, CorruptionRecipe, CraftInputPrices, GemKind, GemTarget, Verdict,
 };
 use poe_queue_domain::event::DomainEvent;
+use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::league::League;
 use tracing::{info, warn};
 
 use super::entry_icon::remember_found;
-use super::item::divine_rate;
+use super::item::DIVINE_API_ID;
 use super::trade_pricing::{self, asking_exalted, is_fresh, CachedSearch};
 use crate::port::inbound::crafting::{
     BuyPrice, CompareGemCraft, CraftInput, CraftServiceError, GemCraftView, RefreshGemPrices,
@@ -71,21 +73,6 @@ impl GemCraftUseCase {
         }
     }
 
-    async fn unit_price(
-        &self,
-        league: &League,
-        api_id: &str,
-    ) -> Result<Option<(String, f64)>, RepoError> {
-        Ok(self
-            .items
-            .find_by_api_id(league, api_id)
-            .await?
-            .and_then(|i| {
-                let price = i.current_price().map(|p| p.amount).filter(|p| *p > 0.0)?;
-                Some((i.name().to_string(), price))
-            }))
-    }
-
     /// Search trade without storing the result. An unknown gem gives a record
     /// that says so.
     async fn search(
@@ -140,11 +127,29 @@ impl GemCraftUseCase {
         Ok(())
     }
 
-    async fn inputs(
+    /// The catalogue prices a craft needs, in one query.
+    async fn load_prices(&self, league: &League) -> Result<CraftPrices, RepoError> {
+        let r = self.recipe;
+        let mut wanted = vec![
+            DIVINE_API_ID.to_string(),
+            GEMCUTTERS_PRISM.to_string(),
+            PERFECT_JEWELLERS_ORB.to_string(),
+            VAAL_ORB.to_string(),
+        ];
+        for kind in [GemKind::Skill, GemKind::Spirit] {
+            wanted.push(kind.uncut_api_id(r.base_level));
+            wanted.push(kind.uncut_api_id(r.final_level));
+        }
+        Ok(CraftPrices(
+            self.items.find_by_api_ids(league, &wanted).await?,
+        ))
+    }
+
+    fn inputs(
         &self,
-        league: &League,
+        prices: &CraftPrices,
         record: Option<&GemPriceRecord>,
-    ) -> Result<(Vec<CraftInput>, Option<CraftInputPrices>), RepoError> {
+    ) -> (Vec<CraftInput>, Option<CraftInputPrices>) {
         let kind = record.and_then(|r| r.kind).unwrap_or_default();
         let r = self.recipe;
         let attempts = 1.0 / r.success_chance;
@@ -157,7 +162,7 @@ impl GemCraftUseCase {
         ];
         let mut inputs = Vec::with_capacity(wanted.len());
         for (api_id, quantity) in wanted {
-            let found = self.unit_price(league, &api_id).await?;
+            let found = prices.unit(&api_id);
             inputs.push(CraftInput {
                 name: found.as_ref().map(|(n, _)| n.clone()).unwrap_or(api_id),
                 quantity,
@@ -174,7 +179,76 @@ impl GemCraftUseCase {
                 final_gem: unit(4)?,
             })
         })();
-        Ok((inputs, prices))
+        (inputs, prices)
+    }
+
+    /// `search_problem` is why a search just now failed, if one did.
+    fn view(
+        &self,
+        league: &League,
+        target: &GemTarget,
+        record: Option<&GemPriceRecord>,
+        search_problem: Option<TradeProblem>,
+        prices: &CraftPrices,
+    ) -> GemCraftView {
+        let problem = search_problem.or(match record {
+            None => Some(TradeProblem::NotSearched),
+            Some(r) if !r.known => Some(TradeProblem::UnknownGem),
+            Some(r) if r.price_exalted.is_none() => Some(TradeProblem::NoListings),
+            Some(_) => None,
+        });
+        let rate = prices.divine_rate();
+        let (inputs, input_prices) = self.inputs(prices, record);
+        let estimate = input_prices.map(|p| self.recipe.estimate(&p));
+        let buy = record.and_then(|r| {
+            r.price_exalted.map(|exalted| BuyPrice {
+                exalted,
+                divine: rate.map(|d| exalted / d),
+                listings: r.listings,
+                fetched_at: r.fetched_at,
+            })
+        });
+        let verdict = estimate
+            .zip(buy.as_ref())
+            .map(|(e, b)| Verdict::compare(e.expected_cost, b.exalted));
+        GemCraftView {
+            league: league.clone(),
+            target: record
+                .filter(|r| r.known)
+                .map(|r| r.target.clone())
+                .unwrap_or_else(|| target.clone()),
+            kind: record.and_then(|r| r.kind).unwrap_or_default(),
+            recipe: self.recipe,
+            inputs,
+            estimate,
+            divine_rate: rate,
+            buy,
+            search_url: record
+                .map(|r| r.search_url.clone())
+                .filter(|u| !u.is_empty()),
+            icon: record.and_then(|r| r.icon.clone()),
+            problem,
+            verdict,
+        }
+    }
+}
+
+/// Catalogue items by `api_id` in one league.
+struct CraftPrices(HashMap<String, PoeItem>);
+
+impl CraftPrices {
+    fn price(item: &PoeItem) -> Option<f64> {
+        item.current_price().map(|p| p.amount).filter(|p| *p > 0.0)
+    }
+
+    /// Exalted per divine.
+    fn divine_rate(&self) -> Option<f64> {
+        self.0.get(DIVINE_API_ID).and_then(Self::price)
+    }
+
+    fn unit(&self, api_id: &str) -> Option<(String, f64)> {
+        let item = self.0.get(api_id)?;
+        Some((item.name().to_string(), Self::price(item)?))
     }
 }
 
@@ -212,48 +286,27 @@ impl CompareGemCraft for GemCraftUseCase {
                 }
             }
         }
-        let problem = problem.or(match &record {
-            None => Some(TradeProblem::NotSearched),
-            Some(r) if !r.known => Some(TradeProblem::UnknownGem),
-            Some(r) if r.price_exalted.is_none() => Some(TradeProblem::NoListings),
-            Some(_) => None,
-        });
+        let prices = self.load_prices(league).await?;
+        Ok(self.view(league, target, record.as_ref(), problem, &prices))
+    }
 
-        let rate = divine_rate(self.items.as_ref(), league).await?;
-        let (inputs, prices) = self.inputs(league, record.as_ref()).await?;
-        let estimate = prices.map(|p| self.recipe.estimate(&p));
-        let buy = record.as_ref().and_then(|r| {
-            r.price_exalted.map(|exalted| BuyPrice {
-                exalted,
-                divine: rate.map(|d| exalted / d),
-                listings: r.listings,
-                fetched_at: r.fetched_at,
+    async fn compare_cached(
+        &self,
+        league: &League,
+        targets: &[GemTarget],
+    ) -> Result<HashMap<String, GemCraftView>, CraftServiceError> {
+        if targets.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let records = self.gem_prices.find_many(league, targets).await?;
+        let prices = self.load_prices(league).await?;
+        Ok(targets
+            .iter()
+            .map(|t| {
+                let view = self.view(league, t, records.get(&t.key()), None, &prices);
+                (t.key(), view)
             })
-        });
-        let verdict = estimate
-            .zip(buy.as_ref())
-            .map(|(e, b)| Verdict::compare(e.expected_cost, b.exalted));
-        Ok(GemCraftView {
-            league: league.clone(),
-            target: record
-                .as_ref()
-                .filter(|r| r.known)
-                .map(|r| r.target.clone())
-                .unwrap_or_else(|| target.clone()),
-            kind: record.as_ref().and_then(|r| r.kind).unwrap_or_default(),
-            recipe: self.recipe,
-            inputs,
-            estimate,
-            divine_rate: rate,
-            buy,
-            search_url: record
-                .as_ref()
-                .map(|r| r.search_url.clone())
-                .filter(|u| !u.is_empty()),
-            icon: record.as_ref().and_then(|r| r.icon.clone()),
-            problem,
-            verdict,
-        })
+            .collect())
     }
 }
 
