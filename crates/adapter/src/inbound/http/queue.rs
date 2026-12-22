@@ -112,6 +112,7 @@ impl From<ItemView> for AddResultRow {
 }
 
 impl BoardRows {
+    #[must_use]
     pub fn from_view(view: BoardView, error: Option<String>) -> Self {
         let group_id = view.group_id.as_uuid().to_string();
         let rows = |entries: Vec<EntryView>| -> Vec<EntryRow> {
@@ -157,10 +158,7 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
             ValueSource::TradeLink => format!(
                 "{}, the median of the 5 cheapest instant buyout listings{}",
                 exact_price(v.exalted),
-                e.trade_price
-                    .as_ref()
-                    .map(listings_on_link)
-                    .unwrap_or_default()
+                e.trade_price.as_ref().map_or_default(listings_on_link)
             ),
             ValueSource::Catalogue => exact_price(v.exalted),
             ValueSource::Market => format!("{}, from trade listings", exact_price(v.exalted)),
@@ -195,11 +193,7 @@ fn listed_name(e: &EntryView) -> Option<String> {
 
 /// " of the N on the trade link", for the price's hover text.
 fn listings_on_link(p: &TradeLinkPrice) -> String {
-    let league = p
-        .league
-        .as_ref()
-        .map(|l| format!(" in {l}"))
-        .unwrap_or_default();
+    let league = p.league.as_ref().map_or_default(|l| format!(" in {l}"));
     format!(" of the {} on the trade link{league}", p.listings)
 }
 

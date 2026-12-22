@@ -110,7 +110,10 @@ mod tests {
     fn oversized_queries_are_refused() {
         use std::io::Write;
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
-        let big = format!("{{\"type\":\"{}\"}}", "a".repeat(MAX_QUERY_BYTES as usize));
+        let big = format!(
+            "{{\"type\":\"{}\"}}",
+            "a".repeat(usize::try_from(MAX_QUERY_BYTES).unwrap())
+        );
         gz.write_all(big.as_bytes()).unwrap();
         let id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(gz.finish().unwrap());
         assert_eq!(decode_search_id(&id), None);

@@ -104,6 +104,10 @@ pub async fn auth_optional(session: Session, mut req: Request, next: Next) -> Re
 }
 
 /// Log `user` in. On an error nobody is logged in, and the response must say so.
+///
+/// # Errors
+///
+/// Returns an [`AppError`] when the session can't be rotated or saved.
 pub async fn set_session_user(session: &Session, user: &AuthenticatedUser) -> Result<(), AppError> {
     let store_user = async {
         // Rotate the session id on login to prevent session fixation.

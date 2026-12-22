@@ -18,6 +18,7 @@ pub struct SqliteTradeLinkPriceRepository {
 }
 
 impl SqliteTradeLinkPriceRepository {
+    #[must_use]
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
@@ -38,7 +39,7 @@ impl TradeLinkPriceRepository for SqliteTradeLinkPriceRepository {
         .bind(link.search_id())
         .fetch_optional(&self.pool)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| db_err(&e))?;
         row.map(|r| r.into_record(link)).transpose()
     }
 
@@ -62,7 +63,7 @@ impl TradeLinkPriceRepository for SqliteTradeLinkPriceRepository {
         for l in links {
             query = query.bind(l.league().as_str()).bind(l.search_id());
         }
-        let rows = query.fetch_all(&self.pool).await.map_err(db_err)?;
+        let rows = query.fetch_all(&self.pool).await.map_err(|e| db_err(&e))?;
         let mut found = HashMap::new();
         for row in rows {
             let Some(link) = links
@@ -97,7 +98,7 @@ impl TradeLinkPriceRepository for SqliteTradeLinkPriceRepository {
         .bind(to_db_string(r.fetched_at))
         .execute(&self.pool)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| db_err(&e))?;
         Ok(())
     }
 }

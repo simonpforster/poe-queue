@@ -12,6 +12,7 @@ impl IntoResponse for AppError {
     }
 }
 
+#[must_use]
 pub fn group_error_status(err: &GroupServiceError) -> StatusCode {
     match err {
         GroupServiceError::NotFound => StatusCode::NOT_FOUND,

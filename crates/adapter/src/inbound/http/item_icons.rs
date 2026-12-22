@@ -5,6 +5,7 @@ use super::assets;
 use poe_queue_domain::item::category::ItemCategory;
 
 /// The `<use>` target for a category's icon; the placeholder for `None`.
+#[must_use]
 pub fn icon_ref(category: Option<ItemCategory>) -> String {
     format!("{}#{}", assets::url("item-icons.svg"), symbol(category))
 }

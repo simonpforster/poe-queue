@@ -13,6 +13,9 @@ path = "src/lib.rs"
 name = "poe-queue"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 poe-queue-domain = { path = "../domain" }
 poe-queue-application = { path = "../application" }

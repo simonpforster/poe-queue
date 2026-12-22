@@ -298,8 +298,7 @@ pub fn location(res: &Response) -> String {
 pub fn content_type(res: &Response) -> String {
     res.headers()
         .get(CONTENT_TYPE)
-        .map(|v| v.to_str().unwrap().to_string())
-        .unwrap_or_default()
+        .map_or_default(|v| v.to_str().unwrap().to_string())
 }
 
 /// The text between the first `start` and the next `end` after it.
@@ -327,9 +326,9 @@ pub async fn next_push(ws: &mut Socket) -> Pushed {
         match msg {
             Some(Ok(Message::Text(t))) => return Pushed::Html(t.to_string()),
             Some(Ok(Message::Close(frame))) => {
-                return Pushed::Closed(frame.map(|f| u16::from(f.code)).unwrap_or(1005));
+                return Pushed::Closed(frame.map_or(1005, |f| u16::from(f.code)));
             }
-            Some(Ok(_)) => continue, // pings
+            Some(Ok(_)) => {} // pings
             other => panic!("socket ended: {other:?}"),
         }
     }
@@ -338,6 +337,6 @@ pub async fn next_push(ws: &mut Socket) -> Pushed {
 pub async fn next_html(ws: &mut Socket) -> String {
     match next_push(ws).await {
         Pushed::Html(h) => h,
-        other => panic!("expected HTML, got {other:?}"),
+        other @ Pushed::Closed(_) => panic!("expected HTML, got {other:?}"),
     }
 }

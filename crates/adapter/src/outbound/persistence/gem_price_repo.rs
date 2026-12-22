@@ -17,6 +17,7 @@ pub struct SqliteGemPriceRepository {
 }
 
 impl SqliteGemPriceRepository {
+    #[must_use]
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
@@ -37,7 +38,7 @@ impl GemPriceRepository for SqliteGemPriceRepository {
         .bind(target.key())
         .fetch_optional(&self.pool)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| db_err(&e))?;
         row.map(|r| r.into_record(league)).transpose()
     }
 
@@ -63,7 +64,7 @@ impl GemPriceRepository for SqliteGemPriceRepository {
         for t in targets {
             query = query.bind(t.key());
         }
-        let rows = query.fetch_all(&self.pool).await.map_err(db_err)?;
+        let rows = query.fetch_all(&self.pool).await.map_err(|e| db_err(&e))?;
         rows.into_iter()
             .map(|r| {
                 let key = r.gem.clone();
@@ -96,7 +97,7 @@ impl GemPriceRepository for SqliteGemPriceRepository {
         .bind(to_db_string(r.fetched_at))
         .execute(&self.pool)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| db_err(&e))?;
         Ok(())
     }
 
@@ -105,7 +106,7 @@ impl GemPriceRepository for SqliteGemPriceRepository {
             .bind(to_db_string(cutoff))
             .execute(&self.pool)
             .await
-            .map_err(db_err)?;
+            .map_err(|e| db_err(&e))?;
         Ok(())
     }
 }

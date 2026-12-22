@@ -67,13 +67,16 @@ fn version_of(body: &str) -> String {
         })
 }
 
-/// The versioned URL of a file in `static/`. Panics if it isn't in `SOURCES`.
+/// The versioned URL of a file in `static/`.
+///
+/// # Panics
+///
+/// Panics if `name` isn't in `SOURCES`: a template names a file that isn't served.
 pub fn url(name: &str) -> &'static str {
-    ASSETS
-        .iter()
-        .find(|a| a.name == name)
-        .map(|a| a.url.as_str())
-        .unwrap_or_else(|| panic!("{name} is missing from SOURCES"))
+    ASSETS.iter().find(|a| a.name == name).map_or_else(
+        || panic!("{name} is missing from SOURCES"),
+        |a| a.url.as_str(),
+    )
 }
 
 /// `GET /static/{name}`

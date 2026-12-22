@@ -5,6 +5,7 @@
 mod support;
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
 use futures_util::SinkExt;
 use reqwest::StatusCode;
@@ -12,7 +13,7 @@ use reqwest::header::{HeaderMap, HeaderValue};
 use support::{TestApp, User, Via, location, next_html, session_cookie, spawn, spawn_with};
 use tokio_tungstenite::tungstenite::Message;
 
-/// A small deterministic generator (SplitMix64), so failures replay.
+/// A small deterministic generator (`SplitMix64`), so failures replay.
 struct Rng(u64);
 
 impl Rng {
@@ -33,7 +34,7 @@ impl Rng {
     }
 
     fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
+        usize::try_from(self.next() % u64::try_from(n).unwrap()).unwrap()
     }
 
     fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
@@ -75,7 +76,7 @@ impl Rng {
             1 => self
                 .pick(&["a", "神", "\0", "<zq>"])
                 .repeat(1 + self.below(3000)),
-            _ => (0..1 + self.below(4)).map(|_| self.pick(PIECES)).collect(),
+            _ => (0..=self.below(4)).map(|_| self.pick(PIECES)).collect(),
         }
     }
 
@@ -177,7 +178,9 @@ async fn assert_positions(app: &TestApp, group: &str) {
         .filter(|r| r.0 == "queued")
         .map(|r| r.1)
         .collect();
-    let want: Vec<_> = (0..queued.len() as i64).map(Some).collect();
+    let want: Vec<_> = (0..i64::try_from(queued.len()).unwrap())
+        .map(Some)
+        .collect();
     assert_eq!(queued, want);
     assert!(rows.iter().all(|r| r.0 == "queued" || r.1.is_none()));
 }
@@ -290,8 +293,10 @@ async fn odd_paths_queries_and_bodies_are_client_errors() {
             .text()
             .bytes()
             .take(4000)
-            .map(|b| format!("%{b:02X}"))
-            .collect();
+            .fold(String::new(), |mut out, b| {
+                let _ = write!(out, "%{b:02X}");
+                out
+            });
         let path = match rng.below(9) {
             0 => format!("/groups/{t}"),
             1 => format!("/invite/{t}"),
@@ -309,7 +314,9 @@ async fn odd_paths_queries_and_bodies_are_client_errors() {
         )
         .await;
 
-        let body: Vec<u8> = (0..rng.below(200)).map(|_| rng.next() as u8).collect();
+        let body: Vec<u8> = (0..rng.below(200))
+            .map(|_| rng.next().to_le_bytes()[0])
+            .collect();
         let to = rng.pick(&["/login", "/register", "/groups", "/groups/join", "/logout"]);
         let kind = rng.pick(&[
             "application/x-www-form-urlencoded",
@@ -325,6 +332,32 @@ async fn odd_paths_queries_and_bodies_are_client_errors() {
             .unwrap();
         assert_clean(res, &format!("#{i} POST {to} junk")).await;
     }
+}
+
+type Snapshot = (
+    Vec<(String, String, String, String)>,
+    Vec<(String, String, String)>,
+    Vec<(String, String, Option<String>, String)>,
+);
+
+/// Every row a stranger's request could change.
+async fn snapshot(app: &TestApp) -> Snapshot {
+    let groups: Vec<(String, String, String, String)> =
+        sqlx::query_as("SELECT id, visibility, invite_code, league FROM groups ORDER BY id")
+            .fetch_all(&app.db)
+            .await
+            .unwrap();
+    let members: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT group_id, user_id, role FROM group_members ORDER BY 1, 2")
+            .fetch_all(&app.db)
+            .await
+            .unwrap();
+    let items: Vec<(String, String, Option<String>, String)> =
+        sqlx::query_as("SELECT id, group_id, custom_name, status FROM queue_items ORDER BY id")
+            .fetch_all(&app.db)
+            .await
+            .unwrap();
+    (groups, members, items)
 }
 
 /// Everything that only members, or only the owner, may do.
@@ -347,24 +380,6 @@ async fn outsiders_change_nothing_in_any_group() {
     .fetch_one(&app.db)
     .await
     .unwrap();
-    let state = || async {
-        let groups: Vec<(String, String, String, String)> =
-            sqlx::query_as("SELECT id, visibility, invite_code, league FROM groups ORDER BY id")
-                .fetch_all(&app.db)
-                .await
-                .unwrap();
-        let members: Vec<(String, String, String)> =
-            sqlx::query_as("SELECT group_id, user_id, role FROM group_members ORDER BY 1, 2")
-                .fetch_all(&app.db)
-                .await
-                .unwrap();
-        let items: Vec<(String, String, Option<String>, String)> =
-            sqlx::query_as("SELECT id, group_id, custom_name, status FROM queue_items ORDER BY id")
-                .fetch_all(&app.db)
-                .await
-                .unwrap();
-        (groups, members, items)
-    };
     let owner_only = ["visibility", "league", "invite/regenerate", "delete"]
         .map(String::from)
         .into_iter()
@@ -390,7 +405,7 @@ async fn outsiders_change_nothing_in_any_group() {
             )
             .await;
         }
-        let before = state().await;
+        let before = snapshot(&app).await;
         for action in owner_only.clone().chain(member.clone()) {
             for who in [None, Some(&eve)] {
                 let res = app
@@ -437,27 +452,30 @@ async fn outsiders_change_nothing_in_any_group() {
                 .status(),
             StatusCode::NOT_FOUND
         );
-        assert_eq!(state().await, before);
+        assert_eq!(snapshot(&app).await, before);
         if !public {
-            for p in [
-                "",
-                "/activity",
-                "/purchased",
-                "/ws",
-                &format!("/entries/{entry}/edit"),
-            ] {
-                for who in [None, Some(&eve)] {
-                    let res = app.get(&format!("/groups/{group}{p}"), who).await;
-                    assert!(
-                        !res.status().is_success()
-                            && !res.text().await.unwrap().contains("Secret belt"),
-                        "{p}"
-                    );
-                }
-            }
-            assert!(app.connect_ws(&group, Some(&eve), None).await.is_err());
+            private_group_is_unreadable(&app, &group, &entry, &eve).await;
         }
     }
+}
+
+async fn private_group_is_unreadable(app: &TestApp, group: &str, entry: &str, eve: &User) {
+    for p in [
+        "",
+        "/activity",
+        "/purchased",
+        "/ws",
+        &format!("/entries/{entry}/edit"),
+    ] {
+        for who in [None, Some(eve)] {
+            let res = app.get(&format!("/groups/{group}{p}"), who).await;
+            assert!(
+                !res.status().is_success() && !res.text().await.unwrap().contains("Secret belt"),
+                "{p}"
+            );
+        }
+    }
+    assert!(app.connect_ws(group, Some(eve), None).await.is_err());
 }
 
 #[tokio::test]
@@ -510,7 +528,9 @@ async fn junk_socket_frames_are_ignored() {
     next_html(&mut ws).await;
     let mut rng = Rng::new(3);
     for _ in 0..iterations() {
-        let bytes: Vec<u8> = (0..rng.below(2000)).map(|_| rng.next() as u8).collect();
+        let bytes: Vec<u8> = (0..rng.below(2000))
+            .map(|_| rng.next().to_le_bytes()[0])
+            .collect();
         let msg = match rng.below(3) {
             0 => Message::Text(rng.text().into()),
             1 => Message::Ping(bytes.into_iter().take(125).collect::<Vec<_>>().into()),

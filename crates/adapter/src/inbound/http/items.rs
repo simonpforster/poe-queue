@@ -86,7 +86,8 @@ pub enum Currency {
 }
 
 impl Currency {
-    /// Icon from the PoE CDN, the same host as the item icons.
+    /// Icon from the `PoE` CDN, the same host as the item icons.
+    #[must_use]
     pub fn icon(&self) -> &'static str {
         match self {
             Currency::Divine => {
@@ -99,6 +100,7 @@ impl Currency {
     }
 
     /// Spoken by screen readers and shown if the icon fails to load.
+    #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
             Currency::Divine => "divine",
@@ -115,10 +117,12 @@ pub struct PriceTag {
 }
 
 impl PriceTag {
+    #[must_use]
     pub fn icon(&self) -> &'static str {
         self.currency.icon()
     }
 
+    #[must_use]
     pub fn name(&self) -> &'static str {
         self.currency.name()
     }
@@ -204,6 +208,10 @@ impl From<ItemServiceError> for AppError {
 
 /// `GET /items?q=` renders the full page, or only the results fragment when
 /// requested by fixi (`FX-Request` header).
+///
+/// # Errors
+///
+/// Returns an [`AppError`] when the search or rendering fails.
 pub async fn search_items(
     State(state): State<AppState>,
     user: Option<Extension<AuthenticatedUser>>,

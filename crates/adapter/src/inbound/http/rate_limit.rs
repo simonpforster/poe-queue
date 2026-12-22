@@ -23,6 +23,7 @@ pub struct RateLimiter {
 }
 
 impl RateLimiter {
+    #[must_use]
     pub fn new(limit: usize, window: Duration) -> Self {
         Self {
             limit,
@@ -34,13 +35,20 @@ impl RateLimiter {
     /// Count a hit now, before the work it limits, so parallel requests can't
     /// all pass on the same allowance. `Err(wait)` when the key has used its
     /// allowance; `wait` is how long until the oldest hit leaves the window.
+    ///
+    /// # Errors
+    ///
+    /// Returns the wait when the key has used its allowance.
     pub fn reserve(&self, key: &str) -> Result<Hit, Duration> {
         self.reserve_at(key, Instant::now())
     }
 
     /// Take back a hit that turned out not to count.
     pub fn release(&self, key: &str, hit: Hit) {
-        let mut map = self.hits.lock().expect("rate limit lock");
+        let mut map = self
+            .hits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(hits) = map.get_mut(key) else {
             return;
         };
@@ -53,7 +61,10 @@ impl RateLimiter {
     }
 
     pub fn clear(&self, key: &str) {
-        self.hits.lock().expect("rate limit lock").remove(key);
+        self.hits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(key);
     }
 
     /// Forget keys whose hits have all expired, so memory tracks recent
@@ -62,18 +73,23 @@ impl RateLimiter {
         let now = Instant::now();
         self.hits
             .lock()
-            .expect("rate limit lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|_, hits| hits.back().is_some_and(|t| now - *t < self.window));
     }
 
     fn reserve_at(&self, key: &str, now: Instant) -> Result<Hit, Duration> {
-        let mut map = self.hits.lock().expect("rate limit lock");
+        let mut map = self
+            .hits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let hits = map.entry(key.to_string()).or_default();
         while hits.front().is_some_and(|t| now - *t >= self.window) {
             hits.pop_front();
         }
         match hits.front() {
-            Some(oldest) if hits.len() >= self.limit => Err(self.window - (now - *oldest)),
+            Some(oldest) if hits.len() >= self.limit => {
+                Err(self.window.checked_sub(now - *oldest).unwrap())
+            }
             _ => {
                 hits.push_back(now);
                 Ok(Hit(now))
@@ -89,6 +105,7 @@ pub struct Hit(Instant);
 /// The key an address is limited under. An IPv6 customer usually gets a whole
 /// /64, so it is the prefix that counts: otherwise one host has billions of
 /// addresses to spend.
+#[must_use]
 pub fn rate_key(ip: IpAddr) -> String {
     match ip {
         IpAddr::V4(v4) => v4.to_string(),
@@ -121,6 +138,7 @@ pub struct AuthLimits {
 }
 
 impl AuthLimits {
+    #[must_use]
     pub fn new() -> Self {
         const MINUTE: Duration = Duration::from_secs(60);
         Self {
@@ -131,6 +149,10 @@ impl AuthLimits {
     }
 
     /// Count a login against both limits until its outcome is known.
+    ///
+    /// # Errors
+    ///
+    /// Returns the longer wait when either limit is used up.
     pub fn reserve_login(&self, ip: IpAddr, email: &str) -> Result<LoginAttempt<'_>, Duration> {
         let ip_key = rate_key(ip);
         // Cut to what a valid email can hold, as keys stay in memory.
@@ -207,20 +229,21 @@ pub struct ClientIp(pub IpAddr);
 impl FromRequestParts<AppState> for ClientIp {
     type Rejection = std::convert::Infallible;
 
-    async fn from_request_parts(
+    fn from_request_parts(
         parts: &mut Parts,
         state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
+    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
         let peer = parts
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
-            .map(|ConnectInfo(addr)| addr.ip())
-            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-        Ok(ClientIp(client_ip(
+            .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |ConnectInfo(addr)| {
+                addr.ip()
+            });
+        std::future::ready(Ok(ClientIp(client_ip(
             peer,
             &parts.headers,
             state.trusted_proxy_hops,
-        )))
+        ))))
     }
 }
 
@@ -242,6 +265,7 @@ fn client_ip(peer: IpAddr, headers: &HeaderMap, hops: usize) -> IpAddr {
 }
 
 /// "Try again in N minutes" text for a wait.
+#[must_use]
 pub fn retry_message(wait: Duration) -> String {
     let minutes = wait.as_secs().div_ceil(60).max(1);
     let unit = if minutes == 1 { "minute" } else { "minutes" };

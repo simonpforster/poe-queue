@@ -15,6 +15,7 @@ pub struct SqliteUserRepository {
 }
 
 impl SqliteUserRepository {
+    #[must_use]
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
@@ -42,7 +43,7 @@ impl UserRepository for SqliteUserRepository {
         .await
         .map_err(|e| match e.as_database_error() {
             Some(db) if db.is_unique_violation() => RepoError::Duplicate,
-            _ => db_err(e),
+            _ => db_err(&e),
         })?;
 
         Ok(())
@@ -57,7 +58,7 @@ impl UserRepository for SqliteUserRepository {
         .bind(email)
         .fetch_optional(&self.pool)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| db_err(&e))?;
 
         row.map(UserRow::into_entity).transpose()
     }
@@ -73,7 +74,7 @@ impl UserRepository for SqliteUserRepository {
         for id in ids {
             query = query.bind(id.as_uuid().to_string());
         }
-        let rows = query.fetch_all(&self.pool).await.map_err(db_err)?;
+        let rows = query.fetch_all(&self.pool).await.map_err(|e| db_err(&e))?;
         rows.into_iter()
             .map(|(id, name)| Ok((UserId::from_uuid(parse_uuid(&id)?), name)))
             .collect()

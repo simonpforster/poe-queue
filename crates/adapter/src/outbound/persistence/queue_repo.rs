@@ -20,6 +20,7 @@ pub struct SqliteQueueRepository {
 }
 
 impl SqliteQueueRepository {
+    #[must_use]
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
@@ -35,7 +36,7 @@ impl QueueRepository for SqliteQueueRepository {
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| db_err(&e))?;
         // Groups from before leagues (league '') get one on startup; skip them.
         Ok(rows
             .into_iter()
@@ -50,7 +51,7 @@ impl QueueRepository for SqliteQueueRepository {
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(db_err)
+        .map_err(|e| db_err(&e))
     }
 
     async fn load(&self, group_id: &GroupId) -> Result<Vec<QueueItem>, RepoError> {
@@ -62,7 +63,7 @@ impl QueueRepository for SqliteQueueRepository {
         .bind(group_id.as_uuid().to_string())
         .fetch_all(&self.pool)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| db_err(&e))?;
         rows.into_iter().map(QueueRow::into_entity).collect()
     }
 
@@ -80,7 +81,7 @@ impl QueueRepository for SqliteQueueRepository {
         .bind(entry.as_uuid().to_string())
         .fetch_optional(&self.pool)
         .await
-        .map_err(db_err)?
+        .map_err(|e| db_err(&e))?
         .map(QueueRow::into_entity)
         .transpose()
     }
@@ -94,7 +95,7 @@ impl QueueRepository for SqliteQueueRepository {
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| db_err(&e))?;
         with_leagues(rows)
     }
 
@@ -114,26 +115,26 @@ impl QueueRepository for SqliteQueueRepository {
         .bind(needle)
         .fetch_all(&self.pool)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| db_err(&e))?;
         with_leagues(rows)
     }
 
     async fn remember_icons(&self, icons: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let mut tx = self.pool.begin().await.map_err(|e| db_err(&e))?;
         for (id, icon) in icons {
             sqlx::query("UPDATE queue_items SET icon_url = ? WHERE id = ?")
                 .bind(icon.as_str())
                 .bind(id.as_uuid().to_string())
                 .execute(&mut *tx)
                 .await
-                .map_err(db_err)?;
+                .map_err(|e| db_err(&e))?;
         }
-        tx.commit().await.map_err(db_err)
+        tx.commit().await.map_err(|e| db_err(&e))
     }
 
     async fn save(&self, queue: &GroupQueue) -> Result<(), RepoError> {
         let group_id = queue.group_id().as_uuid().to_string();
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let mut tx = self.pool.begin().await.map_err(|e| db_err(&e))?;
 
         for id in queue.removed() {
             sqlx::query("DELETE FROM queue_items WHERE id = ? AND group_id = ?")
@@ -141,7 +142,7 @@ impl QueueRepository for SqliteQueueRepository {
                 .bind(&group_id)
                 .execute(&mut *tx)
                 .await
-                .map_err(db_err)?;
+                .map_err(|e| db_err(&e))?;
         }
 
         // Queues are small, so writing every entry is simpler than diffing and
@@ -165,7 +166,10 @@ impl QueueRepository for SqliteQueueRepository {
             .bind(e.poe_item_id().map(|i| i.as_uuid().to_string()))
             .bind(e.custom_name())
             .bind(e.trade_link())
-            .bind(e.position().map(|p| p.as_i32()))
+            .bind(
+                e.position()
+                    .map(poe_queue_domain::queue::value::Position::as_i32),
+            )
             .bind(e.status().to_string())
             .bind(e.added_by().as_uuid().to_string())
             .bind(e.notes())
@@ -173,10 +177,10 @@ impl QueueRepository for SqliteQueueRepository {
             .bind(to_db_string(*e.updated_at()))
             .execute(&mut *tx)
             .await
-            .map_err(db_err)?;
+            .map_err(|e| db_err(&e))?;
         }
 
-        tx.commit().await.map_err(db_err)
+        tx.commit().await.map_err(|e| db_err(&e))
     }
 }
 

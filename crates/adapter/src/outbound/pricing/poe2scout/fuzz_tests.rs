@@ -1,4 +1,4 @@
-//! Malformed and adversarial PoE2 Scout responses.
+//! Malformed and adversarial `PoE2` Scout responses.
 
 use proptest::prelude::*;
 use serde_json::{Value, json};
