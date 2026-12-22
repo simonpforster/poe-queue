@@ -6,8 +6,9 @@ use async_trait::async_trait;
 use rand_core::OsRng;
 use tokio::sync::Semaphore;
 
-use poe_queue_application::port::inbound::auth::AuthError;
-use poe_queue_application::usecase::auth::PasswordHasher as PasswordHasherTrait;
+use poe_queue_application::port::outbound::password_hasher::{
+    HashError, PasswordHasher as PasswordHasherTrait,
+};
 
 /// Verified when there is no account. Its parameters must stay those of
 /// `Argon2::default()`, so it takes as long as a real hash.
@@ -31,21 +32,21 @@ impl Argon2PasswordHasher {
     async fn run<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> Result<T, argon2::password_hash::Error> + Send + 'static,
-    ) -> Result<T, AuthError> {
+    ) -> Result<T, HashError> {
         let slot = self
             .slots
             .clone()
             .acquire_owned()
             .await
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
+            .map_err(|e| HashError::Failed(e.to_string()))?;
         tokio::task::spawn_blocking(move || {
             // Held here, as the work outlives a caller that goes away.
             let _slot = slot;
             work()
         })
         .await
-        .map_err(|e| AuthError::Internal(e.to_string()))?
-        .map_err(|e| AuthError::Internal(e.to_string()))
+        .map_err(|e| HashError::Failed(e.to_string()))?
+        .map_err(|e| HashError::Failed(e.to_string()))
     }
 }
 
@@ -57,7 +58,7 @@ impl Default for Argon2PasswordHasher {
 
 #[async_trait]
 impl PasswordHasherTrait for Argon2PasswordHasher {
-    async fn hash_password(&self, password: &str) -> Result<String, AuthError> {
+    async fn hash_password(&self, password: &str) -> Result<String, HashError> {
         let password = password.to_string();
         self.run(move || {
             let salt = SaltString::generate(&mut OsRng);
@@ -67,7 +68,7 @@ impl PasswordHasherTrait for Argon2PasswordHasher {
         .await
     }
 
-    async fn verify_password(&self, password: &str, hash: Option<&str>) -> Result<bool, AuthError> {
+    async fn verify_password(&self, password: &str, hash: Option<&str>) -> Result<bool, HashError> {
         let password = password.to_string();
         let known = hash.is_some();
         let hash = hash.unwrap_or(DUMMY_HASH).to_string();

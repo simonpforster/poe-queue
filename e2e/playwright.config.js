@@ -5,8 +5,12 @@ const { defineConfig, devices } = require("@playwright/test");
 const os = require("os");
 const path = require("path");
 
-const APP_PORT = 18150;
-const STUB_PORT = 18151;
+// Ports default to a pair derived from this checkout's path, so worktrees
+// (and the pre-push hook) running side by side don't collide. Override with
+// E2E_APP_PORT and E2E_STUB_PORT.
+const slot = [...__dirname].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 1000;
+const APP_PORT = Number(process.env.E2E_APP_PORT || 20000 + slot * 2);
+const STUB_PORT = Number(process.env.E2E_STUB_PORT || 20001 + slot * 2);
 // Set once in the runner process; workers inherit it, so they agree on the path.
 process.env.E2E_RUN ||= String(Date.now());
 const db = path.join(os.tmpdir(), `poe-queue-e2e-${process.env.E2E_RUN}.db`);

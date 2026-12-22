@@ -1,3 +1,4 @@
+use super::is_fixi;
 use askama::Template;
 use axum::extract::{Extension, Query, State};
 use axum::http::HeaderMap;
@@ -215,7 +216,7 @@ pub async fn search_items(
         .map(ItemRow::from)
         .collect();
 
-    if headers.contains_key("fx-request") {
+    if is_fixi(&headers) {
         return Ok(render_template(&ItemResults {
             query,
             results,

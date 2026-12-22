@@ -33,7 +33,7 @@ use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
 use poe_queue_domain::trade::TradeSearchLink;
 
-use super::pricing::poe2scout::encode_path_segment;
+use crate::url::encode_component;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// At least this long between requests, whatever the limits allow.
@@ -227,7 +227,7 @@ impl TradeSearch for PoeTradeClient {
             .gem_name(target.name())
             .await?
             .ok_or(TradeError::UnknownGem)?;
-        let league_path = encode_path_segment(league.as_str());
+        let league_path = encode_component(league.as_str());
         let url = format!("{}/api/trade2/search/poe2/{league_path}", self.base_url);
         let request = self.http.post(&url).json(&search_query(&name));
         let response = self.send(Endpoint::Search, request).await?;
@@ -261,7 +261,7 @@ impl TradeSearch for PoeTradeClient {
 
     async fn link_listings(&self, link: &TradeSearchLink) -> Result<SearchListings, TradeError> {
         let query = decode_search_id(link.search_id()).ok_or(TradeError::SearchExpired)?;
-        let league_path = encode_path_segment(link.league().as_str());
+        let league_path = encode_component(link.league().as_str());
         let url = format!("{}/api/trade2/search/poe2/{league_path}", self.base_url);
         let request = self.http.post(&url).json(&instant_buyout_query(query));
         let response = self.send(Endpoint::Search, request).await?;

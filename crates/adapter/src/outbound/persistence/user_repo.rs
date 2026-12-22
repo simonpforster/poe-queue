@@ -7,6 +7,8 @@ use poe_queue_application::port::outbound::user_repo::{RepoError, UserRepository
 use poe_queue_domain::user::entity::User;
 use poe_queue_domain::user::value::UserId;
 
+use super::{db_err, parse_ts, parse_uuid};
+
 pub struct SqliteUserRepository {
     pool: SqlitePool,
 }
@@ -39,24 +41,10 @@ impl UserRepository for SqliteUserRepository {
         .await
         .map_err(|e| match e.as_database_error() {
             Some(db) if db.is_unique_violation() => RepoError::Duplicate,
-            _ => RepoError::Database(e.to_string()),
+            _ => db_err(e),
         })?;
 
         Ok(())
-    }
-
-    async fn find_by_id(&self, id: &UserId) -> Result<Option<User>, RepoError> {
-        let id_str = id.as_uuid().to_string();
-
-        let row = sqlx::query_as::<_, UserRow>(
-            "SELECT id, email, password_hash, display_name, created_at FROM users WHERE id = ?",
-        )
-        .bind(&id_str)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| RepoError::Database(e.to_string()))?;
-
-        Ok(row.map(|r| r.into_entity()))
     }
 
     async fn find_by_email(&self, email: &str) -> Result<Option<User>, RepoError> {
@@ -68,9 +56,9 @@ impl UserRepository for SqliteUserRepository {
         .bind(email)
         .fetch_optional(&self.pool)
         .await
-        .map_err(|e| RepoError::Database(e.to_string()))?;
+        .map_err(db_err)?;
 
-        Ok(row.map(|r| r.into_entity()))
+        row.map(UserRow::into_entity).transpose()
     }
 
     async fn display_names(&self, ids: &[UserId]) -> Result<HashMap<UserId, String>, RepoError> {
@@ -84,12 +72,9 @@ impl UserRepository for SqliteUserRepository {
         for id in ids {
             query = query.bind(id.as_uuid().to_string());
         }
-        let rows = query
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| RepoError::Database(e.to_string()))?;
+        let rows = query.fetch_all(&self.pool).await.map_err(db_err)?;
         rows.into_iter()
-            .map(|(id, name)| Ok((UserId::from_uuid(super::parse_uuid(&id)?), name)))
+            .map(|(id, name)| Ok((UserId::from_uuid(parse_uuid(&id)?), name)))
             .collect()
     }
 }
@@ -104,17 +89,50 @@ struct UserRow {
 }
 
 impl UserRow {
-    fn into_entity(self) -> User {
-        let uuid = uuid::Uuid::parse_str(&self.id).expect("invalid uuid in database");
-        let created_at = chrono::DateTime::parse_from_rfc3339(&self.created_at)
-            .expect("invalid datetime in database")
-            .with_timezone(&chrono::Utc);
-        User::reconstitute(
-            UserId::from_uuid(uuid),
+    fn into_entity(self) -> Result<User, RepoError> {
+        Ok(User::reconstitute(
+            UserId::from_uuid(parse_uuid(&self.id)?),
             self.email,
             self.password_hash,
             self.display_name,
-            created_at,
+            parse_ts(&self.created_at)?,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn repo_with(id: &str, created_at: &str) -> (SqliteUserRepository, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("test.db").display());
+        let pool = crate::connect_database(&url).await.unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, email, password_hash, display_name, created_at)
+             VALUES (?, 'a@example.test', 'hash', 'A', ?)",
         )
+        .bind(id)
+        .bind(created_at)
+        .execute(&pool)
+        .await
+        .unwrap();
+        (SqliteUserRepository::new(pool), dir)
+    }
+
+    #[tokio::test]
+    async fn reads_a_sqlite_default_timestamp() {
+        let (repo, _dir) =
+            repo_with(&uuid::Uuid::new_v4().to_string(), "2026-01-02 03:04:05").await;
+        let user = repo.find_by_email("a@example.test").await.unwrap().unwrap();
+        assert_eq!(user.created_at().to_rfc3339(), "2026-01-02T03:04:05+00:00");
+    }
+
+    #[tokio::test]
+    async fn bad_rows_are_errors_not_panics() {
+        let (repo, _dir) = repo_with("not-a-uuid", "2026-01-02T03:04:05+00:00").await;
+        assert!(repo.find_by_email("a@example.test").await.is_err());
+        let (repo, _dir) = repo_with(&uuid::Uuid::new_v4().to_string(), "yesterday").await;
+        assert!(repo.find_by_email("a@example.test").await.is_err());
     }
 }

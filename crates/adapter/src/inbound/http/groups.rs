@@ -1,3 +1,4 @@
+use super::group_url;
 use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Form;
@@ -36,10 +37,6 @@ pub struct JoinGroupForm {
 #[derive(serde::Deserialize)]
 pub struct VisibilityForm {
     pub visibility: String,
-}
-
-fn group_url(id: &GroupId) -> String {
-    format!("/groups/{}", id.as_uuid())
 }
 
 /// Dashboard forms (create/join) re-render the dashboard with the error.

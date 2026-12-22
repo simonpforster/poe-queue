@@ -1,3 +1,4 @@
+use super::is_fixi;
 use std::sync::LazyLock;
 
 use axum::extract::Request;
@@ -72,12 +73,7 @@ pub async fn auth_required(session: Session, mut req: Request, next: Next) -> Re
         req.extensions_mut().insert(user);
         return next.run(req).await;
     }
-    let is_ajax = req
-        .headers()
-        .get("hx-request")
-        .or_else(|| req.headers().get("fx-request"))
-        .is_some();
-    if is_ajax {
+    if is_fixi(req.headers()) {
         StatusCode::UNAUTHORIZED.into_response()
     } else {
         Redirect::to("/login").into_response()

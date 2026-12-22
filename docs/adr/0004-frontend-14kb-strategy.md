@@ -27,7 +27,6 @@ These three share one inline script in `<head>`, the only one on any page, and n
 - **fixi.js** (~1.5KB gz): HTMX-like declarative AJAX via `fx-action`, `fx-trigger`, `fx-target`, `fx-swap` attributes.
 - **dragula.min.js** (~2KB gz): Sortable drag-and-drop for queue reordering and moving entries between the queue, staging and purchased.
 - **ws.js** (~0.5KB gz): Custom WebSocket client with reconnection and DOM swapping.
-- **style.css** (~1KB gz): Non-critical styles loaded via dynamic `<link>` insertion.
 
 ### Dark/light mode
 

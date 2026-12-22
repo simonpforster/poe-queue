@@ -72,7 +72,7 @@ proptest! {
 
     #[test]
     fn path_segments_never_gain_a_separator(s in any::<String>()) {
-        let e = encode_path_segment(&s);
+        let e = encode_component(&s);
         prop_assert!(!e.contains(['/', '?', '#', ' ']) && e.is_ascii());
     }
 }

@@ -4,6 +4,7 @@
 //! header) get the re-rendered board fragment back; others get a redirect, or
 //! the full page with the error.
 
+use super::is_fixi;
 use askama::Template;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -253,10 +254,6 @@ pub struct AddResultsFragment {
 pub struct PageErrors {
     pub group: Option<String>,
     pub queue: Option<String>,
-}
-
-pub(crate) fn is_fixi(headers: &HeaderMap) -> bool {
-    headers.contains_key("fx-request")
 }
 
 async fn add_results(

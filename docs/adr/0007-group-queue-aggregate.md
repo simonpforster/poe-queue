@@ -29,7 +29,7 @@ The PRD also asks for custom entries for rares, which the PoE2 Scout catalogue d
 
 Only the queue is ordered. `index` places the entry in the queue, clamped to its end. Staging and purchased have no position column to fill: staging lists oldest first and purchased lists most recently purchased first. Dropping into those lists changes the status only, and the entry then shows at its place in that order. Adding positions to them would need a schema change and more contiguity rules for little gain: the order of things you might buy, or have bought, carries no meaning in this app.
 
-Over HTTP, `POST /groups/{id}/entries/{entry}/move` takes `to` (the index, default the end of the queue) and `status` (`queued` by default, `staged` or `purchased`). The up/down buttons send only `to`, so they work unchanged and without JavaScript. Every list on the board is a Dragula container marked `data-sortable` with its `data-list` status. The client allows only the moves above, and entries are dragged only by their handle, so the page still scrolls on touch screens. Members always see the Purchased section, even when it is empty, so there is somewhere to drop.
+Over HTTP, `POST /groups/{id}/entries/{entry}/move` takes `to` (the index, default the end of the queue) and `status` (`queued` by default, `staged` or `purchased`). The up/down buttons send only `to`, so they work unchanged and without JavaScript. Every list on the board is a Dragula container marked `data-sortable` with its `data-list` status. The client allows only the moves above, and entries are dragged only by their image, so the page still scrolls on touch screens. Members always see the Purchased section, even when it is empty, so there is somewhere to drop.
 
 ### Persistence: whole-aggregate save
 

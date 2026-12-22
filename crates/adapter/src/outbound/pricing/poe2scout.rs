@@ -17,6 +17,8 @@ use poe_queue_application::port::outbound::pricing::{
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
 
+use crate::url::encode_component;
+
 const MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(500);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const USER_AGENT: &str = concat!("poe-queue/", env!("CARGO_PKG_VERSION"));
@@ -91,10 +93,7 @@ impl PricingService for Poe2ScoutClient {
         &self,
         league: &League,
     ) -> Result<Vec<ExternalPricedItem>, PricingError> {
-        let path = format!(
-            "/poe2/Leagues/{}/Items",
-            encode_path_segment(league.as_str())
-        );
+        let path = format!("/poe2/Leagues/{}/Items", encode_component(league.as_str()));
         parse_items(self.get(&path).await?)
     }
 }
@@ -122,19 +121,6 @@ fn parse_items(raw: Vec<serde_json::Value>) -> Result<Vec<ExternalPricedItem>, P
         tracing::warn!(skipped, total, %error, "skipped malformed catalogue items");
     }
     Ok(items)
-}
-
-/// Percent-encode a URL path segment (league names contain spaces).
-pub(crate) fn encode_path_segment(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 #[derive(Deserialize)]
@@ -283,7 +269,7 @@ mod tests {
     #[test]
     fn encodes_league_names() {
         assert_eq!(
-            encode_path_segment("Conquerors of Wraeclast"),
+            encode_component("Conquerors of Wraeclast"),
             "Conquerors%20of%20Wraeclast"
         );
     }

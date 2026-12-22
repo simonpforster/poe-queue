@@ -4,6 +4,7 @@ pub mod gem_price_repo;
 pub mod group_repo;
 pub mod item_repo;
 pub mod league_repo;
+pub mod password_hasher;
 pub mod pricing;
 pub mod queue_repo;
 pub mod trade;
