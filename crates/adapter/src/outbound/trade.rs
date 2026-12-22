@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::hash::{BuildHasher, Hasher};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
@@ -28,21 +29,24 @@ use poe_queue_application::port::outbound::trade::{
 use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::item::category::ItemCategory;
 use poe_queue_domain::league::League;
-use poe_queue_domain::trade::TradeSearchLink;
+use poe_queue_domain::trade::{TradeRequest, TradeSearchLink};
 
 use crate::url::encode_component;
 
 mod codec;
 mod limits;
 mod listings;
+mod queue;
 
 use codec::{decode_search_id, instant_buyout_query, query_category, search_query};
 use limits::{DEFAULT_RETRY, RateLimiter};
 use listings::{FetchResult, ItemData, SearchResult};
+pub use queue::{DEFAULT_QUEUE_SIZE, QueuedTradeSearch};
+use queue::{Outcome, Upstream};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// The default pause between requests, whatever the limits allow.
-pub const DEFAULT_MIN_REQUEST_INTERVAL: Duration = Duration::from_secs(1);
+pub const DEFAULT_MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(250);
 const GEM_NAMES_FOR: Duration = Duration::from_hours(24);
 /// How long a failure to load the gem names is remembered.
 const GEM_NAMES_RETRY: Duration = Duration::from_secs(30);
@@ -51,6 +55,10 @@ const FETCH_LISTINGS: usize = 10;
 /// The longest a request waits for a rate-limit window to clear; past that it
 /// is refused with the wait, rather than holding its caller.
 const MAX_INLINE_WAIT: Duration = Duration::from_secs(15);
+/// Waits before sending a request again after the site failed it, each with
+/// jitter. A request the site refused as wrong is never sent again: it counts
+/// our mistakes against us (ADR 0015).
+const RETRY_BACKOFFS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(8)];
 /// The default share of every rate-limit window kept free (ADR 0015).
 pub const DEFAULT_RATE_MARGIN_PERCENT: u8 = 10;
 /// Decoded search ids kept for `link_category`. Ids come from users, so the
@@ -72,6 +80,7 @@ pub struct PoeTradeClient {
     min_interval: Duration,
     last_request: Mutex<Option<Instant>>,
     limiter: std::sync::Mutex<RateLimiter>,
+    retry_backoffs: [Duration; 2],
     /// The current load of the gem names, shared by every lookup that needs
     /// it. Replaced once its outcome expires.
     gem_names: std::sync::Mutex<Arc<OnceCell<GemNames>>>,
@@ -114,15 +123,41 @@ impl PoeTradeClient {
             min_interval,
             last_request: Mutex::new(None),
             limiter: std::sync::Mutex::new(RateLimiter::new(rate_margin_percent)),
+            retry_backoffs: RETRY_BACKOFFS,
             gem_names: std::sync::Mutex::default(),
             categories: std::sync::Mutex::default(),
         })
     }
 
+    /// Send a request, again if the site fails it (a 5xx, or no answer).
+    async fn send(
+        &self,
+        endpoint: Endpoint,
+        mut request: reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, TradeError> {
+        let mut failures = 0;
+        loop {
+            let again = request.try_clone();
+            match self.send_once(endpoint, request).await {
+                Err(TradeError::Unavailable(why)) if failures < self.retry_backoffs.len() => {
+                    let Some(next) = again else {
+                        return Err(TradeError::Unavailable(why));
+                    };
+                    let wait = with_jitter(self.retry_backoffs[failures]);
+                    failures += 1;
+                    tracing::info!(%why, retry_in_ms = wait.as_millis(), attempt = failures, "trade site failed; retrying");
+                    tokio::time::sleep(wait).await;
+                    request = next;
+                }
+                other => return other,
+            }
+        }
+    }
+
     /// Send a request once the advertised limits leave room for it, or refuse
     /// it when that is further off than `MAX_INLINE_WAIT`; record the limits
     /// the response reports.
-    async fn send(
+    async fn send_once(
         &self,
         endpoint: Endpoint,
         request: reqwest::RequestBuilder,
@@ -173,6 +208,13 @@ impl PoeTradeClient {
         }
         if too_many {
             return Err(refused(pause.unwrap_or(DEFAULT_RETRY)));
+        }
+        if response.status().is_server_error() {
+            return Err(TradeError::Unavailable(format!(
+                "{} returned {}",
+                response.url(),
+                response.status()
+            )));
         }
         Ok(response)
     }
@@ -235,6 +277,27 @@ impl PoeTradeClient {
         );
         let response = self.send(Endpoint::Fetch, self.http.get(&url)).await?;
         json_body(response).await.map(Some)
+    }
+}
+
+#[async_trait]
+impl Upstream for PoeTradeClient {
+    async fn run(&self, request: &TradeRequest) -> Result<Outcome, TradeError> {
+        match request {
+            TradeRequest::Gem { league, target } => {
+                self.gem_listings(league, target).await.map(Outcome::Gem)
+            }
+            TradeRequest::Link(link) => self.link_listings(link).await.map(Outcome::Link),
+        }
+    }
+
+    fn link_category(&self, link: &TradeSearchLink) -> Option<ItemCategory> {
+        TradeSearch::link_category(self, link)
+    }
+
+    fn limit_state(&self) -> Option<limits::LimitState> {
+        let limiter = self.limiter.lock().unwrap_or_else(PoisonError::into_inner);
+        limiter.tightest(Instant::now())
     }
 }
 
@@ -320,15 +383,27 @@ impl TradeSearch for PoeTradeClient {
     }
 }
 
+/// `base` plus up to a quarter more, so waits don't line up.
+fn with_jitter(base: Duration) -> Duration {
+    let bits = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    base + base.mul_f64(f64::from(u32::try_from(bits % 1000).unwrap_or(0)) / 4000.0)
+}
+
 async fn json_body<T: serde::de::DeserializeOwned>(
     response: reqwest::Response,
 ) -> Result<T, TradeError> {
     let status = response.status();
     if !status.is_success() {
-        return Err(TradeError::Unavailable(format!(
-            "{} returned {status}",
-            response.url()
-        )));
+        let what = format!("{} returned {status}", response.url());
+        // Only the site failing is worth trying again: it counts our
+        // mistakes against us (ADR 0015).
+        return Err(if status.is_server_error() {
+            TradeError::Unavailable(what)
+        } else {
+            TradeError::InvalidResponse(what)
+        });
     }
     response
         .json()
@@ -392,6 +467,69 @@ mod tests {
         (base, hits)
     }
 
+    /// A site that answers with these statuses in turn, then 200, and counts
+    /// the requests it gets.
+    async fn failing_site(statuses: &'static [u16]) -> (String, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let seen = hits.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let n = seen.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0; 1024];
+                let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+                let status = statuses.get(n).copied().unwrap_or(200);
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                );
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, reply.as_bytes()).await;
+            }
+        });
+        (base, hits)
+    }
+
+    fn quick_retries(base: &str) -> PoeTradeClient {
+        let mut client =
+            PoeTradeClient::new(base, None, Duration::ZERO, DEFAULT_RATE_MARGIN_PERCENT).unwrap();
+        client.retry_backoffs = [Duration::from_millis(20), Duration::from_millis(40)];
+        client
+    }
+
+    #[tokio::test]
+    async fn a_failing_site_is_asked_again_a_couple_of_times() {
+        let (base, hits) = failing_site(&[502, 503]).await;
+        let client = quick_retries(&base);
+        let response = client
+            .send(Endpoint::Search, client.http.get(&base))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+
+        let (base, hits) = failing_site(&[500; 5]).await;
+        let client = quick_retries(&base);
+        let error = client
+            .send(Endpoint::Search, client.http.get(&base))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, TradeError::Unavailable(_)), "{error:?}");
+        assert_eq!(hits.load(Ordering::SeqCst), 3, "the first try and two more");
+    }
+
+    #[tokio::test]
+    async fn a_request_the_site_calls_wrong_is_not_sent_again() {
+        let (base, hits) = failing_site(&[404; 5]).await;
+        let client = quick_retries(&base);
+        let response = client
+            .send(Endpoint::Search, client.http.get(&base))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
     #[tokio::test]
     async fn requests_wait_for_the_window_to_have_room() {
         let (base, hits) = limited_site("2:1:60", "1:1:0").await;
@@ -446,12 +584,12 @@ mod tests {
         let url =
             format!("https://www.pathofexile.com/trade2/search/poe2/Standard/{DIVINE_ORB_SEARCH}");
         let link = TradeSearchLink::parse(&url).unwrap();
-        let first = client.link_category(&link);
-        assert_eq!(client.link_category(&link), first);
+        let first = TradeSearch::link_category(&client, &link);
+        assert_eq!(TradeSearch::link_category(&client, &link), first);
         assert_eq!(client.categories.lock().unwrap().len(), 1);
         for n in 0..MAX_CATEGORIES + 10 {
             let url = format!("https://www.pathofexile.com/trade2/search/poe2/Standard/id{n}");
-            client.link_category(&TradeSearchLink::parse(&url).unwrap());
+            TradeSearch::link_category(&client, &TradeSearchLink::parse(&url).unwrap());
         }
         assert!(client.categories.lock().unwrap().len() <= MAX_CATEGORIES);
     }

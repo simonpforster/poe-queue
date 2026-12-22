@@ -107,6 +107,10 @@ pub(crate) async fn refresh_stale<S: CachedSearch>(
                 );
                 break;
             }
+            Err(TradeError::QueueFull) => {
+                info!("trade request queue is full; the rest wait for the next refresh");
+                break;
+            }
             Err(e) => warn!(search = %S::describe(&key), error = %e, "trade search failed"),
         }
     }

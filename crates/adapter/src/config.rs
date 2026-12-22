@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use crate::outbound::trade::{DEFAULT_MIN_REQUEST_INTERVAL, DEFAULT_RATE_MARGIN_PERCENT};
+use crate::outbound::trade::{
+    DEFAULT_MIN_REQUEST_INTERVAL, DEFAULT_QUEUE_SIZE, DEFAULT_RATE_MARGIN_PERCENT,
+};
 
 const DEFAULT_REFRESH_MINUTES: u64 = 30;
 /// The most of a trade rate-limit window `TRADE_RATE_MARGIN` can keep free.
@@ -35,6 +37,8 @@ pub struct AppConfig {
     /// Percentage of each trade rate-limit window kept free, and never fewer
     /// than one request (ADR 0015).
     pub trade_rate_margin: u8,
+    /// Most trade requests waiting at once; more are refused (ADR 0015).
+    pub trade_queue_size: usize,
 }
 
 impl AppConfig {
@@ -135,6 +139,16 @@ impl AppConfig {
                         )
                     })?,
                 None => DEFAULT_RATE_MARGIN_PERCENT,
+            },
+            trade_queue_size: match set("TRADE_QUEUE_SIZE") {
+                Some(n) => n
+                    .parse()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| {
+                        format!("TRADE_QUEUE_SIZE must be a whole number above 0, got {n:?}")
+                    })?,
+                None => DEFAULT_QUEUE_SIZE,
             },
         })
     }
@@ -306,7 +320,7 @@ mod tests {
         }
         assert_eq!(
             config(&[]).unwrap().trade_min_interval,
-            Duration::from_secs(1)
+            Duration::from_millis(250)
         );
     }
 
@@ -319,6 +333,16 @@ mod tests {
             assert!(margin(bad).is_err(), "{bad}");
         }
         assert_eq!(config(&[]).unwrap().trade_rate_margin, 10);
+    }
+
+    #[test]
+    fn trade_queue_size_is_a_positive_number_with_a_default() {
+        let size = |v| config(&[("TRADE_QUEUE_SIZE", v)]).map(|c| c.trade_queue_size);
+        assert_eq!(size("5"), Ok(5));
+        for bad in ["0", "-1", "many"] {
+            assert!(size(bad).is_err(), "{bad}");
+        }
+        assert_eq!(config(&[]).unwrap().trade_queue_size, 200);
     }
 
     #[test]

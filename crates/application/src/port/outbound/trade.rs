@@ -58,6 +58,9 @@ pub enum TradeError {
     /// We are at the trade site's rate limit; searching now would be refused.
     #[error("trade search is rate limited for {retry_after_secs}s")]
     RateLimited { retry_after_secs: u64 },
+    /// Too many requests are already waiting for the trade site (ADR 0015).
+    #[error("too many trade requests are waiting")]
+    QueueFull,
     #[error("trade site unavailable: {0}")]
     Unavailable(String),
     #[error("unexpected response from trade site: {0}")]

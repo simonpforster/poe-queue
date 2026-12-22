@@ -67,8 +67,10 @@ async fn slow_gem_lookups_do_not_queue_up() {
         get("/items?gem=d"),
         get("/items?gem=e"),
     );
+    // One 2s load of the gem names, tried three times with 2s and 8s waits
+    // between (plus jitter), which the five lookups share; not five.
     assert!(
-        start.elapsed() < Duration::from_secs(5),
+        start.elapsed() < Duration::from_secs(22),
         "5 lookups of 2s took {:?}",
         start.elapsed()
     );

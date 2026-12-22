@@ -60,6 +60,7 @@ pub fn config(database_url: &str) -> AppConfig {
         trade_contact: None,
         trade_min_interval: Duration::from_secs(1),
         trade_rate_margin: 10,
+        trade_queue_size: 200,
     }
 }
 

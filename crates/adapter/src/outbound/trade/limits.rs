@@ -27,6 +27,7 @@ const MAX_HISTORY: usize = 4096;
 /// at `sent_at`.
 #[derive(Debug, Clone)]
 struct Window {
+    rule: String,
     max: u64,
     period: Duration,
     hits: u64,
@@ -43,6 +44,20 @@ impl Window {
             .div_ceil(100)
             .max(1);
         self.max.saturating_sub(margin).max(1)
+    }
+
+    /// Hits in the window at `now`, by the same reckoning as `clear_at`.
+    fn live(&self, sent: &VecDeque<Instant>, now: Instant) -> u64 {
+        let own = sent
+            .iter()
+            .filter(|at| **at > self.sent_at && **at + self.period > now)
+            .count() as u64;
+        let server = if self.observed_at + self.period > now {
+            self.hits
+        } else {
+            0
+        };
+        server.saturating_add(own)
     }
 
     /// When sending next stops being over `cap` hits, from `from` on. Hits the
@@ -111,6 +126,14 @@ impl Policy {
     }
 }
 
+/// The fullest window, for logs.
+pub struct LimitState {
+    /// The policy and rule, e.g. `trade-search-request-limit/ip`.
+    pub rule: String,
+    /// Hits in the window out of its maximum, e.g. `4/5 per 10s`.
+    pub state: String,
+}
+
 /// The rate limits of every trade endpoint. Policies are told apart by the
 /// site's own `X-Rate-Limit-Policy`, so endpoints that share one share its
 /// windows. Pure: the clock is passed in.
@@ -135,6 +158,27 @@ impl RateLimiter {
             .get(&endpoint)
             .cloned()
             .unwrap_or_else(|| format!("{endpoint:?}"))
+    }
+
+    /// The window closest to full at `now`, if any limits are known.
+    pub(super) fn tightest(&self, now: Instant) -> Option<LimitState> {
+        let mut fullest: Option<(u64, u64, LimitState)> = None;
+        for (name, policy) in &self.policies {
+            for w in &policy.windows {
+                let live = w.live(&policy.sent, now);
+                let fuller = fullest.as_ref().is_none_or(|(l, m, _)| {
+                    u128::from(live) * u128::from(*m) > u128::from(*l) * u128::from(w.max)
+                });
+                if fuller {
+                    let state = LimitState {
+                        rule: format!("{name}/{}", w.rule),
+                        state: format!("{live}/{} per {}s", w.max, w.period.as_secs()),
+                    };
+                    fullest = Some((live, w.max, state));
+                }
+            }
+        }
+        fullest.map(|(_, _, state)| state)
     }
 
     /// How long from `now` until a request is safe to send.
@@ -254,6 +298,7 @@ fn windows(
             restricted = restricted.max(locked);
             if period > 0 && windows.len() < MAX_WINDOWS {
                 windows.push(Window {
+                    rule: rule.clone(),
                     max,
                     period: Duration::from_secs(period).min(MAX_WAIT),
                     hits,
@@ -523,6 +568,23 @@ mod tests {
         assert_eq!(limiter.delay(SEARCH, t0), secs(10), "the windows are kept");
         learn(&mut limiter, SEARCH, t0, &HeaderMap::new());
         assert_eq!(limiter.delay(SEARCH, t0), secs(10));
+    }
+
+    #[test]
+    fn the_fullest_window_is_described() {
+        let mut limiter = RateLimiter::new(10);
+        let t0 = Instant::now();
+        assert!(limiter.tightest(t0).is_none());
+        learn(&mut limiter, SEARCH, t0, &search_headers(2));
+        send(&mut limiter, SEARCH, t0);
+        let state = limiter.tightest(t0).unwrap();
+        assert_eq!(state.rule, "trade-search-request-limit/ip");
+        assert_eq!(state.state, "3/5 per 10s");
+        assert_eq!(
+            limiter.tightest(t0 + secs(11)).unwrap().state,
+            "3/15 per 60s",
+            "the short window has emptied"
+        );
     }
 
     #[test]

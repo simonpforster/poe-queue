@@ -64,14 +64,14 @@ async fn gem_lookups_share_one_failing_load_of_the_names() {
     let page = get("/items?gem=e").await;
     assert!(page.contains("The trade site didn&#39;t answer"));
     assert!(
-        start.elapsed() < Duration::from_secs(3),
-        "5 lookups of 1s took {:?}",
+        start.elapsed() < Duration::from_secs(16),
+        "5 lookups sharing one load of 1s, tried three times, took {:?}",
         start.elapsed()
     );
     assert_eq!(
         seen.lock().unwrap().len(),
-        1,
-        "the failure is remembered for later lookups"
+        3,
+        "one load, tried three times, and the failure is remembered for later lookups"
     );
 }
 

@@ -44,7 +44,7 @@ use crate::outbound::persistence::trade_link_price_repo::SqliteTradeLinkPriceRep
 use crate::outbound::persistence::user_repo::SqliteUserRepository;
 use crate::outbound::pricing::poe2scout::Poe2ScoutClient;
 use crate::outbound::realtime::GroupBroadcaster;
-use crate::outbound::trade::PoeTradeClient;
+use crate::outbound::trade::{PoeTradeClient, QueuedTradeSearch};
 use crate::password::Argon2PasswordHasher;
 use crate::state::AppState;
 use poe_queue_application::port::outbound::pricing::PricingError;
@@ -107,7 +107,7 @@ struct Outbound {
     league_repo: Arc<SqliteLeagueRepository>,
     queue_repo: Arc<SqliteQueueRepository>,
     pricing: Arc<Poe2ScoutClient>,
-    trade: Arc<PoeTradeClient>,
+    trade: Arc<QueuedTradeSearch>,
 }
 
 impl Outbound {
@@ -120,12 +120,15 @@ impl Outbound {
             league_repo: Arc::new(SqliteLeagueRepository::new(pool.clone())),
             queue_repo: Arc::new(SqliteQueueRepository::new(pool.clone())),
             pricing: Arc::new(Poe2ScoutClient::new(&config.poe2scout_url)?),
-            trade: Arc::new(PoeTradeClient::new(
-                &config.trade_url,
-                config.trade_contact.as_deref(),
-                config.trade_min_interval,
-                config.trade_rate_margin,
-            )?),
+            trade: Arc::new(QueuedTradeSearch::new(
+                PoeTradeClient::new(
+                    &config.trade_url,
+                    config.trade_contact.as_deref(),
+                    config.trade_min_interval,
+                    config.trade_rate_margin,
+                )?,
+                config.trade_queue_size,
+            )),
         })
     }
 }
