@@ -320,3 +320,19 @@ test("Escape from a field in the dropdown keeps focus in the search", async () =
   await expect(page.getByRole("searchbox", { name: "Search items to add" })).toBeFocused();
   await page.context().close();
 });
+
+test("the JS-only stylesheet arrives with app.js, and html.js waits for it", async ({ browser }) => {
+  const page = await open({ width: 1400, height: 900 });
+  await expect(page.locator("html.js")).toHaveCount(1);
+  expect(await page.locator('link[rel=stylesheet][href^="/static/app.css"]').count()).toBe(1);
+  expect(await page.evaluate(() => getComputedStyle(document.querySelector("#group")).position)).toBe("fixed");
+  await page.context().close();
+
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  await context.addCookies(cookies);
+  const plain = await context.newPage();
+  await plain.goto(url);
+  expect(await plain.locator('link[rel=stylesheet]').count()).toBe(0);
+  expect(await plain.evaluate(() => getComputedStyle(document.querySelector("#group")).position)).toBe("static");
+  await context.close();
+});

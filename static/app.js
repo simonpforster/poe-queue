@@ -1,7 +1,13 @@
 // Glue loaded after fixi.js (see the loader in templates/base.html).
 (function(){
-  document.documentElement.classList.add("js");
   var urls = document.getElementById("loader").dataset;
+  // html.js waits for the stylesheet so nothing is hidden or moved before its rules are there.
+  var sheet = document.createElement("link");
+  sheet.rel = "stylesheet";
+  sheet.href = urls.css;
+  function ready(){ document.documentElement.classList.add("js"); }
+  sheet.onload = sheet.onerror = ready;
+  document.head.appendChild(sheet);
 
   document.addEventListener("click", function(e){
     if (!e.target.closest(".theme-toggle")) return;

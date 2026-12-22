@@ -110,8 +110,6 @@
     .tile:has(:focus-visible) .tip{width:var(--tip-w);max-width:100vw;height:auto;overflow:var(--tip-o);clip-path:none;white-space:normal}
     @media(hover:hover){.tile:hover .tip{width:var(--tip-w);max-width:100vw;height:auto;overflow:var(--tip-o);clip-path:none;white-space:normal}}
     @media(hover:none){html:not(.js) .tile:focus-within .tip{width:var(--tip-w);max-width:100vw;height:auto;overflow:var(--tip-o);clip-path:none;white-space:normal}}
-    .tile.dismissed .tip{visibility:hidden!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%)!important;white-space:nowrap!important}
-    .gu-mirror .tip,.gu-unselectable .tip,.drag-armed .tip{display:none!important}
     .tip .entry-main>*{margin-top:var(--s1)}
     .pchart{margin-top:var(--s2)}.pchart-fig{margin:0}.pchart svg{display:block;width:100%;height:4rem;background:var(--bg-raised);border-radius:var(--r)}.pchart-wide svg{height:12rem}
     .pc-line{fill:none;stroke:var(--accent);stroke-width:1.5;vector-effect:non-scaling-stroke}.pc-dot{fill:none;stroke:var(--accent);stroke-width:5;stroke-linecap:round;vector-effect:non-scaling-stroke}.pc-none{fill:var(--border);opacity:.7}.pc-end{stroke:var(--fg-dim);stroke-width:2;vector-effect:non-scaling-stroke}
@@ -119,7 +117,6 @@
     .entry-actions{display:flex;gap:var(--s1);flex-wrap:wrap;align-items:center;margin-top:var(--s3)}
     .entry-actions>form{display:inline-flex;gap:var(--s1);flex-wrap:wrap}
     .purchased .entry-name{text-decoration:line-through;color:var(--purchased)}
-    .js .drag-handle{cursor:grab;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
     section[tabindex="-1"]:focus{outline:0}
     @media(max-width:800px) and (hover:none){.tip-close{display:inline-flex;min-width:44px;min-height:44px;margin-top:var(--s3)}}
     @media(max-width:800px){
@@ -134,10 +131,7 @@
     {#- The top bar on a group page: a search that opens a dropdown of results while focus is in it, and a menu drawer for the rest of the group. Without JS both sit in the page. -#}
     .nav-search{position:relative;flex:1;max-width:30rem;margin:0 var(--s4)}
     .dropdown{margin-top:var(--s2)}
-    .jsl .dropdown{display:none;position:absolute;left:0;right:0;top:100%;z-index:25;margin:0;padding:var(--s3);max-height:70vh;overflow:auto;background:var(--bg-card);border:1px solid var(--accent);border-radius:var(--r-lg);box-shadow:0 10px 30px var(--shadow)}
-    .jsl .nav-search:focus-within:not(.shut) .dropdown{display:block}
-    .js #group{position:fixed;top:0;right:0;bottom:0;z-index:30;width:min(28rem,100vw);overflow:auto;padding:var(--s4);background:var(--bg);box-shadow:-10px 0 30px var(--shadow);visibility:hidden;transform:translateX(100%)}
-    html[data-menu=open] #group{visibility:visible;transform:none}
+    .jsl .dropdown{display:none}
     {#- The board: a bar that stays in view, then the lists. From 1280px staging and purchased sit in collapsible rails either side of the queue; phones show one list at a time. .jsl is set by the loader, so these layouts hold before app.js has run. -#}
     html{scroll-padding-top:5rem}
     {#- Not a box of its own, so the bar sticks for the whole page, not just the board. -#}
@@ -158,7 +152,6 @@
       .jsl .rail-toggle{display:inline-flex;margin-left:auto}
       html[data-staging=closed]:not(.dragging) #staging .rail-body,html[data-purchased=closed]:not(.dragging) #purchased .rail-body{display:none}
       html[data-staging=closed]:not(.dragging) #staging .rail-head,html[data-purchased=closed]:not(.dragging) #purchased .rail-head{margin-bottom:0}
-      .tile.up .tip{top:auto;bottom:100%}
     }
     @media(min-width:1280px){
       .container.wide{max-width:1320px}
@@ -173,7 +166,6 @@
       html[data-staging=closed]:not(.dragging) #staging .rail-head,html[data-purchased=closed]:not(.dragging) #purchased .rail-head{flex-direction:column;gap:var(--s3)}
       html[data-staging=closed]:not(.dragging) #staging h2,html[data-purchased=closed]:not(.dragging) #purchased h2{writing-mode:vertical-rl}
       html[data-staging=closed]:not(.dragging) #staging .rail-toggle,html[data-purchased=closed]:not(.dragging) #purchased .rail-toggle{margin:0}
-      html.dragging[data-staging=closed] #staging,html.dragging[data-purchased=closed] #purchased{position:relative;z-index:6;width:18rem}
       #staging .tiles>:nth-child(n) .tip{left:0;right:auto}
       #purchased .tiles>:nth-child(n) .tip{left:auto;right:0}
     }
@@ -187,8 +179,6 @@
       .jsl #queue,.jsl #staging,.jsl #purchased{display:none}
       html:not([data-tab]) #queue,html[data-tab=queue] #queue,html[data-tab=staging] #staging,html[data-tab=purchased] #purchased{display:block}
     }
-    {#- Presses land on the handle, so the browser never drags the image itself. #}
-    .js .drag-handle>*{pointer-events:none}
     details.edit{width:100%}
     details.edit form{margin-top:var(--s2)}
     summary{cursor:pointer}
@@ -197,7 +187,7 @@
   {#- The only inline script. Keep its body constant (URLs go in attributes), so a
       strict CSP can allow it by hash. The confirm guard is here, not in app.js,
       so that deleting something asks first even before app.js has loaded. #}
-  <script id="loader" data-js="{{ crate::inbound::http::assets::url("fixi.js") }} {{ crate::inbound::http::assets::url("app.js") }}" data-dragula="{{ crate::inbound::http::assets::url("dragula.min.js") }}" data-ws="{{ crate::inbound::http::assets::url("ws.js") }}">
+  <script id="loader" data-js="{{ crate::inbound::http::assets::url("fixi.js") }} {{ crate::inbound::http::assets::url("app.js") }}" data-dragula="{{ crate::inbound::http::assets::url("dragula.min.js") }}" data-ws="{{ crate::inbound::http::assets::url("ws.js") }}" data-css="{{ crate::inbound::http::assets::url("app.css") }}">
     (function(){
       var urls=document.currentScript.dataset.js.split(' ');
       document.documentElement.classList.add('jsl');

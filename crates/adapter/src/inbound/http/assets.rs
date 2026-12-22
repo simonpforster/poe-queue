@@ -11,6 +11,7 @@ use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
 
 const JS: &str = "text/javascript; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
 const SVG: &str = "image/svg+xml";
 
 macro_rules! source {
@@ -24,6 +25,7 @@ macro_rules! source {
 }
 
 const SOURCES: &[(&str, &str, &str)] = &[
+    source!("app.css", CSS),
     source!("item-icons.svg", SVG),
     source!("fixi.js", JS),
     source!("dragula.min.js", JS),
