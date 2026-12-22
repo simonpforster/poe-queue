@@ -38,8 +38,8 @@ use limits::{retry_after, wait_for_limits};
 use listings::{FetchResult, ItemData, SearchResult};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
-/// At least this long between requests, whatever the limits allow.
-const MIN_REQUEST_INTERVAL: Duration = Duration::from_secs(1);
+/// The default pause between requests, whatever the limits allow.
+pub const DEFAULT_MIN_REQUEST_INTERVAL: Duration = Duration::from_secs(1);
 const GEM_NAMES_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a failure to load the gem names is remembered.
 const GEM_NAMES_RETRY: Duration = Duration::from_secs(30);
@@ -62,6 +62,8 @@ enum Endpoint {
 pub struct PoeTradeClient {
     http: reqwest::Client,
     base_url: String,
+    /// Every request goes through one queue: at least this long between any two.
+    min_interval: Duration,
     last_request: Mutex<Option<Instant>>,
     blocked_until: Mutex<HashMap<Endpoint, Instant>>,
     /// The current load of the gem names, shared by every lookup that needs
@@ -81,7 +83,11 @@ struct GemNames {
 
 impl PoeTradeClient {
     /// `contact` is added to the User-Agent, as GGG asks of API clients.
-    pub fn new(base_url: String, contact: Option<&str>) -> Result<Self, TradeError> {
+    pub fn new(
+        base_url: String,
+        contact: Option<&str>,
+        min_interval: Duration,
+    ) -> Result<Self, TradeError> {
         let mut agent = concat!("poe-queue/", env!("CARGO_PKG_VERSION")).to_string();
         if let Some(c) = contact {
             agent.push_str(&format!(" (contact: {c})"));
@@ -94,6 +100,7 @@ impl PoeTradeClient {
         Ok(Self {
             http,
             base_url: base_url.trim_end_matches('/').to_string(),
+            min_interval,
             last_request: Mutex::new(None),
             blocked_until: Mutex::new(HashMap::new()),
             gem_names: std::sync::Mutex::default(),
@@ -119,7 +126,7 @@ impl PoeTradeClient {
         {
             let mut last = self.last_request.lock().await;
             if let Some(at) = *last {
-                let wait = MIN_REQUEST_INTERVAL.saturating_sub(at.elapsed());
+                let wait = self.min_interval.saturating_sub(at.elapsed());
                 if !wait.is_zero() {
                     tokio::time::sleep(wait).await;
                 }
@@ -319,9 +326,39 @@ mod tests {
     use super::codec::DIVINE_ORB_SEARCH;
     use super::*;
 
+    #[tokio::test]
+    async fn requests_keep_the_minimum_interval() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 1024];
+                let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+                let reply = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, reply).await;
+            }
+        });
+        let gap = Duration::from_millis(300);
+        let client = PoeTradeClient::new(base.clone(), None, gap).unwrap();
+        let started = Instant::now();
+        for _ in 0..3 {
+            client
+                .send(Endpoint::Search, client.http.get(&base))
+                .await
+                .unwrap();
+        }
+        assert!(started.elapsed() >= gap * 2, "{:?}", started.elapsed());
+    }
+
     #[test]
     fn link_categories_are_decoded_once_and_the_cache_stays_small() {
-        let client = PoeTradeClient::new("http://trade.test".into(), None).unwrap();
+        let client = PoeTradeClient::new(
+            "http://trade.test".into(),
+            None,
+            DEFAULT_MIN_REQUEST_INTERVAL,
+        )
+        .unwrap();
         let url =
             format!("https://www.pathofexile.com/trade2/search/poe2/Standard/{DIVINE_ORB_SEARCH}");
         let link = TradeSearchLink::parse(&url).unwrap();

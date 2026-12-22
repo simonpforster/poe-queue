@@ -58,6 +58,7 @@ pub fn config(database_url: &str) -> AppConfig {
         // Nothing listens here either: tests seed trade prices in SQLite.
         trade_url: "http://127.0.0.1:1".into(),
         trade_contact: None,
+        trade_min_interval: Duration::from_secs(1),
     }
 }
 

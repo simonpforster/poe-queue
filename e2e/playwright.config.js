@@ -52,6 +52,9 @@ module.exports = defineConfig({
         POE2SCOUT_URL: `http://127.0.0.1:${STUB_PORT}`,
         TRADE_URL: `http://127.0.0.1:${STUB_PORT}`,
         TRADE_CONTACT: "",
+        // The stub has no limits, and the app queues every trade request, so
+        // the default 1s gap would put a later test's search behind earlier ones.
+        TRADE_MIN_INTERVAL_MS: "0",
         TRUSTED_PROXY_HOPS: "0",
         // Set here so a developer's .env can't change them (the app loads it,
         // but variables already set win).

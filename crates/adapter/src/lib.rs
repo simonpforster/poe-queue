@@ -108,8 +108,12 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
             .expect("failed to build PoE2 Scout client"),
     );
     let trade = Arc::new(
-        PoeTradeClient::new(config.trade_url.clone(), config.trade_contact.as_deref())
-            .expect("failed to build trade site client"),
+        PoeTradeClient::new(
+            config.trade_url.clone(),
+            config.trade_contact.as_deref(),
+            config.trade_min_interval,
+        )
+        .expect("failed to build trade site client"),
     );
     let password_hasher = Arc::new(Argon2PasswordHasher::new());
     let events = Arc::new(GroupBroadcaster::new());
