@@ -79,13 +79,6 @@ pub struct Database {
     pub path: String,
 }
 
-impl Database {
-    #[must_use]
-    pub fn url(&self) -> String {
-        format!("sqlite://{}?mode=rwc", self.path)
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct Session {
     /// Mark the session cookie `Secure`. Browsers then only send it over HTTPS
@@ -713,16 +706,6 @@ mod tests {
         assert_eq!(dir("data/app.db").as_deref(), Some("data"));
         assert_eq!(dir("/var/lib/poe/app.db").as_deref(), Some("/var/lib/poe"));
         assert_eq!(dir("app.db"), None);
-    }
-
-    #[test]
-    fn the_database_url_is_built_from_the_path() {
-        let c = config(&[("DATABASE_PATH", "/app/data/poe-queue.db")]).unwrap();
-        assert_eq!(c.database.url(), "sqlite:///app/data/poe-queue.db?mode=rwc");
-        assert_eq!(
-            config(&[]).unwrap().database.url(),
-            "sqlite://data/poe-queue.db?mode=rwc"
-        );
     }
 
     #[test]
