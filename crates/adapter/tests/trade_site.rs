@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use chrono::{TimeDelta, Utc};
 use poe_queue_adapter::outbound::persistence::gem_price_repo::SqliteGemPriceRepository;
 use poe_queue_application::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
 use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::league::League;
+use poe_queue_domain::time::{Duration as TimeDelta, now};
 use support::{Via, spawn, spawn_with};
 
 type Seen = Arc<Mutex<Vec<String>>>;
@@ -112,12 +112,12 @@ async fn only_old_records_of_unknown_gems_are_deleted() {
             listings: 0,
             search_url: String::new(),
             icon: None,
-            fetched_at: Utc::now() - TimeDelta::days(days_old),
+            fetched_at: now() - TimeDelta::days(days_old),
         })
         .await
         .unwrap();
     }
-    repo.delete_unknown_before(Utc::now() - TimeDelta::days(1))
+    repo.delete_unknown_before(now() - TimeDelta::days(1))
         .await
         .unwrap();
     let left: Vec<String> = sqlx::query_scalar("SELECT name FROM gem_prices ORDER BY name")

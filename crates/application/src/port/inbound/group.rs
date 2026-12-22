@@ -1,9 +1,9 @@
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use poe_queue_domain::audit::value::AuditAction;
 use poe_queue_domain::group::error::GroupError;
 use poe_queue_domain::group::value::{Access, GroupId, Role, Visibility};
 use poe_queue_domain::league::League;
+use poe_queue_domain::time::Timestamp;
 use poe_queue_domain::user::value::UserId;
 
 #[derive(Debug, thiserror::Error)]
@@ -37,7 +37,7 @@ pub struct MemberView {
     pub user_id: UserId,
     pub display_name: String,
     pub role: Role,
-    pub joined_at: DateTime<Utc>,
+    pub joined_at: Timestamp,
 }
 
 #[derive(Debug, Clone)]
@@ -45,7 +45,7 @@ pub struct AuditView {
     pub actor_name: String,
     pub action: AuditAction,
     pub details: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone)]

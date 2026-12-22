@@ -10,9 +10,10 @@ use poe_queue_domain::league::League;
 use poe_queue_domain::queue::aggregate::GroupQueue;
 use poe_queue_domain::queue::entity::QueueItem;
 use poe_queue_domain::queue::value::{Position, QueueItemId, QueueStatus};
+use poe_queue_domain::time::to_db_string;
 use poe_queue_domain::user::value::UserId;
 
-use super::{db_err, parse_ts, parse_uuid};
+use super::{db_err, parse_db_string, parse_uuid};
 
 pub struct SqliteQueueRepository {
     pool: SqlitePool,
@@ -168,8 +169,8 @@ impl QueueRepository for SqliteQueueRepository {
             .bind(e.status().to_string())
             .bind(e.added_by().as_uuid().to_string())
             .bind(e.notes())
-            .bind(e.created_at().to_rfc3339())
-            .bind(e.updated_at().to_rfc3339())
+            .bind(to_db_string(*e.created_at()))
+            .bind(to_db_string(*e.updated_at()))
             .execute(&mut *tx)
             .await
             .map_err(db_err)?;
@@ -228,8 +229,8 @@ impl QueueRow {
             UserId::from_uuid(parse_uuid(&self.added_by)?),
             self.notes,
             self.icon_url.as_deref().and_then(ItemIcon::parse),
-            parse_ts(&self.created_at)?,
-            parse_ts(&self.updated_at)?,
+            parse_db_string(&self.created_at)?,
+            parse_db_string(&self.updated_at)?,
         ))
     }
 }

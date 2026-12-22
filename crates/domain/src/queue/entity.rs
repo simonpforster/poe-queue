@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use crate::time::{Timestamp, now};
 
 use super::value::{EntryDetails, Position, QueueItemId, QueueStatus};
 use crate::group::value::GroupId;
@@ -23,8 +23,8 @@ pub struct QueueItem {
     /// The last image found for the entry; storage updates it separately, as
     /// lookups finish (ADR 0013).
     icon: Option<ItemIcon>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: Timestamp,
+    updated_at: Timestamp,
 }
 
 impl QueueItem {
@@ -36,7 +36,7 @@ impl QueueItem {
         status: QueueStatus,
         position: Option<Position>,
     ) -> Self {
-        let now = Utc::now();
+        let now = now();
         Self {
             id: QueueItemId::new(),
             group_id,
@@ -65,8 +65,8 @@ impl QueueItem {
         added_by: UserId,
         notes: Option<String>,
         icon: Option<ItemIcon>,
-        created_at: DateTime<Utc>,
-        updated_at: DateTime<Utc>,
+        created_at: Timestamp,
+        updated_at: Timestamp,
     ) -> Self {
         Self {
             id,
@@ -103,7 +103,7 @@ impl QueueItem {
     }
 
     fn touch(&mut self) {
-        self.updated_at = Utc::now();
+        self.updated_at = now();
     }
 
     pub fn id(&self) -> &QueueItemId {
@@ -146,11 +146,11 @@ impl QueueItem {
         self.icon.as_ref()
     }
 
-    pub fn created_at(&self) -> &DateTime<Utc> {
+    pub fn created_at(&self) -> &Timestamp {
         &self.created_at
     }
 
-    pub fn updated_at(&self) -> &DateTime<Utc> {
+    pub fn updated_at(&self) -> &Timestamp {
         &self.updated_at
     }
 }

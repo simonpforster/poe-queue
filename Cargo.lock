@@ -1558,7 +1558,6 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
- "chrono",
  "dotenvy",
  "flate2",
  "futures-util",
@@ -1589,7 +1588,6 @@ name = "poe-queue-application"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "chrono",
  "poe-queue-domain",
  "thiserror",
  "tokio",

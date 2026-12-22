@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use poe_queue_domain::item::icon::ItemIcon;
+use poe_queue_domain::time::Timestamp;
 use poe_queue_domain::trade::TradeSearchLink;
 
 use super::RepoError;
@@ -53,7 +53,7 @@ pub struct TradeLinkPriceRecord {
     pub icon: Option<ItemIcon>,
     /// The unique's name, when the listings are of a unique item.
     pub unique_name: Option<String>,
-    pub fetched_at: DateTime<Utc>,
+    pub fetched_at: Timestamp,
 }
 
 /// Cached trade-link searches, keyed by league and search id.

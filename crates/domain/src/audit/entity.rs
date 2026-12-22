@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use crate::time::{Timestamp, now};
 
 use super::value::{AuditAction, AuditEntryId};
 use crate::group::value::GroupId;
@@ -11,7 +11,7 @@ pub struct AuditEntry {
     actor_id: UserId,
     action: AuditAction,
     details: Option<String>,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 }
 
 impl AuditEntry {
@@ -27,7 +27,7 @@ impl AuditEntry {
             actor_id,
             action,
             details,
-            created_at: Utc::now(),
+            created_at: now(),
         }
     }
 
@@ -37,7 +37,7 @@ impl AuditEntry {
         actor_id: UserId,
         action: AuditAction,
         details: Option<String>,
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
     ) -> Self {
         Self {
             id,
@@ -69,7 +69,7 @@ impl AuditEntry {
         self.details.as_deref()
     }
 
-    pub fn created_at(&self) -> &DateTime<Utc> {
+    pub fn created_at(&self) -> &Timestamp {
         &self.created_at
     }
 }

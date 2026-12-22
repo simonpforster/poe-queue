@@ -1,11 +1,11 @@
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::category::ItemCategory;
 use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;
 use poe_queue_domain::queue::error::QueueError;
 use poe_queue_domain::queue::value::{Destination, QueueItemId, QueueStatus};
+use poe_queue_domain::time::Timestamp;
 use poe_queue_domain::user::value::UserId;
 
 use super::crafting::GemCraftView;
@@ -59,7 +59,7 @@ pub struct EntryView {
     /// What the entry is worth, when anything prices it.
     pub value: Option<EntryValue>,
     pub added_by_name: String,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 /// An entry's value in exalted, and where it comes from.

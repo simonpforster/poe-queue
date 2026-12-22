@@ -1,10 +1,10 @@
 //! Prices of queue entries' trade links (ADR 0012).
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use poe_queue_domain::item::category::ItemCategory;
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
+use poe_queue_domain::time::Timestamp;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TradeLinkServiceError {
@@ -36,7 +36,7 @@ pub struct TradeLinkPrice {
     pub exalted: Option<f64>,
     /// Instant buyout listings matching the search.
     pub listings: u32,
-    pub fetched_at: Option<DateTime<Utc>>,
+    pub fetched_at: Option<Timestamp>,
     /// The item's image, from the cached search.
     pub icon: Option<ItemIcon>,
     /// The kind of item the search looks for, when the link says.

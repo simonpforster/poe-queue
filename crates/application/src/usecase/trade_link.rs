@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{Duration, Utc};
 use poe_queue_domain::crafting::gem::typical_buy_price;
 use poe_queue_domain::event::DomainEvent;
+use poe_queue_domain::time::{Duration, now};
 use poe_queue_domain::trade::TradeSearchLink;
 use tracing::info;
 
@@ -98,7 +98,7 @@ impl TradeLinkPriceUseCase {
             listings,
             icon,
             unique_name,
-            fetched_at: Utc::now(),
+            fetched_at: now(),
         };
         self.prices.save(&record).await?;
         if let Some(icon) = &record.icon {

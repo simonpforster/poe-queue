@@ -70,7 +70,9 @@ async fn seed_gem(app: &TestApp, name: &str) {
     .bind(name.to_lowercase())
     .bind(name)
     .bind(format!("{CDN}/{name}.png"))
-    .bind(chrono::Utc::now().to_rfc3339())
+    .bind(poe_queue_domain::time::to_db_string(
+        poe_queue_domain::time::now(),
+    ))
     .execute(&app.db)
     .await
     .unwrap();

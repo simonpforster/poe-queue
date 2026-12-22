@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use crate::time::{Timestamp, now};
 use uuid::Uuid;
 
 use super::error::GroupError;
@@ -18,7 +18,7 @@ pub struct Group {
     visibility: Visibility,
     league: League,
     members: Vec<Membership>,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 }
 
 impl Group {
@@ -32,7 +32,7 @@ impl Group {
             visibility: Visibility::Private,
             league,
             members: vec![owner],
-            created_at: Utc::now(),
+            created_at: now(),
         })
     }
 
@@ -43,7 +43,7 @@ impl Group {
         visibility: Visibility,
         league: League,
         members: Vec<Membership>,
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
     ) -> Self {
         Self {
             id,
@@ -200,7 +200,7 @@ impl Group {
         &self.members
     }
 
-    pub fn created_at(&self) -> &DateTime<Utc> {
+    pub fn created_at(&self) -> &Timestamp {
         &self.created_at
     }
 }

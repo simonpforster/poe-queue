@@ -10,7 +10,8 @@ use poe_queue_application::port::outbound::trade_link_price_repo::{
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::trade::TradeSearchLink;
 
-use super::{db_err, parse_ts};
+use super::{db_err, parse_db_string};
+use poe_queue_domain::time::to_db_string;
 
 pub struct SqliteTradeLinkPriceRepository {
     pool: SqlitePool,
@@ -93,7 +94,7 @@ impl TradeLinkPriceRepository for SqliteTradeLinkPriceRepository {
         .bind(i64::from(r.listings))
         .bind(r.icon.as_ref().map(ItemIcon::as_str))
         .bind(r.unique_name.as_deref())
-        .bind(r.fetched_at.to_rfc3339())
+        .bind(to_db_string(r.fetched_at))
         .execute(&self.pool)
         .await
         .map_err(db_err)?;
@@ -124,7 +125,7 @@ impl LinkRow {
             listings: u32::try_from(self.listings).unwrap_or(0),
             icon: self.icon_url.as_deref().and_then(ItemIcon::parse),
             unique_name: self.unique_name,
-            fetched_at: parse_ts(&self.fetched_at)?,
+            fetched_at: parse_db_string(&self.fetched_at)?,
         })
     }
 }

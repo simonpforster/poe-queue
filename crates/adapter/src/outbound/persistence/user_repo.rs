@@ -7,7 +7,8 @@ use poe_queue_application::port::outbound::user_repo::{RepoError, UserRepository
 use poe_queue_domain::user::entity::User;
 use poe_queue_domain::user::value::UserId;
 
-use super::{db_err, parse_ts, parse_uuid};
+use super::{db_err, parse_db_string, parse_uuid};
+use poe_queue_domain::time::to_db_string;
 
 pub struct SqliteUserRepository {
     pool: SqlitePool,
@@ -26,7 +27,7 @@ impl UserRepository for SqliteUserRepository {
         let email = user.email();
         let password_hash = user.password_hash();
         let display_name = user.display_name();
-        let created_at = user.created_at().to_rfc3339();
+        let created_at = to_db_string(*user.created_at());
 
         sqlx::query(
             "INSERT INTO users (id, email, password_hash, display_name, created_at)
@@ -95,7 +96,7 @@ impl UserRow {
             self.email,
             self.password_hash,
             self.display_name,
-            parse_ts(&self.created_at)?,
+            parse_db_string(&self.created_at)?,
         ))
     }
 }
@@ -125,7 +126,10 @@ mod tests {
         let (repo, _dir) =
             repo_with(&uuid::Uuid::new_v4().to_string(), "2026-01-02 03:04:05").await;
         let user = repo.find_by_email("a@example.test").await.unwrap().unwrap();
-        assert_eq!(user.created_at().to_rfc3339(), "2026-01-02T03:04:05+00:00");
+        assert_eq!(
+            to_db_string(*user.created_at()),
+            "2026-01-02T03:04:05+00:00"
+        );
     }
 
     #[tokio::test]

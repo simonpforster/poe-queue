@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use crate::time::{Timestamp, now};
 
 use super::value::{PoeItemId, Price};
 
@@ -12,8 +12,8 @@ pub struct PoeItem {
     icon_url: String,
     current_price: Option<Price>,
     is_currency: bool,
-    last_price_update: Option<DateTime<Utc>>,
-    cached_at: DateTime<Utc>,
+    last_price_update: Option<Timestamp>,
+    cached_at: Timestamp,
 }
 
 impl PoeItem {
@@ -35,7 +35,7 @@ impl PoeItem {
             current_price: None,
             is_currency,
             last_price_update: None,
-            cached_at: Utc::now(),
+            cached_at: now(),
         }
     }
 
@@ -49,8 +49,8 @@ impl PoeItem {
         icon_url: String,
         current_price: Option<Price>,
         is_currency: bool,
-        last_price_update: Option<DateTime<Utc>>,
-        cached_at: DateTime<Utc>,
+        last_price_update: Option<Timestamp>,
+        cached_at: Timestamp,
     ) -> Self {
         Self {
             id,
@@ -68,12 +68,12 @@ impl PoeItem {
 
     pub fn update_price(&mut self, price: Price) {
         self.current_price = Some(price);
-        self.last_price_update = Some(Utc::now());
+        self.last_price_update = Some(now());
     }
 
-    pub fn is_price_stale(&self, max_age: chrono::Duration) -> bool {
+    pub fn is_price_stale(&self, max_age: crate::time::Duration) -> bool {
         match self.last_price_update {
-            Some(updated) => Utc::now() - updated > max_age,
+            Some(updated) => now() - updated > max_age,
             None => true,
         }
     }
@@ -106,7 +106,7 @@ impl PoeItem {
         self.current_price.as_ref()
     }
 
-    pub fn last_price_update(&self) -> Option<&DateTime<Utc>> {
+    pub fn last_price_update(&self) -> Option<&Timestamp> {
         self.last_price_update.as_ref()
     }
 
@@ -114,7 +114,7 @@ impl PoeItem {
         self.is_currency
     }
 
-    pub fn cached_at(&self) -> &DateTime<Utc> {
+    pub fn cached_at(&self) -> &Timestamp {
         &self.cached_at
     }
 }

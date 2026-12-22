@@ -6,8 +6,8 @@ use std::fmt::Display;
 use std::hash::Hash;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use poe_queue_domain::league::League;
+use poe_queue_domain::time::{Duration, Timestamp, now};
 use tracing::{info, warn};
 
 use crate::port::outbound::RepoError;
@@ -17,8 +17,8 @@ use crate::port::outbound::trade::{TradeError, TradeListing};
 /// Trade prices in exalted need no conversion.
 pub(crate) const EXALTED: &str = "exalted";
 
-pub(crate) fn is_fresh(fetched_at: DateTime<Utc>, cache_for: Duration) -> bool {
-    Utc::now() - fetched_at <= cache_for
+pub(crate) fn is_fresh(fetched_at: Timestamp, cache_for: Duration) -> bool {
+    now() - fetched_at <= cache_for
 }
 
 /// Asking prices in exalted, from the catalogue's prices in `league`.

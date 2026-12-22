@@ -9,9 +9,10 @@ use poe_queue_domain::group::entity::Group;
 use poe_queue_domain::group::member::Membership;
 use poe_queue_domain::group::value::{GroupId, Role, Visibility};
 use poe_queue_domain::league::League;
+use poe_queue_domain::time::to_db_string;
 use poe_queue_domain::user::value::UserId;
 
-use super::{db_err, parse_ts, parse_uuid};
+use super::{db_err, parse_db_string, parse_uuid};
 
 pub struct SqliteGroupRepository {
     pool: SqlitePool,
@@ -57,7 +58,7 @@ impl SqliteGroupRepository {
             let membership = Membership::reconstitute(
                 UserId::from_uuid(parse_uuid(&m.user_id)?),
                 role,
-                parse_ts(&m.joined_at)?,
+                parse_db_string(&m.joined_at)?,
             );
             members.entry(m.group_id).or_default().push(membership);
         }
@@ -72,7 +73,7 @@ impl SqliteGroupRepository {
                     visibility,
                     league_of(&r.league)?,
                     members.remove(&r.id).unwrap_or_default(),
-                    parse_ts(&r.created_at)?,
+                    parse_db_string(&r.created_at)?,
                 ))
             })
             .collect()
@@ -94,7 +95,7 @@ impl GroupRepository for SqliteGroupRepository {
         .bind(group.invite_code())
         .bind(group.visibility().to_string())
         .bind(group.league().as_str())
-        .bind(group.created_at().to_rfc3339())
+        .bind(to_db_string(*group.created_at()))
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -184,7 +185,7 @@ async fn insert_members(conn: &mut SqliteConnection, group: &Group) -> Result<()
         .bind(group.id().as_uuid().to_string())
         .bind(m.user_id().as_uuid().to_string())
         .bind(m.role().to_string())
-        .bind(m.joined_at().to_rfc3339())
+        .bind(to_db_string(*m.joined_at()))
         .execute(&mut *conn)
         .await
         .map_err(db_err)?;

@@ -1,7 +1,7 @@
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;
+use poe_queue_domain::time::Timestamp;
 
 use crate::port::outbound::pricing::PricingError;
 
@@ -23,7 +23,7 @@ pub struct ItemView {
     pub price_exalted: Option<f64>,
     /// The same price in Divine Orbs, when the divine rate is known.
     pub price_divine: Option<f64>,
-    pub price_updated_at: Option<DateTime<Utc>>,
+    pub price_updated_at: Option<Timestamp>,
     pub price_stale: bool,
 }
 
