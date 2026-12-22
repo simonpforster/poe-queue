@@ -29,7 +29,7 @@ use poe_queue_domain::league::League;
 use poe_queue_domain::queue::error::QueueError;
 use poe_queue_domain::queue::value::{Destination, QueueItemId, QueueStatus};
 
-use super::crafting::{GemCraftNote, spawn_lookup};
+use super::crafting::gem::{GemCraftNote, spawn_lookup};
 use super::error::{AppError, group_error_status};
 use super::item_icons::icon_ref;
 use super::items::{PriceTag, catalogue_icon_ref, exact_price, format_price};

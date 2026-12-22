@@ -21,7 +21,7 @@ use tower_sessions::{Expiry, SessionManagerLayer};
 use tower_sessions_sqlx_store::SqliteStore;
 
 use poe_queue_application::usecase::auth::AuthUseCase;
-use poe_queue_application::usecase::crafting::GemCraftUseCase;
+use poe_queue_application::usecase::crafting::gem::GemCraftUseCase;
 use poe_queue_application::usecase::entry_icon::EntryIconUseCase;
 use poe_queue_application::usecase::group::GroupUseCase;
 use poe_queue_application::usecase::item::ItemUseCase;

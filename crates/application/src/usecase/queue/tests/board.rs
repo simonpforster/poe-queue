@@ -169,7 +169,7 @@ impl CompareGemCraft for PricedCraft {
 }
 impl PricedCraft {
     fn view(league: &League, target: &GemTarget) -> GemCraftView {
-        let estimate = poe_queue_domain::crafting::gem::CraftEstimate {
+        let estimate = poe_queue_domain::crafting::odds::CraftEstimate {
             attempt_cost: 1.0,
             expected_attempts: 8.0,
             expected_cost: 90.0,
@@ -462,7 +462,7 @@ async fn seed_board(
 /// priced trade links and `n` purchased gems.
 async fn board_calls(n: usize) -> usize {
     use crate::testing::{MemGemPrices, MemLinkPrices};
-    use crate::usecase::crafting::GemCraftUseCase;
+    use crate::usecase::crafting::gem::GemCraftUseCase;
     use crate::usecase::trade_link::TradeLinkPriceUseCase;
 
     let league = League::standard();

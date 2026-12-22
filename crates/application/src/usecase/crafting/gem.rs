@@ -5,21 +5,19 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use poe_queue_domain::crafting::gem::{
-    CorruptionRecipe, CraftInputPrices, GemKind, GemTarget, Verdict, typical_buy_price,
-};
+use poe_queue_domain::crafting::gem::{CorruptionRecipe, CraftInputPrices, GemKind, GemTarget};
+use poe_queue_domain::crafting::market::typical_buy_price;
+use poe_queue_domain::crafting::verdict::Verdict;
 use poe_queue_domain::event::DomainEvent;
-use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::league::League;
 use poe_queue_domain::time::{Duration, now};
-use tracing::{info, warn};
+use tracing::info;
 
-use super::entry_icon::remember_found;
-use super::item::DIVINE_API_ID;
-use super::trade_pricing::{self, CachedSearch, asking_exalted, is_fresh};
+use super::prices::CraftPrices;
+use super::trade::{buy_price, cached_problem, search_failure};
 use crate::port::inbound::crafting::{
-    BuyPrice, CompareGemCraft, CraftInput, CraftServiceError, GemCraftView, RefreshGemPrices,
-    TradeLookup, TradeProblem,
+    CompareGemCraft, CraftInput, CraftServiceError, GemCraftView, RefreshGemPrices, TradeLookup,
+    TradeProblem,
 };
 use crate::port::outbound::RepoError;
 use crate::port::outbound::events::EventPublisher;
@@ -27,6 +25,8 @@ use crate::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
 use crate::port::outbound::trade::{TradeError, TradeSearch};
+use crate::usecase::entry_icon::remember_found;
+use crate::usecase::trade_pricing::{self, CachedSearch, asking_exalted, is_fresh};
 
 /// Catalogue keys of the currency the recipe uses.
 const GEMCUTTERS_PRISM: &str = "gcp";
@@ -35,12 +35,6 @@ const VAAL_ORB: &str = "vaal";
 /// How long an unknown gem's record outlives its last search. Gems still
 /// queued are searched again long before this.
 const UNKNOWN_KEPT_FOR: Duration = Duration::days(1);
-
-impl From<RepoError> for CraftServiceError {
-    fn from(e: RepoError) -> Self {
-        CraftServiceError::Internal(e.to_string())
-    }
-}
 
 pub struct GemCraftUseCase {
     items: Arc<dyn ItemRepository>,
@@ -133,7 +127,6 @@ impl GemCraftUseCase {
     async fn load_prices(&self, league: &League) -> Result<CraftPrices, RepoError> {
         let r = self.recipe;
         let mut wanted = vec![
-            DIVINE_API_ID.to_string(),
             GEMCUTTERS_PRISM.to_string(),
             PERFECT_JEWELLERS_ORB.to_string(),
             VAAL_ORB.to_string(),
@@ -142,9 +135,7 @@ impl GemCraftUseCase {
             wanted.push(kind.uncut_api_id(r.base_level));
             wanted.push(kind.uncut_api_id(r.final_level));
         }
-        Ok(CraftPrices(
-            self.items.find_by_api_ids(league, &wanted).await?,
-        ))
+        CraftPrices::load(self.items.as_ref(), league, wanted).await
     }
 
     fn inputs(
@@ -162,15 +153,10 @@ impl GemCraftUseCase {
             (VAAL_ORB.to_string(), attempts),
             (kind.uncut_api_id(r.final_level), 1.0),
         ];
-        let mut inputs = Vec::with_capacity(wanted.len());
-        for (api_id, quantity) in wanted {
-            let found = prices.unit(&api_id);
-            inputs.push(CraftInput {
-                name: found.as_ref().map(|(n, _)| n.clone()).unwrap_or(api_id),
-                quantity,
-                unit_exalted: found.map(|(_, p)| p),
-            });
-        }
+        let inputs: Vec<CraftInput> = wanted
+            .iter()
+            .map(|(api_id, quantity)| prices.input(api_id, *quantity))
+            .collect();
         let unit = |i: usize| inputs[i].unit_exalted;
         let prices = (|| {
             Some(CraftInputPrices {
@@ -193,23 +179,11 @@ impl GemCraftUseCase {
         search_problem: Option<TradeProblem>,
         prices: &CraftPrices,
     ) -> GemCraftView {
-        let problem = search_problem.or(match record {
-            None => Some(TradeProblem::NotSearched),
-            Some(r) if !r.known => Some(TradeProblem::UnknownGem),
-            Some(r) if r.price_exalted.is_none() => Some(TradeProblem::NoListings),
-            Some(_) => None,
-        });
+        let problem = search_problem.or(cached_problem(record.map(|r| (r.known, r.price_exalted))));
         let rate = prices.divine_rate();
         let (inputs, input_prices) = self.inputs(prices, record);
         let estimate = input_prices.map(|p| self.recipe.estimate(&p));
-        let buy = record.and_then(|r| {
-            r.price_exalted.map(|exalted| BuyPrice {
-                exalted,
-                divine: rate.map(|d| exalted / d),
-                listings: r.listings,
-                fetched_at: r.fetched_at,
-            })
-        });
+        let buy = record.and_then(|r| buy_price(r.price_exalted, r.listings, r.fetched_at, rate));
         let verdict = estimate
             .zip(buy.as_ref())
             .map(|(e, b)| Verdict::compare(e.expected_cost, b.exalted));
@@ -231,25 +205,6 @@ impl GemCraftUseCase {
             problem,
             verdict,
         }
-    }
-}
-
-/// Catalogue items by `api_id` in one league.
-struct CraftPrices(HashMap<String, PoeItem>);
-
-impl CraftPrices {
-    fn price(item: &PoeItem) -> Option<f64> {
-        item.current_price().map(|p| p.amount).filter(|p| *p > 0.0)
-    }
-
-    /// Exalted per divine.
-    fn divine_rate(&self) -> Option<f64> {
-        self.0.get(DIVINE_API_ID).and_then(Self::price)
-    }
-
-    fn unit(&self, api_id: &str) -> Option<(String, f64)> {
-        let item = self.0.get(api_id)?;
-        Some((item.name().to_string(), Self::price(item)?))
     }
 }
 
@@ -278,13 +233,7 @@ impl CompareGemCraft for GemCraftUseCase {
                     r.icon = r.icon.or(record.and_then(|old| old.icon));
                     record = Some(r);
                 }
-                Err(TradeError::RateLimited { retry_after_secs }) => {
-                    problem = Some(TradeProblem::RateLimited { retry_after_secs });
-                }
-                Err(e) => {
-                    warn!(%league, gem = %target, error = %e, "trade search failed");
-                    problem = Some(TradeProblem::Unavailable);
-                }
+                Err(e) => problem = Some(search_failure(&format!("{league} {target}"), &e)),
             }
         }
         let prices = self.load_prices(league).await?;

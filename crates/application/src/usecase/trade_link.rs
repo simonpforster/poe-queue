@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use poe_queue_domain::crafting::gem::typical_buy_price;
+use poe_queue_domain::crafting::market::typical_buy_price;
 use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::time::{Duration, now};
 use poe_queue_domain::trade::TradeSearchLink;
