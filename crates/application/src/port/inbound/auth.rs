@@ -1,6 +1,7 @@
 use crate::port::outbound::password_hasher::HashError;
 use async_trait::async_trait;
 use poe_queue_domain::user::entity::User;
+use poe_queue_domain::user::error::UserError;
 use poe_queue_domain::user::value::UserId;
 
 #[derive(Debug)]
@@ -30,17 +31,32 @@ pub enum AuthError {
     EmailAlreadyExists,
     #[error("invalid email address")]
     InvalidEmail,
-    #[error("password must be at least 8 characters")]
+    #[error("password must be 8-256 characters")]
     WeakPassword,
     #[error("display name must be 1-32 characters")]
     InvalidDisplayName,
+    #[error("busy, try again")]
+    Busy,
     #[error("internal error: {0}")]
     Internal(String),
 }
 
+impl From<UserError> for AuthError {
+    fn from(err: UserError) -> Self {
+        match err {
+            UserError::InvalidEmail => Self::InvalidEmail,
+            UserError::InvalidDisplayName => Self::InvalidDisplayName,
+            UserError::WeakPassword => Self::WeakPassword,
+        }
+    }
+}
+
 impl From<HashError> for AuthError {
     fn from(err: HashError) -> Self {
-        Self::Internal(err.to_string())
+        match err {
+            HashError::Busy => Self::Busy,
+            HashError::Failed(_) => Self::Internal(err.to_string()),
+        }
     }
 }
 

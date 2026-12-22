@@ -6,6 +6,6 @@ pub enum UserError {
     InvalidEmail,
     #[error("display name must be 1-32 characters")]
     InvalidDisplayName,
-    #[error("password must be at least 8 characters")]
+    #[error("password must be 8-256 characters")]
     WeakPassword,
 }

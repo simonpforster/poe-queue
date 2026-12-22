@@ -5,6 +5,9 @@ use crate::name::{clean_name, is_invisible};
 
 pub const MAX_DISPLAY_NAME_LEN: usize = 32;
 /// The longest address SMTP can deliver to, in bytes.
+pub const MIN_PASSWORD_LEN: usize = 8;
+/// Keeps hashing time and request size bounded.
+pub const MAX_PASSWORD_LEN: usize = 256;
 pub const MAX_EMAIL_LEN: usize = 254;
 
 /// Emails are stored and looked up trimmed and lowercased, so one address
@@ -29,6 +32,15 @@ pub fn parse_email(email: &str) -> Result<String, UserError> {
     }
 }
 
+/// Lengths count characters, not bytes.
+pub fn parse_password(password: &str) -> Result<&str, UserError> {
+    if (MIN_PASSWORD_LEN..=MAX_PASSWORD_LEN).contains(&password.chars().count()) {
+        Ok(password)
+    } else {
+        Err(UserError::WeakPassword)
+    }
+}
+
 pub fn parse_display_name(name: &str) -> Result<String, UserError> {
     let name = clean_name(name);
     if name.is_empty() || name.chars().count() > MAX_DISPLAY_NAME_LEN {
@@ -49,6 +61,15 @@ mod tests {
             parse_email("  Alice+poe@Example.Test ").unwrap(),
             "alice+poe@example.test"
         );
+    }
+
+    #[test]
+    fn passwords_count_characters() {
+        // 7 characters, 14 bytes.
+        assert!(parse_password("пароль1").is_err());
+        assert!(parse_password("пароль12").is_ok());
+        assert!(parse_password(&"a".repeat(MAX_PASSWORD_LEN)).is_ok());
+        assert!(parse_password(&"a".repeat(MAX_PASSWORD_LEN + 1)).is_err());
     }
 
     #[test]
