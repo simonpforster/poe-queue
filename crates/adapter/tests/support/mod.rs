@@ -41,11 +41,9 @@ pub struct User {
     pub cookie: String,
 }
 
-/// Settings for a test server on `database_url`.
-pub fn config(database_url: &str) -> AppConfig {
-    let mut config = AppConfig::test();
-    config.database.url = database_url.to_string();
-    config
+/// Settings for a test server.
+pub fn config() -> AppConfig {
+    AppConfig::test()
 }
 
 pub async fn spawn() -> TestApp {
@@ -56,7 +54,7 @@ pub async fn spawn() -> TestApp {
 pub async fn spawn_with(configure: impl FnOnce(&mut AppConfig)) -> TestApp {
     let dir = tempfile::tempdir().unwrap();
     let database_url = format!("sqlite://{}", dir.path().join("test.db").display());
-    let mut config = config(&database_url);
+    let mut config = config();
     configure(&mut config);
     let pool = connect_database(&database_url).await.unwrap();
     let app = build_app(&config, pool.clone()).await.unwrap();

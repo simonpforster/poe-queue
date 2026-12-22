@@ -49,7 +49,7 @@ COPY static /app/static
 COPY --from=build --chown=nonroot:nonroot /data /app/data
 ENV HOST=0.0.0.0 \
     PORT=8080 \
-    DATABASE_URL=sqlite:///app/data/poe-queue.db?mode=rwc \
+    DATABASE_PATH=/app/data/poe-queue.db \
     RUST_LOG=poe_queue=info
 EXPOSE 8080
 VOLUME ["/app/data"]

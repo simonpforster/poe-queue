@@ -27,7 +27,7 @@ const fn setting(name: &'static str, default: Option<&'static str>) -> Setting {
 /// Every setting [`AppConfig::from_lookup`] reads, apart from the deprecated
 /// old names of renamed ones.
 pub const SETTINGS: &[Setting] = &[
-    setting("DATABASE_URL", Some("sqlite://data/poe-queue.db?mode=rwc")),
+    setting("DATABASE_PATH", Some("data/poe-queue.db")),
     setting("HOST", Some("127.0.0.1")),
     setting("PORT", Some("8080")),
     setting("COOKIE_SECURE", Some("true")),
@@ -75,7 +75,15 @@ pub struct Server {
 
 #[derive(Debug, Clone)]
 pub struct Database {
-    pub url: String,
+    /// The SQLite file, created when missing.
+    pub path: String,
+}
+
+impl Database {
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("sqlite://{}?mode=rwc", self.path)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -136,7 +144,7 @@ impl Default for Server {
 impl Default for Database {
     fn default() -> Self {
         Self {
-            url: "sqlite://data/poe-queue.db?mode=rwc".into(),
+            path: "data/poe-queue.db".into(),
         }
     }
 }
@@ -226,24 +234,17 @@ impl AppConfig {
         }
     }
 
-    /// The directory the SQLite file lives in, for a `sqlite:` URL that names
-    /// a file in one.
+    /// The directory the SQLite file lives in, when the path names one.
     #[must_use]
     pub fn database_dir(&self) -> Option<&std::path::Path> {
-        let path = self.database.url.strip_prefix("sqlite:")?;
-        let path = path.strip_prefix("//").unwrap_or(path);
-        let path = path.split('?').next()?;
-        if path.starts_with(':') {
-            return None;
-        }
-        std::path::Path::new(path)
+        std::path::Path::new(&self.database.path)
             .parent()
             .filter(|dir| !dir.as_os_str().is_empty())
     }
 
     /// The settings in effect as `NAME=value` pairs for the start-up log.
-    /// Nothing personal or secret: the trade contact only shows whether it is
-    /// set, and URLs lose any credentials and query.
+    /// Nothing personal: the trade contact only shows whether it is set. URLs
+    /// can't carry credentials, as reading them refuses those.
     #[must_use]
     pub fn summary(&self) -> String {
         let set = |o: &Option<String>| if o.is_some() { "set" } else { "unset" };
@@ -255,17 +256,14 @@ impl AppConfig {
             format!("TRUSTED_PROXY_HOPS={}", server.trusted_proxy_hops),
             format!(
                 "PUBLIC_URL={}",
-                server
-                    .public_url
-                    .as_deref()
-                    .map_or("unset".into(), loggable_url)
+                server.public_url.as_deref().unwrap_or("unset")
             ),
-            format!("DATABASE_URL={}", loggable_url(&self.database.url)),
+            format!("DATABASE_PATH={}", self.database.path),
             format!("COOKIE_SECURE={}", self.session.cookie_secure),
-            format!("POE2SCOUT_URL={}", loggable_url(&pricing.poe2scout_url)),
+            format!("POE2SCOUT_URL={}", pricing.poe2scout_url),
             format!("POE_LEAGUE={}", league.as_deref().unwrap_or("unset")),
             format!("PRICE_REFRESH_INTERVAL={}", show(pricing.refresh_interval)),
-            format!("TRADE_URL={}", loggable_url(&trade.url)),
+            format!("TRADE_URL={}", trade.url),
             format!("TRADE_CONTACT={}", set(&trade.contact)),
             format!("TRADE_MIN_INTERVAL={}", show(trade.min_interval)),
             format!("TRADE_RATE_MARGIN={}%", trade.rate_margin_percent),
@@ -323,21 +321,17 @@ impl AppConfig {
                 "a whole number",
                 |_| true,
             ),
-            public_url: env.optional("PUBLIC_URL", "an origin like https://example.com", |u| {
-                parse_public_url(u)
-            }),
+            public_url: env.url("PUBLIC_URL"),
         };
         let database = Database {
-            url: env
-                .text("DATABASE_URL")
-                .unwrap_or_else(|| Database::default().url),
+            path: env.database_path(Database::default().path),
         };
         let session = Session {
             cookie_secure: env.boolean("COOKIE_SECURE", Session::default().cookie_secure),
         };
         let defaults = Pricing::default();
         let pricing = Pricing {
-            poe2scout_url: env.text("POE2SCOUT_URL").unwrap_or(defaults.poe2scout_url),
+            poe2scout_url: env.url("POE2SCOUT_URL").unwrap_or(defaults.poe2scout_url),
             league: env.optional("POE_LEAGUE", "1 to 64 characters", |l| League::new(l).ok()),
             refresh_interval: env.duration(
                 "PRICE_REFRESH_INTERVAL",
@@ -348,7 +342,7 @@ impl AppConfig {
         };
         let defaults = Trade::default();
         let trade = Trade {
-            url: env.text("TRADE_URL").unwrap_or(defaults.url),
+            url: env.url("TRADE_URL").unwrap_or(defaults.url),
             contact: env.text("TRADE_CONTACT"),
             min_interval: env.duration(
                 "TRADE_MIN_INTERVAL",
@@ -462,12 +456,11 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
             .filter(|v| !v.is_empty())
     }
 
-    fn reject(&mut self, key: &str, expected: &str, got: &str) {
-        // A URL may carry credentials, so its value is never echoed.
-        self.problems.push(if key.ends_with("_URL") {
-            format!("{key} must be {expected}")
-        } else {
-            format!("{key} must be {expected}, got {got:?}")
+    /// `got` is left out for values that must not be echoed.
+    fn reject(&mut self, key: &str, expected: &str, got: Option<&str>) {
+        self.problems.push(match got {
+            Some(got) => format!("{key} must be {expected}, got {got:?}"),
+            None => format!("{key} must be {expected}"),
         });
     }
 
@@ -485,7 +478,7 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
         if let Some(n) = raw.parse().ok().filter(|n| check(n)) {
             return n;
         }
-        self.reject(key, expected, &raw);
+        self.reject(key, expected, Some(&raw));
         default
     }
 
@@ -516,14 +509,14 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
         match (new, old) {
             (None, None) => default,
             (Some(raw), None) => parse_new(&raw).unwrap_or_else(|| {
-                self.reject(key, expected, &raw);
+                self.reject(key, expected, Some(&raw));
                 default
             }),
             (None, Some(old)) => {
                 let (legacy, raw) = &old;
                 tracing::warn!("{} is deprecated; use {key} instead", legacy.key());
                 parsed_old(&old).unwrap_or_else(|| {
-                    self.reject(legacy.key(), &legacy.expected(zero_ok), raw);
+                    self.reject(legacy.key(), &legacy.expected(zero_ok), Some(raw));
                     default
                 })
             }
@@ -543,10 +536,10 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
                     }
                     (new, old_parsed) => {
                         if new.is_none() {
-                            self.reject(key, expected, &raw);
+                            self.reject(key, expected, Some(&raw));
                         }
                         if old_parsed.is_none() {
-                            self.reject(legacy.key(), &legacy.expected(zero_ok), old_raw);
+                            self.reject(legacy.key(), &legacy.expected(zero_ok), Some(old_raw));
                         }
                         default
                     }
@@ -567,7 +560,7 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
         self.reject(
             key,
             &format!("a whole percentage up to {max}, like 10 or 10%"),
-            &raw,
+            Some(&raw),
         );
         default
     }
@@ -579,8 +572,56 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
         if let Some(b) = parse_bool(&raw) {
             return b;
         }
-        self.reject(key, "true/false, yes/no, on/off or 1/0", &raw);
+        self.reject(key, "true/false, yes/no, on/off or 1/0", Some(&raw));
         default
+    }
+
+    /// An `http` or `https` address, without credentials, query or fragment
+    /// and with no trailing slash. A bad one is refused without echoing it.
+    fn url(&mut self, key: &str) -> Option<String> {
+        let raw = self.text(key)?;
+        let parsed = parse_url(&raw);
+        if parsed.is_none() {
+            self.reject(
+                key,
+                "an http or https address like https://example.com, without credentials, query or fragment",
+                None,
+            );
+        }
+        parsed
+    }
+
+    /// `DATABASE_PATH`, or the deprecated `DATABASE_URL` naming the same file.
+    fn database_path(&mut self, default: String) -> String {
+        let path = self.text("DATABASE_PATH");
+        let Some(url) = self.text("DATABASE_URL") else {
+            return path.unwrap_or(default);
+        };
+        let Some(old) = path_of_sqlite_url(&url) else {
+            self.reject(
+                "DATABASE_URL",
+                "a sqlite file URL like sqlite://data/poe-queue.db (deprecated: use DATABASE_PATH)",
+                None,
+            );
+            return path.unwrap_or(default);
+        };
+        match path {
+            None => {
+                tracing::warn!("DATABASE_URL is deprecated; use DATABASE_PATH={old} instead");
+                old
+            }
+            Some(new) if new == old => {
+                tracing::warn!("DATABASE_URL is deprecated; use DATABASE_PATH only");
+                new
+            }
+            Some(new) => {
+                self.problems.push(
+                    "DATABASE_PATH and DATABASE_URL are both set, to different files; set only DATABASE_PATH"
+                        .into(),
+                );
+                new
+            }
+        }
     }
 
     /// A value `parse` accepts, or `None` when the setting is unset.
@@ -593,7 +634,7 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
         let raw = self.text(key)?;
         let parsed = parse(&raw);
         if parsed.is_none() {
-            self.reject(key, expected, &raw);
+            self.reject(key, expected, Some(&raw));
         }
         parsed
     }
@@ -613,30 +654,6 @@ fn show(d: Duration) -> String {
     }
 }
 
-/// A URL's scheme, host and path, without credentials, query or fragment.
-/// Anything that isn't `scheme://authority...` is only reported as set, as it
-/// could be a credential in another shape.
-fn loggable_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return "set".into();
-    };
-    let scheme_ok = !scheme.is_empty()
-        && scheme
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-    if !scheme_ok {
-        return "set".into();
-    }
-    // Only a `/` ends the authority: a `?` or `#` in credentials must not
-    // leave part of them looking like a host.
-    let (authority, after) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let cut = |text: &str| text[..text.find(['?', '#']).unwrap_or(text.len())].to_string();
-    format!("{scheme}://{}{}", cut(host), cut(after))
-}
-
 fn parse_bool(raw: &str) -> Option<bool> {
     match raw.to_ascii_lowercase().as_str() {
         "true" | "1" | "yes" | "on" => Some(true),
@@ -645,16 +662,27 @@ fn parse_bool(raw: &str) -> Option<bool> {
     }
 }
 
-/// An `http(s)://host[:port][/path]` origin, without a trailing slash.
-fn parse_public_url(raw: &str) -> Option<String> {
-    let url = raw.trim().trim_end_matches('/');
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-    let valid = !rest.is_empty()
+/// An `http(s)` address, as the setting's value without a trailing slash.
+fn parse_url(raw: &str) -> Option<String> {
+    let url = reqwest::Url::parse(raw).ok()?;
+    let rest = raw.split_once("://")?.1;
+    let ok = matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some_and(|h| !h.is_empty())
         && !rest.starts_with('/')
-        && !rest.contains(['?', '#', ' ', '"', '<', '>']);
-    valid.then(|| url.to_string())
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    ok.then(|| url.as_str().trim_end_matches('/').to_string())
+}
+
+/// The file of a `sqlite:` URL, without its query: `sqlite://data/a.db?mode=rwc`
+/// and `sqlite:data/a.db` both name `data/a.db`, `sqlite::memory:` none.
+fn path_of_sqlite_url(url: &str) -> Option<String> {
+    let path = url.strip_prefix("sqlite:")?;
+    let path = path.strip_prefix("//").unwrap_or(path);
+    let path = path.split('?').next()?;
+    (!path.is_empty() && !path.starts_with(':')).then(|| path.to_string())
 }
 
 #[cfg(test)]
@@ -662,7 +690,7 @@ mod tests {
     use std::collections::HashMap;
     use std::time::Duration;
 
-    use super::{AppConfig, ConfigError, READ_ELSEWHERE, SETTINGS, loggable_url, parse_public_url};
+    use super::{AppConfig, ConfigError, READ_ELSEWHERE, SETTINGS, parse_url, path_of_sqlite_url};
 
     fn config(vars: &[(&str, &str)]) -> Result<AppConfig, ConfigError> {
         let vars: HashMap<String, String> = vars
@@ -677,21 +705,53 @@ mod tests {
     }
 
     #[test]
-    fn the_database_directory_comes_from_the_url() {
-        let dir = |url| {
-            let c = config(&[("DATABASE_URL", url)]).unwrap();
+    fn the_database_directory_comes_from_the_path() {
+        let dir = |path| {
+            let c = config(&[("DATABASE_PATH", path)]).unwrap();
             c.database_dir().map(|d| d.to_str().unwrap().to_string())
         };
+        assert_eq!(dir("data/app.db").as_deref(), Some("data"));
+        assert_eq!(dir("/var/lib/poe/app.db").as_deref(), Some("/var/lib/poe"));
+        assert_eq!(dir("app.db"), None);
+    }
+
+    #[test]
+    fn the_database_url_is_built_from_the_path() {
+        let c = config(&[("DATABASE_PATH", "/app/data/poe-queue.db")]).unwrap();
+        assert_eq!(c.database.url(), "sqlite:///app/data/poe-queue.db?mode=rwc");
         assert_eq!(
-            dir("sqlite://data/app.db?mode=rwc").as_deref(),
-            Some("data")
+            config(&[]).unwrap().database.url(),
+            "sqlite://data/poe-queue.db?mode=rwc"
+        );
+    }
+
+    #[test]
+    fn database_url_is_the_deprecated_name_of_database_path() {
+        let path = |vars: &[(&str, &str)]| config(vars).map(|c| c.database.path);
+        assert_eq!(
+            path(&[("DATABASE_URL", "sqlite://data/old.db?mode=rwc")]),
+            Ok("data/old.db".into())
         );
         assert_eq!(
-            dir("sqlite:/var/lib/poe/app.db").as_deref(),
-            Some("/var/lib/poe")
+            path(&[("DATABASE_URL", "sqlite:///app/data/a.db?mode=rwc")]),
+            Ok("/app/data/a.db".into())
         );
-        assert_eq!(dir("sqlite://app.db"), None);
-        assert_eq!(dir("sqlite::memory:"), None);
+        let same = [
+            ("DATABASE_PATH", "data/a.db"),
+            ("DATABASE_URL", "sqlite://data/a.db"),
+        ];
+        assert_eq!(path(&same), Ok("data/a.db".into()));
+        let err = error(&[
+            ("DATABASE_PATH", "data/a.db"),
+            ("DATABASE_URL", "sqlite://data/b.db"),
+        ]);
+        assert!(
+            err.contains("DATABASE_PATH") && err.contains("different"),
+            "{err}"
+        );
+        let err = error(&[("DATABASE_URL", "sqlite::memory:")]);
+        assert!(err.contains("DATABASE_URL"), "{err}");
+        assert_eq!(path_of_sqlite_url("postgres://h/db"), None);
     }
 
     #[test]
@@ -887,7 +947,8 @@ mod tests {
     }
 
     /// The deprecated names, listed by hand so that a new one must be added.
-    const LEGACY_NAMES: [&str; 4] = [
+    const LEGACY_NAMES: [&str; 5] = [
+        "DATABASE_URL",
         "PRICE_REFRESH_MINUTES",
         "TRADE_MIN_INTERVAL_MS",
         "TRADE_PAGE_WAIT_SECS",
@@ -1014,18 +1075,11 @@ mod tests {
     }
 
     #[test]
-    fn the_summary_leaves_out_secrets_and_reads_back_as_settings() {
+    fn the_summary_leaves_out_the_contact_and_reads_back_as_settings() {
         let c = config(&[("TRADE_CONTACT", "someone@example.com")]).unwrap();
         let summary = c.summary();
         assert!(summary.contains("TRADE_CONTACT=set"), "{summary}");
         assert!(!summary.contains("someone@example.com"), "{summary}");
-        let c = config(&[("DATABASE_URL", "postgres://user:pass@host/db?sslpassword=x")]).unwrap();
-        let summary = c.summary();
-        assert!(
-            summary.contains("DATABASE_URL=postgres://host/db "),
-            "{summary}"
-        );
-        assert!(!summary.contains("pass"), "{summary}");
         let c = config(&[
             ("PRICE_REFRESH_INTERVAL", "90m"),
             ("TRADE_MIN_INTERVAL", "0ms"),
@@ -1045,30 +1099,54 @@ mod tests {
     }
 
     #[test]
-    fn urls_are_logged_without_credentials_query_or_fragment() {
-        for (url, shown) in [
-            ("postgres://user:pa?ss@host/db", "postgres://host/db"),
-            (
-                "postgres://user:pass@host:5432/db?x=1#f",
-                "postgres://host:5432/db",
-            ),
-            ("https://host/a@b", "https://host/a@b"),
-            ("https://u:pw@h/?token=x", "https://h/"),
-            ("sqlite://data/app.db?mode=rwc", "sqlite://data/app.db"),
-            ("user:pw@host/db", "set"),
-            ("sqlite::memory:", "set"),
-            ("u:p@h/x://y", "set"),
-            ("://host", "set"),
-        ] {
-            assert_eq!(loggable_url(url), shown, "{url}");
+    fn urls_are_http_addresses_without_credentials_query_or_fragment() {
+        for key in ["PUBLIC_URL", "POE2SCOUT_URL", "TRADE_URL"] {
+            let get = |value| {
+                config(&[(key, value)]).map(|c| match key {
+                    "PUBLIC_URL" => c.server.public_url.unwrap(),
+                    "POE2SCOUT_URL" => c.pricing.poe2scout_url,
+                    _ => c.trade.url,
+                })
+            };
+            assert_eq!(
+                get(" https://example.com/ "),
+                Ok("https://example.com".into())
+            );
+            assert_eq!(
+                get("http://armitage:8080"),
+                Ok("http://armitage:8080".into())
+            );
+            assert_eq!(
+                get("https://example.com/base/"),
+                Ok("https://example.com/base".into())
+            );
+            for bad in [
+                "https://user:pw@example.com",
+                "https://user@example.com",
+                "https://example.com?token=x",
+                "https://example.com/?token=x",
+                "https://example.com/#frag",
+                "ftp://example.com",
+                "file:///etc/passwd",
+                "example.com",
+                "https://",
+                "https:///x",
+            ] {
+                let err = get(bad).unwrap_err().to_string();
+                assert!(err.contains(key), "{bad}: {err}");
+                for leaked in ["pw", "token=", "#frag", "passwd", "user@"] {
+                    assert!(!err.contains(leaked), "{bad}: {err}");
+                }
+            }
         }
     }
 
     #[test]
-    fn an_invalid_url_is_reported_without_its_value() {
-        let err = error(&[("PUBLIC_URL", "ftp://u:pw@h/?token=x")]);
-        assert!(err.contains("PUBLIC_URL"), "{err}");
-        assert!(!err.contains("pw") && !err.contains("token"), "{err}");
+    fn parse_url_keeps_a_path() {
+        assert_eq!(
+            parse_url("https://x.test/a/b").as_deref(),
+            Some("https://x.test/a/b")
+        );
     }
 
     #[test]
@@ -1139,28 +1217,5 @@ mod tests {
         ])
         .unwrap_err();
         assert_eq!(err.problems().len(), 5, "{err}");
-    }
-
-    #[test]
-    fn public_url_is_an_http_origin_without_trailing_slash() {
-        assert_eq!(
-            parse_public_url(" https://queue.example.com/ ").as_deref(),
-            Some("https://queue.example.com")
-        );
-        assert_eq!(
-            parse_public_url("http://armitage:8080").as_deref(),
-            Some("http://armitage:8080")
-        );
-        for bad in [
-            "",
-            "queue.example.com",
-            "ftp://x",
-            "https://",
-            "https:///x",
-            "https://x?y",
-        ] {
-            assert_eq!(parse_public_url(bad), None, "{bad}");
-        }
-        assert!(error(&[("PUBLIC_URL", "ftp://x")]).contains("PUBLIC_URL"));
     }
 }
