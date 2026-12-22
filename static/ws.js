@@ -14,10 +14,9 @@
   // is rendered before any push that follows it but can land after it, and
   // would swap the older board over the newer one.
   var inflight = new Set();
-  var HOLD_MS = 10000, touched = 0;
-  ["mousemove", "touchstart"].forEach(function(type){
-    document.addEventListener(type, function(){ touched = Date.now(); }, {passive: true});
-  });
+  var HOLD_MS = 10000, moved = 0, touched = 0;
+  document.addEventListener("mousemove", function(){ moved = Date.now(); }, {passive: true});
+  document.addEventListener("touchstart", function(){ touched = Date.now(); }, {passive: true});
 
   function connect(){
     clearTimeout(retryTimer);
@@ -50,9 +49,9 @@
     // The card the user is looking at must not change. A parked mouse or a
     // forgotten tap would freeze the board, so only recent input counts, and
     // touch screens leave :hover on the last tile tapped.
-    var recent = Date.now() - touched < HOLD_MS;
-    if (recent && matchMedia("(hover:hover)").matches && document.querySelector(".tile:hover")) return true;
-    if (recent && matchMedia("(hover:none)").matches && document.activeElement && document.activeElement.closest(".tile")) return true;
+    var now = Date.now(), shown = document.querySelector(".tile.open");
+    if (now - moved < HOLD_MS && matchMedia("(hover:hover)").matches && document.querySelector(".tile:hover")) return true;
+    if (now - touched < HOLD_MS && shown && shown.offsetParent) return true;
     var active = document.activeElement;
     return targets.some(function(t){
       // A push would drop keyboard focus to the body and close its card.
@@ -79,6 +78,8 @@
     pending = null;
 
     // Keep <details> open or closed as the user left them.
+    var shownName = document.querySelector(".tile.open .entry-name");
+    var shownId = shownName && shownName.id;
     var kept = {};
     targets.forEach(function(t){
       t.querySelectorAll("details[data-keep]").forEach(function(d){ kept[d.dataset.keep] = d.open; });
@@ -91,6 +92,10 @@
         if (d.dataset.keep in kept) d.open = kept[d.dataset.keep];
       });
     });
+    // A sheet the user left open stays open on the same entry.
+    var back = shownId && document.getElementById(shownId);
+    var tile = back && back.closest(".tile"), fold = tile && tile.closest("details");
+    if (tile && (!fold || fold.open)) tile.classList.add("open");
     document.dispatchEvent(new Event("live:swapped"));
   }
 
