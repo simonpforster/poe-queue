@@ -54,12 +54,12 @@ module.exports = defineConfig({
         TRADE_CONTACT: "",
         // The stub has no limits, and the app queues every trade request, so
         // the default 1s gap would put a later test's search behind earlier ones.
-        TRADE_MIN_INTERVAL_MS: "0",
+        TRADE_MIN_INTERVAL: "0ms",
         TRUSTED_PROXY_HOPS: "0",
         // Set here so a developer's .env can't change them (the app loads it,
         // but variables already set win).
         PUBLIC_URL: "",
-        PRICE_REFRESH_MINUTES: "30",
+        PRICE_REFRESH_INTERVAL: "30m",
         RUST_LOG: "warn",
       },
     },
