@@ -2,6 +2,7 @@ pub mod audit;
 pub mod crafting;
 pub mod event;
 pub mod group;
+mod id;
 pub mod item;
 pub mod league;
 pub mod name;

@@ -1,4 +1,4 @@
-use uuid::Uuid;
+use crate::id::uuid_id;
 
 use super::error::UserError;
 use crate::name::{clean_name, is_invisible};
@@ -37,28 +37,7 @@ pub fn parse_display_name(name: &str) -> Result<String, UserError> {
     Ok(name)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct UserId(Uuid);
-
-impl UserId {
-    pub fn new() -> Self {
-        Self(Uuid::new_v4())
-    }
-
-    pub fn from_uuid(id: Uuid) -> Self {
-        Self(id)
-    }
-
-    pub fn as_uuid(&self) -> &Uuid {
-        &self.0
-    }
-}
-
-impl Default for UserId {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+uuid_id!(UserId);
 
 #[cfg(test)]
 mod tests {

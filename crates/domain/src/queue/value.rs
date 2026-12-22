@@ -1,27 +1,6 @@
-use uuid::Uuid;
+use crate::id::uuid_id;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct QueueItemId(Uuid);
-
-impl QueueItemId {
-    pub fn new() -> Self {
-        Self(Uuid::new_v4())
-    }
-
-    pub fn from_uuid(id: Uuid) -> Self {
-        Self(id)
-    }
-
-    pub fn as_uuid(&self) -> &Uuid {
-        &self.0
-    }
-}
-
-impl Default for QueueItemId {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+uuid_id!(QueueItemId);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position(i32);

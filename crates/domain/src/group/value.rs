@@ -1,27 +1,6 @@
-use uuid::Uuid;
+use crate::id::uuid_id;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct GroupId(Uuid);
-
-impl GroupId {
-    pub fn new() -> Self {
-        Self(Uuid::new_v4())
-    }
-
-    pub fn from_uuid(id: Uuid) -> Self {
-        Self(id)
-    }
-
-    pub fn as_uuid(&self) -> &Uuid {
-        &self.0
-    }
-}
-
-impl Default for GroupId {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+uuid_id!(GroupId);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
