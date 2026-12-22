@@ -13,7 +13,7 @@ use poe_queue_domain::trade::TradeSearchLink;
 use tracing::info;
 
 use super::entry_icon::remember_found;
-use super::trade_pricing::{self, CachedSearch, DEFAULT_SWEEP_LIMIT, asking_exalted};
+use super::trade_pricing::{self, CachedSearch, asking_exalted};
 use crate::port::inbound::trade_link::{
     PriceTradeLinks, RefreshTradeLinkPrices, TradeLinkPrice, TradeLinkProblem,
     TradeLinkServiceError,
@@ -53,6 +53,7 @@ impl TradeLinkPriceUseCase {
         queues: Arc<dyn QueueRepository>,
         events: Arc<dyn EventPublisher>,
         cache_for: Duration,
+        sweep_limit: usize,
     ) -> Self {
         Self {
             items,
@@ -61,14 +62,8 @@ impl TradeLinkPriceUseCase {
             queues,
             events,
             cache_for,
-            sweep_limit: DEFAULT_SWEEP_LIMIT,
+            sweep_limit,
         }
-    }
-
-    #[must_use]
-    pub fn with_sweep_limit(mut self, limit: usize) -> Self {
-        self.sweep_limit = limit;
-        self
     }
 
     /// Search trade and store the outcome. Transient failures (rate limits,
@@ -406,6 +401,7 @@ mod tests {
             queues,
             events.clone(),
             Duration::minutes(15),
+            100,
         );
         Fixture {
             uc,
@@ -594,7 +590,8 @@ mod tests {
         age(&expired, poe_queue_domain::time::Duration::hours(2));
         age(&empty, poe_queue_domain::time::Duration::hours(3));
         f.events.take();
-        let uc = f.uc.with_sweep_limit(2);
+        let mut uc = f.uc;
+        uc.sweep_limit = 2;
         assert_eq!(uc.refresh_queued().await.unwrap(), 2);
         assert_eq!(
             f.events.take(),

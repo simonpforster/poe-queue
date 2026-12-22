@@ -563,7 +563,7 @@ async fn parallel_logins_share_one_allowance() {
 
 #[tokio::test]
 async fn a_forged_forwarded_header_does_not_dodge_the_limit() {
-    let app = spawn_with(|c| c.trusted_proxy_hops = 1).await;
+    let app = spawn_with(|c| c.server.trusted_proxy_hops = 1).await;
     let form = [("display_name", ""), ("email", "x"), ("password", "x")];
     let mut last = StatusCode::OK;
     for i in 0..11 {
@@ -809,7 +809,8 @@ async fn invite_links_bring_new_users_into_the_group() {
 #[tokio::test]
 async fn invite_links_use_the_public_url_when_set() {
     let app =
-        support::spawn_with(|c| c.public_url = Some("https://queue.example.com".into())).await;
+        support::spawn_with(|c| c.server.public_url = Some("https://queue.example.com".into()))
+            .await;
     let owner = app.register("Owner", "owner@example.test").await;
     let group = app.create_group(&owner, "Raiders").await;
     let code = app.invite_code(&owner, &group).await;

@@ -245,7 +245,7 @@ async fn groups_from_before_leagues_get_the_default_league_once_known() {
 
     // Once it's known, groups and prices get it.
     let mut known = config("sqlite::memory:");
-    known.poe_league = Some("Dawn".into());
+    known.pricing.league = Some(poe_queue_domain::league::League::new("Dawn").unwrap());
     build_app(&known, app.db.clone()).await.unwrap();
     assert_eq!(
         leagues(app.db.clone()).await,

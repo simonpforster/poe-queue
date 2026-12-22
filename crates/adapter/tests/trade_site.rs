@@ -41,7 +41,7 @@ async fn a_huge_retry_after_is_not_a_server_error() {
         (StatusCode::TOO_MANY_REQUESTS, retry).into_response()
     })
     .await;
-    let app = spawn_with(|c| c.trade_url = url).await;
+    let app = spawn_with(|c| c.trade.url = url).await;
     let page = app.page("/items?gem=Spark", None).await;
     assert!(page.contains("Trade search is busy"));
 }
@@ -52,7 +52,7 @@ async fn gem_lookups_share_one_failing_load_of_the_names() {
         StatusCode::BAD_GATEWAY.into_response()
     })
     .await;
-    let app = spawn_with(|c| c.trade_url = url).await;
+    let app = spawn_with(|c| c.trade.url = url).await;
     let start = Instant::now();
     let get = |path| app.page(path, None);
     tokio::join!(
@@ -81,7 +81,7 @@ async fn made_up_gems_are_not_stored() {
         r#"{"result":[{"id":"gem","entries":[{"type":"Spark"}]}]}"#.into_response()
     })
     .await;
-    let app = spawn_with(|c| c.trade_url = url).await;
+    let app = spawn_with(|c| c.trade.url = url).await;
     for i in 0..5 {
         let page = app.page(&format!("/items?gem=nonsense{i}"), None).await;
         assert!(page.contains("The trade site has no gem called"), "{page}");
@@ -132,7 +132,7 @@ async fn trade_links_only_reach_the_search_endpoint() {
     // `{}`, gzipped and encoded.
     const EMPTY_QUERY: &str = "H4sIAAAAAAAAA6uuBQBDv6ajAgAAAA";
     let (url, seen) = trade_site(Duration::ZERO, || r#"{"id":"x"}"#.into_response()).await;
-    let app = spawn_with(|c| c.trade_url = url).await;
+    let app = spawn_with(|c| c.trade.url = url).await;
     let alice = app.register("Alice", "alice@example.test").await;
     let group = app.create_group(&alice, "Raid").await;
     // The second link is searched, so waiting for it covers the first.

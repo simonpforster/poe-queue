@@ -21,16 +21,12 @@ use poe_queue_domain::trade::{TradeRequest, TradeSearchLink};
 use super::limits::LimitState;
 use super::with_jitter;
 
-/// Pending requests (waiting or running) when none is configured.
-pub const DEFAULT_QUEUE_SIZE: usize = 200;
 /// How often a request waits for a rate limit to lift before giving up.
 const MAX_LIMIT_HOLDS: u32 = 3;
 /// The longest the queue holds itself for a rate limit. A longer one (a
 /// penalty of minutes or hours) is reported to the caller instead, who tries
 /// again later, as nobody should wait that long behind it.
 const MAX_HOLD: Duration = Duration::from_secs(120);
-/// How long a request a page waits on stays queued before it is given up.
-pub const DEFAULT_PAGE_WAIT: Duration = Duration::from_secs(120);
 /// The pace the queue is assumed to keep, for telling callers when to try
 /// again: about one search per 10s, which is what the limits advertised in
 /// ADR 0011 allow over their longest window.

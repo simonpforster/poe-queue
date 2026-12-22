@@ -8,4 +8,3 @@ pub mod league;
 pub mod queue;
 pub mod trade_link;
 mod trade_pricing;
-pub use trade_pricing::DEFAULT_SWEEP_LIMIT;

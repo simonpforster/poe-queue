@@ -111,7 +111,7 @@ async fn hsts_is_sent_only_when_cookies_are_secure() {
     let res = plain.get("/login", None).await;
     assert!(!res.headers().contains_key("strict-transport-security"));
 
-    let secure = support::spawn_with(|c| c.cookie_secure = true).await;
+    let secure = support::spawn_with(|c| c.session.cookie_secure = true).await;
     let res = secure.get("/login", None).await;
     assert_eq!(
         res.headers()["strict-transport-security"],
