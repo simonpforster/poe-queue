@@ -18,6 +18,11 @@ pub enum MoveOutcome {
     /// Staged → queue.
     Promoted,
     /// Queued or purchased → staging.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueueError::NotFound`] when `id` isn't in the queue, or
+    /// [`QueueError::InvalidTransition`] when the entry is already staged.
     Demoted,
     /// Queued → purchased.
     Purchased,
@@ -39,6 +44,7 @@ pub struct GroupQueue {
 impl GroupQueue {
     /// Build from stored entries, repairing positions if they drifted
     /// (gaps or ties are resolved by position, then age).
+    #[must_use]
     pub fn load(group_id: GroupId, entries: Vec<QueueItem>) -> Self {
         let mut queue = Self {
             group_id,
@@ -49,25 +55,30 @@ impl GroupQueue {
         queue
     }
 
+    #[must_use]
     pub fn group_id(&self) -> &GroupId {
         &self.group_id
     }
 
     /// Every entry, in no particular order.
+    #[must_use]
     pub fn entries(&self) -> &[QueueItem] {
         &self.entries
     }
 
     /// Entries removed since loading; the repository deletes these.
+    #[must_use]
     pub fn removed(&self) -> &[QueueItemId] {
         &self.removed
     }
 
+    #[must_use]
     pub fn get(&self, id: &QueueItemId) -> Option<&QueueItem> {
         self.entries.iter().find(|e| e.id() == id)
     }
 
     /// Queued entries in purchase order.
+    #[must_use]
     pub fn queued(&self) -> Vec<&QueueItem> {
         let mut v: Vec<_> = self.with_status(QueueStatus::Queued).collect();
         v.sort_by_key(|e| e.position().copied());
@@ -75,6 +86,7 @@ impl GroupQueue {
     }
 
     /// Staged entries, oldest first.
+    #[must_use]
     pub fn staged(&self) -> Vec<&QueueItem> {
         let mut v: Vec<_> = self.with_status(QueueStatus::Staged).collect();
         v.sort_by_key(|e| *e.created_at());
@@ -82,12 +94,18 @@ impl GroupQueue {
     }
 
     /// Purchased entries, most recently purchased first.
+    #[must_use]
     pub fn purchased(&self) -> Vec<&QueueItem> {
         let mut v: Vec<_> = self.with_status(QueueStatus::Purchased).collect();
         v.sort_by_key(|e| std::cmp::Reverse(*e.updated_at()));
         v
     }
 
+    /// Adds an entry to staging or the end of the queue.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueueError::MissingItem`] when there is neither a `PoE` item nor a custom name.
     pub fn add(
         &mut self,
         poe_item_id: Option<PoeItemId>,
@@ -116,6 +134,11 @@ impl GroupQueue {
     }
 
     /// Staged → end of the queue.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueueError::NotFound`] when `id` isn't in the queue, or
+    /// [`QueueError::InvalidTransition`] when the entry isn't staged.
     pub fn promote(&mut self, id: &QueueItemId) -> Result<(), QueueError> {
         let next = self.next_position();
         let entry = self.entry_mut(id)?;
@@ -125,6 +148,11 @@ impl GroupQueue {
     }
 
     /// Queued or purchased → staging.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueueError::NotFound`] when `id` isn't in the queue, or
+    /// [`QueueError::InvalidTransition`] when the entry is already staged.
     pub fn demote(&mut self, id: &QueueItemId) -> Result<(), QueueError> {
         let entry = self.entry_mut(id)?;
         expect_status(
@@ -138,6 +166,11 @@ impl GroupQueue {
     }
 
     /// Queued → purchased (leaves the ordering).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueueError::NotFound`] when `id` isn't in the queue, or
+    /// [`QueueError::InvalidTransition`] when the entry isn't queued.
     pub fn mark_purchased(&mut self, id: &QueueItemId) -> Result<(), QueueError> {
         let entry = self.entry_mut(id)?;
         expect_status(entry, &[QueueStatus::Queued], "mark purchased")?;
@@ -146,6 +179,11 @@ impl GroupQueue {
         Ok(())
     }
 
+    /// Takes an entry out of the queue and remembers it as removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueueError::NotFound`] when `id` isn't in the queue.
     pub fn remove(&mut self, id: &QueueItemId) -> Result<QueueItem, QueueError> {
         let idx = self
             .entries
@@ -160,6 +198,11 @@ impl GroupQueue {
 
     /// Move a queued entry to `index` (clamped to the end of the queue).
     /// Returns whether its position changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueueError::NotFound`] when `id` isn't in the queue, or
+    /// [`QueueError::InvalidTransition`] when the entry isn't queued.
     pub fn move_to(&mut self, id: &QueueItemId, index: usize) -> Result<bool, QueueError> {
         expect_status(self.entry_mut(id)?, &[QueueStatus::Queued], "reorder")?;
         let mut order: Vec<QueueItemId> = self.queued().iter().map(|e| e.id().clone()).collect();
@@ -174,8 +217,7 @@ impl GroupQueue {
         let moved = order.remove(from);
         order.insert(to, moved);
         for (i, entry_id) in order.iter().enumerate() {
-            self.entry_mut(entry_id)?
-                .set_position(Some(Position::new(i as i32)));
+            self.entry_mut(entry_id)?.set_position(Some(position_at(i)));
         }
         Ok(true)
     }
@@ -188,6 +230,11 @@ impl GroupQueue {
     /// Allowed moves are the ones the buttons make: staged → queue, queued →
     /// staging or purchased, purchased → staging. Dropping a staged or
     /// purchased entry back into its own list changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueueError::NotFound`] when `id` isn't in the queue, or
+    /// [`QueueError::InvalidTransition`] for a move the buttons don't offer.
     pub fn move_entry(
         &mut self,
         id: &QueueItemId,
@@ -231,6 +278,12 @@ impl GroupQueue {
 
     /// Purchased entries are refused: they are history, and an edit would make
     /// one look like the latest purchase.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueueError::NotFound`] when `id` isn't in the queue,
+    /// [`QueueError::EditPurchased`] for a purchased entry, or
+    /// [`QueueError::MissingItem`] when the edit would leave it with no item or name.
     pub fn update_details(
         &mut self,
         id: &QueueItemId,
@@ -252,7 +305,7 @@ impl GroupQueue {
     }
 
     fn next_position(&self) -> Position {
-        Position::new(self.with_status(QueueStatus::Queued).count() as i32)
+        position_at(self.with_status(QueueStatus::Queued).count())
     }
 
     fn entry_mut(&mut self, id: &QueueItemId) -> Result<&mut QueueItem, QueueError> {
@@ -274,12 +327,17 @@ impl GroupQueue {
             let position = order
                 .iter()
                 .position(|id| id == entry.id())
-                .map(|i| Position::new(i as i32));
+                .map(position_at);
             if entry.position() != position.as_ref() {
                 entry.set_position(position);
             }
         }
     }
+}
+
+/// A queue can't hold `i32::MAX` entries, so saturating never matters.
+fn position_at(index: usize) -> Position {
+    Position::new(i32::try_from(index).unwrap_or(i32::MAX))
 }
 
 fn expect_status(
@@ -305,7 +363,7 @@ mod tests {
         EntryDetails::new(Some(name), None, None).unwrap()
     }
 
-    fn names(entries: Vec<&QueueItem>) -> Vec<String> {
+    fn names(entries: &[&QueueItem]) -> Vec<String> {
         entries
             .iter()
             .map(|e| e.custom_name().unwrap().to_string())
@@ -340,9 +398,9 @@ mod tests {
         let (mut q, _) = queue_of(2);
         q.add(None, UserId::new(), details("s"), Destination::Staging)
             .unwrap();
-        assert_eq!(names(q.queued()), ["e0", "e1"]);
+        assert_eq!(names(&q.queued()), ["e0", "e1"]);
         assert_eq!(positions(&q), [0, 1]);
-        assert_eq!(names(q.staged()), ["s"]);
+        assert_eq!(names(&q.staged()), ["s"]);
         assert!(q.staged()[0].position().is_none());
     }
 
@@ -373,9 +431,9 @@ mod tests {
     fn move_to_reorders_and_clamps() {
         let (mut q, ids) = queue_of(4);
         assert!(q.move_to(&ids[3], 0).unwrap());
-        assert_eq!(names(q.queued()), ["e3", "e0", "e1", "e2"]);
+        assert_eq!(names(&q.queued()), ["e3", "e0", "e1", "e2"]);
         assert!(q.move_to(&ids[3], 99).unwrap());
-        assert_eq!(names(q.queued()), ["e0", "e1", "e2", "e3"]);
+        assert_eq!(names(&q.queued()), ["e0", "e1", "e2", "e3"]);
         assert!(!q.move_to(&ids[0], 0).unwrap());
         assert_eq!(positions(&q), [0, 1, 2, 3]);
     }
@@ -384,16 +442,16 @@ mod tests {
     fn status_transitions_keep_positions_contiguous() {
         let (mut q, ids) = queue_of(3);
         q.mark_purchased(&ids[1]).unwrap();
-        assert_eq!(names(q.queued()), ["e0", "e2"]);
+        assert_eq!(names(&q.queued()), ["e0", "e2"]);
         assert_eq!(positions(&q), [0, 1]);
-        assert_eq!(names(q.purchased()), ["e1"]);
+        assert_eq!(names(&q.purchased()), ["e1"]);
 
         q.demote(&ids[0]).unwrap();
-        assert_eq!(names(q.queued()), ["e2"]);
+        assert_eq!(names(&q.queued()), ["e2"]);
         assert_eq!(positions(&q), [0]);
 
         q.promote(&ids[0]).unwrap();
-        assert_eq!(names(q.queued()), ["e2", "e0"]);
+        assert_eq!(names(&q.queued()), ["e2", "e0"]);
 
         // Purchased entries can go back to staging (undo), not straight to the queue.
         assert!(matches!(
@@ -401,7 +459,7 @@ mod tests {
             Err(QueueError::InvalidTransition { .. })
         ));
         q.demote(&ids[1]).unwrap();
-        assert_eq!(names(q.staged()), ["e1"]);
+        assert_eq!(names(&q.staged()), ["e1"]);
     }
 
     #[test]
@@ -425,7 +483,7 @@ mod tests {
         let (mut q, ids) = queue_of(3);
         q.remove(&ids[0]).unwrap();
         assert_eq!(q.removed(), &[ids[0].clone()]);
-        assert_eq!(names(q.queued()), ["e1", "e2"]);
+        assert_eq!(names(&q.queued()), ["e1", "e2"]);
         assert_eq!(positions(&q), [0, 1]);
     }
 
@@ -439,7 +497,7 @@ mod tests {
         }
         let repaired = GroupQueue::load(q.group_id().clone(), entries);
         assert_eq!(positions(&repaired), [0, 1, 2]);
-        assert_eq!(names(repaired.queued()), ["e0", "e1", "e2"]);
+        assert_eq!(names(&repaired.queued()), ["e0", "e1", "e2"]);
     }
 
     #[test]
@@ -496,12 +554,12 @@ mod tests {
             q.update_details(&ids[0], details("new")),
             Err(QueueError::EditPurchased)
         );
-        assert_eq!(names(q.purchased()), ["e0"]);
+        assert_eq!(names(&q.purchased()), ["e0"]);
         assert_eq!(*q.get(&ids[0]).unwrap().updated_at(), bought_at);
 
         q.demote(&ids[0]).unwrap();
         q.update_details(&ids[0], details("new")).unwrap();
-        assert_eq!(names(q.staged()), ["new"]);
+        assert_eq!(names(&q.staged()), ["new"]);
     }
 
     #[test]
@@ -516,7 +574,7 @@ mod tests {
             q.move_entry(&s, QueueStatus::Queued, 1),
             Ok(MoveOutcome::Promoted)
         );
-        assert_eq!(names(q.queued()), ["e0", "s", "e1", "e2"]);
+        assert_eq!(names(&q.queued()), ["e0", "s", "e1", "e2"]);
         assert_eq!(positions(&q), [0, 1, 2, 3]);
 
         // Within the queue.
@@ -541,17 +599,17 @@ mod tests {
             q.move_entry(&ids[1], QueueStatus::Staged, 5),
             Ok(MoveOutcome::Demoted)
         );
-        assert_eq!(names(q.queued()), ["e2", "s"]);
+        assert_eq!(names(&q.queued()), ["e2", "s"]);
         assert_eq!(positions(&q), [0, 1]);
-        assert_eq!(names(q.purchased()), ["e0"]);
-        assert_eq!(names(q.staged()), ["e1"]);
+        assert_eq!(names(&q.purchased()), ["e0"]);
+        assert_eq!(names(&q.staged()), ["e1"]);
 
         // Purchased → staging undoes the purchase.
         assert_eq!(
             q.move_entry(&ids[0], QueueStatus::Staged, 0),
             Ok(MoveOutcome::Demoted)
         );
-        assert_eq!(names(q.staged()), ["e0", "e1"]);
+        assert_eq!(names(&q.staged()), ["e0", "e1"]);
         assert!(q.purchased().is_empty());
 
         // Unordered lists: dropping back in place is a no-op.
@@ -585,7 +643,7 @@ mod tests {
             Err(QueueError::NotFound)
         );
         // Nothing changed.
-        assert_eq!(names(q.purchased()), ["e0"]);
-        assert_eq!(names(q.staged()), ["e1"]);
+        assert_eq!(names(&q.purchased()), ["e0"]);
+        assert_eq!(names(&q.staged()), ["e1"]);
     }
 }

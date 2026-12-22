@@ -54,6 +54,7 @@ impl QueueItem {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[must_use]
     pub fn reconstitute(
         id: QueueItemId,
         group_id: GroupId,
@@ -106,50 +107,62 @@ impl QueueItem {
         self.updated_at = now();
     }
 
+    #[must_use]
     pub fn id(&self) -> &QueueItemId {
         &self.id
     }
 
+    #[must_use]
     pub fn group_id(&self) -> &GroupId {
         &self.group_id
     }
 
+    #[must_use]
     pub fn poe_item_id(&self) -> Option<&PoeItemId> {
         self.poe_item_id.as_ref()
     }
 
+    #[must_use]
     pub fn custom_name(&self) -> Option<&str> {
         self.custom_name.as_deref()
     }
 
+    #[must_use]
     pub fn trade_link(&self) -> Option<&str> {
         self.trade_link.as_deref()
     }
 
+    #[must_use]
     pub fn position(&self) -> Option<&Position> {
         self.position.as_ref()
     }
 
+    #[must_use]
     pub fn status(&self) -> &QueueStatus {
         &self.status
     }
 
+    #[must_use]
     pub fn added_by(&self) -> &UserId {
         &self.added_by
     }
 
+    #[must_use]
     pub fn notes(&self) -> Option<&str> {
         self.notes.as_deref()
     }
 
+    #[must_use]
     pub fn icon(&self) -> Option<&ItemIcon> {
         self.icon.as_ref()
     }
 
+    #[must_use]
     pub fn created_at(&self) -> &Timestamp {
         &self.created_at
     }
 
+    #[must_use]
     pub fn updated_at(&self) -> &Timestamp {
         &self.updated_at
     }

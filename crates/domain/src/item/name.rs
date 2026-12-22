@@ -28,6 +28,7 @@ fn contains(whole: &[String], part: &[String]) -> bool {
 /// type (`Sapphire Ring with ES`), then the shortest item name it starts
 /// (`Divine` for `Divine Orb`). Wrong now and then, which is accepted for
 /// an image.
+#[must_use]
 pub fn closest_item<'a>(entry: &str, items: &'a [PoeItem]) -> Option<&'a PoeItem> {
     let entry_words = words(entry);
     if entry_words.is_empty() {

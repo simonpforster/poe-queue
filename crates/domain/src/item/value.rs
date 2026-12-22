@@ -9,6 +9,7 @@ pub struct Price {
 
 impl Price {
     /// A price in Exalted Orbs, the unit every price is stored in.
+    #[must_use]
     pub fn exalted(amount: f64) -> Self {
         Self { amount }
     }

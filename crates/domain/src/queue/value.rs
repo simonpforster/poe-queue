@@ -6,10 +6,12 @@ uuid_id!(QueueItemId);
 pub struct Position(i32);
 
 impl Position {
+    #[must_use]
     pub fn new(value: i32) -> Self {
         Self(value)
     }
 
+    #[must_use]
     pub fn as_i32(&self) -> i32 {
         self.0
     }
@@ -32,6 +34,11 @@ pub struct EntryDetails {
 }
 
 impl EntryDetails {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QueueError`] when the name or notes are too long, or the
+    /// trade link isn't an http(s) URL within the length limit.
     pub fn new(
         custom_name: Option<&str>,
         trade_link: Option<&str>,

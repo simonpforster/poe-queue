@@ -11,6 +11,9 @@ edition = "2024"
 rust-version = "1.100.1"
 publish = false
 
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }

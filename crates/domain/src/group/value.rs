@@ -57,18 +57,22 @@ impl std::str::FromStr for Visibility {
 }
 
 impl Role {
+    #[must_use]
     pub fn can_invite(&self) -> bool {
         matches!(self, Role::Owner)
     }
 
+    #[must_use]
     pub fn can_kick(&self) -> bool {
         matches!(self, Role::Owner)
     }
 
+    #[must_use]
     pub fn can_delete_group(&self) -> bool {
         matches!(self, Role::Owner)
     }
 
+    #[must_use]
     pub fn can_change_visibility(&self) -> bool {
         matches!(self, Role::Owner)
     }
@@ -88,14 +92,17 @@ pub enum Access {
 }
 
 impl Access {
+    #[must_use]
     pub fn can_view(&self) -> bool {
         *self >= Access::Viewer
     }
 
+    #[must_use]
     pub fn can_modify(&self) -> bool {
         *self >= Access::Member
     }
 
+    #[must_use]
     pub fn is_owner(&self) -> bool {
         *self == Access::Owner
     }

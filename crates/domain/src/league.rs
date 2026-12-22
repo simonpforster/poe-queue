@@ -5,7 +5,7 @@ use std::fmt;
 
 pub const MAX_LEAGUE_LEN: usize = 64;
 
-/// A league's name as the trade site and PoE2 Scout spell it, e.g.
+/// A league's name as the trade site and `PoE2` Scout spell it, e.g.
 /// `Standard` or `HC Conquerors of Wraeclast`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct League(String);
@@ -15,6 +15,9 @@ pub struct League(String);
 pub struct InvalidLeague;
 
 impl League {
+    /// # Errors
+    ///
+    /// Returns [`InvalidLeague`] when the trimmed name is empty or over 64 characters.
     pub fn new(name: &str) -> Result<Self, InvalidLeague> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > MAX_LEAGUE_LEN {
@@ -23,20 +26,24 @@ impl League {
         Ok(Self(name.to_string()))
     }
 
+    #[must_use]
     pub fn standard() -> Self {
         Self("Standard".to_string())
     }
 
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
     /// Hardcore leagues: `Hardcore` itself and `HC <challenge league>`.
+    #[must_use]
     pub fn is_hardcore(&self) -> bool {
         self.0 == "Hardcore" || self.0.starts_with("HC ")
     }
 
     /// Standard and Hardcore run permanently; challenge leagues end.
+    #[must_use]
     pub fn is_permanent(&self) -> bool {
         self.0 == "Standard" || self.0 == "Hardcore"
     }

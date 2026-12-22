@@ -30,7 +30,10 @@ pub enum ItemCategory {
     Map,
 }
 
-use ItemCategory::*;
+use ItemCategory::{
+    Amulet, Armour, Belt, BodyArmour, Boots, Currency, Flask, Gem, Gloves, Helmet, Jewel, Map,
+    OffHand, Ring, Rune, Weapon,
+};
 
 /// Singular words that name a kind of item.
 const KEYWORDS: &[(ItemCategory, &[&str])] = &[
@@ -183,12 +186,14 @@ fn named_in(text: &str, accept: impl Fn(ItemCategory) -> bool) -> Option<ItemCat
 
 impl ItemCategory {
     /// From the words of a name people wrote, e.g. `Boots 35% ms`.
+    #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         named_in(name, |_| true)
     }
 
-    /// From a PoE2 Scout category. `armour` and `accessory` are narrowed to
+    /// From a `PoE2` Scout category. `armour` and `accessory` are narrowed to
     /// a slot by the item's base type.
+    #[must_use]
     pub fn from_catalogue(category: &str, name: &str, base_type: Option<&str>) -> Option<Self> {
         let worn = |fallback: Option<Self>| {
             named_in(base_type.unwrap_or(name), Self::is_worn).or(fallback)
@@ -209,6 +214,7 @@ impl ItemCategory {
     }
 
     /// From a trade site category filter, e.g. `accessory.ring`.
+    #[must_use]
     pub fn from_trade_filter(option: &str) -> Option<Self> {
         let (group, kind) = option.split_once('.').unwrap_or((option, ""));
         match (group, kind) {
