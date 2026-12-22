@@ -1,3 +1,7 @@
+use std::time::Duration;
+
+use crate::outbound::trade::DEFAULT_MIN_REQUEST_INTERVAL;
+
 const DEFAULT_REFRESH_MINUTES: u64 = 30;
 
 #[derive(Debug, Clone)]
@@ -23,6 +27,9 @@ pub struct AppConfig {
     /// Contact (e.g. an email address) added to the trade site User-Agent,
     /// as GGG asks of API clients. `None` sends the plain User-Agent.
     pub trade_contact: Option<String>,
+    /// Shortest pause between two requests to the trade site, which locks out
+    /// clients that go faster. Only lowered against a stand-in site.
+    pub trade_min_interval: Duration,
 }
 
 impl AppConfig {
@@ -94,6 +101,14 @@ impl AppConfig {
             trade_url: set("TRADE_URL")
                 .unwrap_or_else(|| "https://www.pathofexile.com".to_string()),
             trade_contact: set("TRADE_CONTACT"),
+            trade_min_interval: match set("TRADE_MIN_INTERVAL_MS") {
+                Some(ms) => Duration::from_millis(ms.parse().map_err(|_| {
+                    format!(
+                        "TRADE_MIN_INTERVAL_MS must be a whole number of milliseconds, got {ms:?}"
+                    )
+                })?),
+                None => DEFAULT_MIN_REQUEST_INTERVAL,
+            },
         })
     }
 
@@ -148,6 +163,7 @@ pub fn parse_public_url(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::time::Duration;
 
     use super::{AppConfig, parse_public_url};
 
@@ -250,6 +266,20 @@ mod tests {
         for bad in ["0", "-5", "soon", "18446744073709551615"] {
             assert_eq!(minutes(bad), 30, "{bad}");
         }
+    }
+
+    #[test]
+    fn trade_interval_is_whole_milliseconds_with_a_default() {
+        let interval = |v| config(&[("TRADE_MIN_INTERVAL_MS", v)]).map(|c| c.trade_min_interval);
+        assert_eq!(interval("0"), Ok(Duration::ZERO));
+        assert_eq!(interval("250"), Ok(Duration::from_millis(250)));
+        for bad in ["fast", "-1", "1.5"] {
+            assert!(interval(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            config(&[]).unwrap().trade_min_interval,
+            Duration::from_secs(1)
+        );
     }
 
     #[test]
