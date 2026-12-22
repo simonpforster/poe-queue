@@ -85,7 +85,7 @@
   {#- The only inline script. Keep its body constant (URLs go in attributes), so a
       strict CSP can allow it by hash. The confirm guard is here, not in app.js,
       so that deleting something asks first even before app.js has loaded. #}
-  <script id="loader" data-js="/static/fixi.js /static/app.js" data-dragula="/static/dragula.min.js" data-ws="/static/ws.js">
+  <script id="loader" data-js="{{ crate::inbound::http::assets::url("fixi.js") }} {{ crate::inbound::http::assets::url("app.js") }}" data-dragula="{{ crate::inbound::http::assets::url("dragula.min.js") }}" data-ws="{{ crate::inbound::http::assets::url("ws.js") }}">
     (function(){
       var urls=document.currentScript.dataset.js.split(' ');
       document.addEventListener('submit',function(e){

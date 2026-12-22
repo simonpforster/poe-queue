@@ -2,7 +2,9 @@ name: CI
 
 # Gates run cheapest first; each job needs the previous one, so a failure
 # stops the more expensive jobs from starting.
-#   commits (no toolchain) → fmt → clippy → test → docker and e2e (browser tests)
+#   commits (no toolchain) → fmt and deny → clippy → test → docker and e2e (browser tests)
+# The toolchain comes from rust-toolchain.toml. Caches are saved on main only:
+# pull requests read them, and saving a copy per PR overflows the 10 GB limit.
 
 on:
   pull_request:
@@ -60,22 +62,29 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
+      - run: rustup toolchain install
       - run: cargo fmt --all --check
+
+  deny:
+    name: Dependency policy
+    needs: commits
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
 
   clippy:
     name: Clippy
-    needs: fmt
+    needs: [fmt, deny]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets --locked
 
   test:
@@ -85,8 +94,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --workspace --locked
 
   e2e:
@@ -99,8 +110,10 @@ jobs:
         working-directory: e2e
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -136,4 +149,4 @@ jobs:
           push: false
           tags: poe-queue:ci
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
