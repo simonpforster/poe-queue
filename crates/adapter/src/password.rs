@@ -107,6 +107,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_hash_gets_its_own_salt() {
+        let hasher = Argon2PasswordHasher::new();
+        let first = hasher.hash_password("password123").await.unwrap();
+        let second = hasher.hash_password("password123").await.unwrap();
+        assert_ne!(first, second);
+        for hash in [&first, &second] {
+            assert!(
+                hasher
+                    .verify_password("password123", Some(hash))
+                    .await
+                    .unwrap()
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn verifies_a_hash_stored_by_argon2_0_5() {
         let hasher = Argon2PasswordHasher::new();
         let stored = Some(HASH_FROM_ARGON2_0_5);
