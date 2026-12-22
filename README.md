@@ -72,6 +72,8 @@ gcloud run deploy poe-queue --image "$IMAGE" --region REGION \
   --set-env-vars PUBLIC_URL=https://YOUR-SERVICE-URL
 ```
 
+Each release also publishes the image to `ghcr.io/simonpforster/poe-queue` (tags `X.Y.Z` and `latest`; see [Releases](CLAUDE.md#releases)), so you can deploy that instead of building your own, as long as Cloud Run can pull from it (it can't pull from ghcr directly: use an Artifact Registry remote repository or copy the image).
+
 - `--max-instances 1`: the app must run as a single instance. The queue lock and live updates are in-process, and SQLite is a local file.
 - `--timeout 3600`: Cloud Run ends WebSocket connections at the request timeout. Browsers reconnect, but a longer timeout means fewer reconnects.
 - `--no-cpu-throttling`: keeps CPU on between requests, so the price refresh runs on schedule. Without it, prices refresh only while someone is using the site (a refresh also runs on startup when prices are stale).

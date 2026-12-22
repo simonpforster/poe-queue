@@ -28,6 +28,8 @@ async fn main() {
         .with_ansi(std::io::stdout().is_terminal())
         .init();
 
+    tracing::info!("poe-queue {}", env!("CARGO_PKG_VERSION"));
+
     let config = match AppConfig::from_env() {
         Ok(c) => c,
         Err(e) => {
