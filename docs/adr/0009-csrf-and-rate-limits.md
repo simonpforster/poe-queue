@@ -36,11 +36,12 @@ GET handlers never change state, which this relies on. The WebSocket handshake i
 
 - An attempt is counted before the password is hashed, in the same step as the check, so parallel guesses can't share one allowance.
 - Only failed logins stay counted: the hit is taken back when the login succeeds or fails on our side. A client that hangs up before the answer still counts. A successful login clears that email's count.
-- Emails are normalised as for the account lookup, and cut to 254 characters, before they become limiter keys.
+- Emails are normalised as for the account lookup, and cut to 254 bytes (at a character boundary), before they become limiter keys. IPv6 addresses are limited by their /64 prefix, as one host usually holds a whole /64.
 - An unknown email costs a password hash too, so response times don't reveal which emails have accounts.
 - Once limited, every attempt is refused (including a correct password) until the window frees up, so a limited attacker learns nothing from the response. The response is `429` with `Retry-After` and the form with "Too many attempts. Try again in N minutes."
-- The per-address limit is generous because players may share an address (NAT, a LAN party). The per-email limit stops one account being guessed from many addresses. It also lets someone lock an account out for 15 minutes on purpose; that's the accepted cost.
+- The per-address limit is generous because players may share an address (NAT, a LAN party). The per-email limit stops one account being guessed from many addresses. It also lets anyone who knows an email lock that account out for as long as they keep failing logins, one window after another, on purpose. That is the current trade-off; it is not mitigated yet.
 - A background job forgets expired entries every 5 minutes.
+- Hashing runs on at most one slot per core. A request that waits more than 5 seconds for a slot is answered `503` "busy, try again" instead of queueing without bound, and its login attempt isn't counted.
 
 ### Client address
 
