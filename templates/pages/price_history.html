@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Price history of {{ entry_name }} - poe-queue{% endblock %}
+{% import "partials/nav_user.html" as nav %}
+{% block nav_user %}{% call nav::or_login(user) %}{% endcall %}{% endblock %}
+{% block content %}
+<p class="small"><a href="/groups/{{ id }}#queue">&larr; Back to {{ name }}</a></p>
+<section class="card">
+  <h1>Price history of {{ entry_name }}</h1>
+  <div class="pchart pchart-wide">{% let url = None::<String> %}{% include "partials/price_chart.html" %}</div>
+  {% if !rows.is_empty() %}
+  <table class="pc-table small">
+    <thead><tr><th scope="col">When</th><th scope="col">Result</th><th scope="col">Median (ex)</th><th scope="col">Listed</th></tr></thead>
+    <tbody>
+    {% for r in rows %}<tr><td>{{ r.when }}</td><td>{{ r.outcome }}</td><td>{{ r.median }}</td><td>{{ r.total }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endblock %}

@@ -63,6 +63,16 @@ test("an entry with a trade link is priced from its instant buyout listings", as
   await expect(ring.getByRole("link", { name: /trade/ })).toBeVisible();
   await expect(page.locator("#queue")).toContainText("Total 2");
 
+  // The card draws its price history (ADR 0016) once it has been hovered for
+  // a moment; each search left a point behind. A live update that replaces
+  // the board starts over, so retry from outside the tile.
+  await expect(async () => {
+    await page.mouse.move(0, 0);
+    await ring.hover();
+    await expect(ring.locator(".pchart svg")).toBeAttached({ timeout: 1500 });
+  }).toPass();
+  await expect(ring.locator(".pchart figcaption")).toContainText("now 2");
+
   // Only the image drags: buttons and links keep their own clicks.
   await page.waitForFunction(() => !!window.dragula);
   await ring.hover();

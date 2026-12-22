@@ -25,6 +25,7 @@ use poe_queue_application::usecase::entry_icon::EntryIconUseCase;
 use poe_queue_application::usecase::group::GroupUseCase;
 use poe_queue_application::usecase::item::ItemUseCase;
 use poe_queue_application::usecase::league::LeagueUseCase;
+use poe_queue_application::usecase::price_history::PriceHistoryUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
 use poe_queue_application::usecase::trade_link::{RefreshPolicy, TradeLinkPriceUseCase};
 
@@ -177,6 +178,28 @@ async fn prepare_leagues(items: &ItemUseCase) {
     }
 }
 
+fn refresh_policy(config: &AppConfig) -> RefreshPolicy {
+    RefreshPolicy {
+        cache_for: domain_duration(config.trade.cache_ttl),
+        sweep_limit: config.trade.refresh_limit,
+    }
+}
+
+/// The price history store and the charts read from it (ADR 0016).
+fn price_history(
+    out: &Outbound,
+    pool: &SqlitePool,
+) -> (Arc<SqlitePriceHistoryRepository>, Arc<PriceHistoryUseCase>) {
+    let repo = Arc::new(SqlitePriceHistoryRepository::new(pool.clone()));
+    let use_case = Arc::new(PriceHistoryUseCase::new(
+        out.group_repo.clone(),
+        out.queue_repo.clone(),
+        out.item_repo.clone(),
+        repo.clone(),
+    ));
+    (repo, use_case)
+}
+
 /// Composition root: wire every port to its adapter and build the router.
 ///
 /// # Errors
@@ -188,6 +211,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
     let session_layer = session_layer(config, &session_store).await?;
 
     let out = Outbound::new(config, &pool)?;
+    let (history_repo, price_history_use_case) = price_history(&out, &pool);
     let password_hasher = Arc::new(Argon2PasswordHasher::new());
     let events = Arc::new(GroupBroadcaster::new());
 
@@ -234,14 +258,11 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
     let trade_link_use_case = Arc::new(TradeLinkPriceUseCase::new(
         out.item_repo.clone(),
         link_price_repo,
-        Arc::new(SqlitePriceHistoryRepository::new(pool.clone())),
+        history_repo.clone(),
         out.trade,
         out.queue_repo.clone(),
         events.clone(),
-        RefreshPolicy {
-            cache_for: domain_duration(config.trade.cache_ttl),
-            sweep_limit: config.trade.refresh_limit,
-        },
+        refresh_policy(config),
     ));
     let queue_use_case = Arc::new(
         QueueUseCase::new(
@@ -273,6 +294,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
         trade_links: trade_link_use_case.clone(),
         leagues: league_use_case,
         queue: queue_use_case,
+        price_history: price_history_use_case,
         events,
         limits: limits.clone(),
         shutdown: shutdown_rx,

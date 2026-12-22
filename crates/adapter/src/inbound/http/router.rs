@@ -17,6 +17,7 @@ use super::live;
 use super::middleware::{auth_optional, auth_required};
 use super::origin::reject_cross_origin;
 use super::pages;
+use super::price_chart;
 use super::queue;
 use crate::state::AppState;
 
@@ -43,6 +44,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/groups/{id}/ws", get(live::group_socket))
         .route("/groups/{id}/purchased", get(history::purchased_page))
         .route("/groups/{id}/activity", get(history::activity))
+        .route(
+            "/groups/{id}/entries/{entry}/chart",
+            get(price_chart::entry_chart),
+        )
+        .route(
+            "/groups/{id}/entries/{entry}/history",
+            get(price_chart::entry_history_page),
+        )
         .route("/items", get(items::search_items))
         .route("/items/gem-craft", get(crafting::gem::gem_craft))
         .route("/invite/{code}", get(invite::view_invite))

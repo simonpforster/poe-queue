@@ -5,6 +5,7 @@ use poe_queue_application::usecase::crafting::gem::GemCraftUseCase;
 use poe_queue_application::usecase::group::GroupUseCase;
 use poe_queue_application::usecase::item::ItemUseCase;
 use poe_queue_application::usecase::league::LeagueUseCase;
+use poe_queue_application::usecase::price_history::PriceHistoryUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
 use poe_queue_application::usecase::trade_link::TradeLinkPriceUseCase;
 
@@ -20,6 +21,7 @@ pub struct AppState {
     pub trade_links: Arc<TradeLinkPriceUseCase>,
     pub leagues: Arc<LeagueUseCase>,
     pub queue: Arc<QueueUseCase>,
+    pub price_history: Arc<PriceHistoryUseCase>,
     pub events: Arc<GroupBroadcaster>,
     pub limits: Arc<AuthLimits>,
     /// Becomes true when the server is shutting down: live sockets close so

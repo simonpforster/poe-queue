@@ -251,6 +251,38 @@
     if (tile) tile.classList.add("dismissed");
   });
 
+  // A card's price chart loads the first time its tile is opened (focus, tap,
+  // or 150ms of hover, so sweeping across tiles fetches nothing), and again
+  // when a board update replaces it while the card is still open. The
+  // placeholder's link names the entry; a failed load is tried again.
+  var chartTimer, hoverTile;
+  function openChart(tile){
+    var slot = tile && tile.querySelector(".pchart:not([data-loaded])");
+    var link = slot && slot.querySelector("a");
+    if (!link) return;
+    slot.dataset.loaded = "1";
+    fetch(link.href.replace(/\/history$/, "/chart"), {headers: {"FX-Request": "true"}})
+      .then(function(r){ return r.ok ? r.text() : Promise.reject(r.status); })
+      .then(function(html){ slot.innerHTML = html; })
+      .catch(function(){ delete slot.dataset.loaded; });
+  }
+  document.addEventListener("mouseover", function(e){
+    var tile = (e.target.closest && e.target.closest(".tile")) || null;
+    if (tile === hoverTile) return;
+    hoverTile = tile;
+    clearTimeout(chartTimer);
+    if (tile) chartTimer = setTimeout(function(){ openChart(tile); }, 150);
+  });
+  ["focusin", "click"].forEach(function(t){
+    document.addEventListener(t, function(e){ openChart(e.target.closest && e.target.closest(".tile")); });
+  });
+  function reopenChart(){
+    hoverTile = null;
+    openChart(document.querySelector(".tile.open") || document.querySelector(".tile:focus-within") || document.querySelector(".tile:hover"));
+  }
+  document.addEventListener("live:swapped", reopenChart);
+  document.addEventListener("fx:swapped", reopenChart);
+
   // Edit forms load when opened, keeping them out of the first round trip.
   // Live updates restore open <details>, which fires toggle and reloads them.
   function loadEdit(d){

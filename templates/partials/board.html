@@ -45,6 +45,7 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
       {% call entry::icon(e, board.can_modify) %}{% endcall %}
       <div class="tip" role="group" aria-labelledby="n{{ e.url }}">
         {% call entry::details(e) %}{% endcall %}
+        {% call entry::chart(e) %}{% endcall %}
         {% if board.can_modify %}
         <div class="entry-actions">
           {% call actions_open(e.url, "purchase") %}{% endcall %}
@@ -78,6 +79,7 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
       {% call entry::icon(e, board.can_modify) %}{% endcall %}
       <div class="tip" role="group" aria-labelledby="n{{ e.url }}">
         {% call entry::details(e) %}{% endcall %}
+        {% call entry::chart(e) %}{% endcall %}
         {% if board.can_modify %}
         <div class="entry-actions">
           {% call actions_open(e.url, "promote") %}{% endcall %}
@@ -108,6 +110,7 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
         {% call entry::icon(e, board.can_modify) %}{% endcall %}
         <div class="tip" role="group" aria-labelledby="n{{ e.url }}">
           {% call entry::details(e) %}{% endcall %}
+          {% call entry::chart(e) %}{% endcall %}
           {% if board.can_modify %}
           <div class="entry-actions">
             {% call actions_open(e.url, "demote") %}{% endcall %}

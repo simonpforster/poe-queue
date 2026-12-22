@@ -117,7 +117,7 @@ A new outbound port in the application crate, `PriceHistoryRepository`, kept apa
 - `latest(&SeriesKey) -> Option<PricePoint>`: the newest point, used to tell whether a search already ended.
 - `series(&SeriesKey, since: Timestamp) -> Vec<PricePoint>`, in time order, for the chart.
 
-`PricePoint`, `SeriesKey` and `PriceSource` live in the port's module (`price_history_repo.rs`), beside `LinkSearchOutcome` which they use, not in the domain crate. There is no separate ask type: the asks are the trade client's `TradeListing`. A batch `series_many`, one query for a board of entries, is left to the display PR, which needs it. The SQLite adapter lives beside `trade_link_price_repo.rs`. The use case takes the port in its constructor, and records after `prices.save`; a failed write is logged and doesn't undo the price.
+`PricePoint`, `SeriesKey` and `PriceSource` live in the port's module (`price_history_repo.rs`), beside `LinkSearchOutcome` which they use, not in the domain crate. There is no separate ask type: the asks are the trade client's `TradeListing`. A batch `series_many`, one query for a board of entries, isn't built: the chart is loaded per entry, so nothing would call it. It is a small addition if tile sparklines ever need it. The SQLite adapter lives beside `trade_link_price_repo.rs`. The use case takes the port in its constructor, and records after `prices.save`; a failed write is logged and doesn't undo the price.
 
 ### Display
 
