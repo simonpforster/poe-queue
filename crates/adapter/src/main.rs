@@ -40,13 +40,15 @@ async fn main() {
         }
     };
 
+    tracing::info!("settings: {}", config.summary());
+
     if let Some(dir) = config.database_dir()
         && let Err(e) = std::fs::create_dir_all(dir)
     {
         tracing::warn!("could not create {}: {e}", dir.display());
     }
 
-    let pool = connect_database(&config.database.url)
+    let pool = connect_database(&config.database.url())
         .await
         .expect("failed to open database");
     let app = build_app(&config, pool.clone())

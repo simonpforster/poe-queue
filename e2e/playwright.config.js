@@ -45,7 +45,7 @@ module.exports = defineConfig({
       timeout: 600_000,
       reuseExistingServer: false,
       env: {
-        DATABASE_URL: `sqlite://${db}?mode=rwc`,
+        DATABASE_PATH: db,
         HOST: "127.0.0.1",
         PORT: String(APP_PORT),
         COOKIE_SECURE: "false",
@@ -60,6 +60,12 @@ module.exports = defineConfig({
         // but variables already set win).
         PUBLIC_URL: "",
         PRICE_REFRESH_INTERVAL: "30m",
+        // The old names too: left over in a .env, they'd clash with these.
+        DATABASE_URL: "",
+        PRICE_REFRESH_MINUTES: "",
+        TRADE_MIN_INTERVAL_MS: "",
+        TRADE_PAGE_WAIT_SECS: "",
+        TRADE_CACHE_MINUTES: "",
         RUST_LOG: "warn",
       },
     },

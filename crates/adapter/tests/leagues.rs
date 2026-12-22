@@ -233,9 +233,7 @@ async fn groups_from_before_leagues_get_the_default_league_once_known() {
 
     // The price source is unreachable and there's no POE_LEAGUE: the default
     // isn't known, so nothing is guessed. The group shows as Standard.
-    build_app(&config("sqlite::memory:"), app.db.clone())
-        .await
-        .unwrap();
+    build_app(&config(), app.db.clone()).await.unwrap();
     assert_eq!(
         leagues(app.db.clone()).await,
         (String::new(), (String::new(), 7.0))
@@ -244,7 +242,7 @@ async fn groups_from_before_leagues_get_the_default_league_once_known() {
     assert!(page.contains(r#"title="Prices are from this league">Standard<"#));
 
     // Once it's known, groups and prices get it.
-    let mut known = config("sqlite::memory:");
+    let mut known = config();
     known.pricing.league = Some(poe_queue_domain::league::League::new("Dawn").unwrap());
     build_app(&known, app.db.clone()).await.unwrap();
     assert_eq!(
