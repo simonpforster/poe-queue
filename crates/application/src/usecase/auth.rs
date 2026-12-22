@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use poe_queue_domain::user::entity::User;
-use poe_queue_domain::user::value::{normalize_email, parse_display_name, parse_email};
+use poe_queue_domain::user::value::{
+    normalize_email, parse_display_name, parse_email, parse_password,
+};
 use tracing::info;
 
 use crate::port::inbound::auth::{
@@ -31,12 +33,9 @@ impl AuthUseCase {
 #[async_trait]
 impl RegisterUser for AuthUseCase {
     async fn register(&self, req: RegisterRequest) -> Result<User, AuthError> {
-        let email = parse_email(&req.email).map_err(|_| AuthError::InvalidEmail)?;
-        if req.password.len() < 8 {
-            return Err(AuthError::WeakPassword);
-        }
-        let display_name =
-            parse_display_name(&req.display_name).map_err(|_| AuthError::InvalidDisplayName)?;
+        let email = parse_email(&req.email)?;
+        parse_password(&req.password)?;
+        let display_name = parse_display_name(&req.display_name)?;
 
         let existing = self
             .user_repo
@@ -243,6 +242,12 @@ mod tests {
         assert!(matches!(bad_email, Err(AuthError::InvalidEmail)));
         let weak = uc.register(signup("a@example.test", "short", "A")).await;
         assert!(matches!(weak, Err(AuthError::WeakPassword)));
+        // Seven characters, fourteen bytes.
+        let multibyte = uc.register(signup("a@example.test", "пароль1", "A")).await;
+        assert!(matches!(multibyte, Err(AuthError::WeakPassword)));
+        let huge = "a".repeat(257);
+        let too_long = uc.register(signup("a@example.test", &huge, "A")).await;
+        assert!(matches!(too_long, Err(AuthError::WeakPassword)));
         let no_name = uc
             .register(signup("a@example.test", "password123", "  "))
             .await;

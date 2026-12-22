@@ -4,6 +4,9 @@ use async_trait::async_trait;
 pub enum HashError {
     #[error("password hashing failed: {0}")]
     Failed(String),
+    /// Every hashing slot stayed taken for too long.
+    #[error("password hashing is busy")]
+    Busy,
 }
 
 #[async_trait]

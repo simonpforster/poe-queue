@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use argon2::password_hash::SaltString;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
@@ -15,17 +16,26 @@ use poe_queue_application::port::outbound::password_hasher::{
 const DUMMY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 /// Hashes on the blocking pool, off the threads that serve other requests.
+/// How long a request waits for a free slot before it is told to retry.
+const SLOT_WAIT: Duration = Duration::from_secs(5);
+
 pub struct Argon2PasswordHasher {
     /// One hash per core at a time: the pool has hundreds of threads, and each
     /// hash takes 19 MiB.
     slots: Arc<Semaphore>,
+    slot_wait: Duration,
 }
 
 impl Argon2PasswordHasher {
     pub fn new() -> Self {
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        Self::with_slots(cores, SLOT_WAIT)
+    }
+
+    fn with_slots(slots: usize, slot_wait: Duration) -> Self {
         Self {
-            slots: Arc::new(Semaphore::new(cores)),
+            slots: Arc::new(Semaphore::new(slots)),
+            slot_wait,
         }
     }
 
@@ -33,11 +43,9 @@ impl Argon2PasswordHasher {
         &self,
         work: impl FnOnce() -> Result<T, argon2::password_hash::Error> + Send + 'static,
     ) -> Result<T, HashError> {
-        let slot = self
-            .slots
-            .clone()
-            .acquire_owned()
+        let slot = tokio::time::timeout(self.slot_wait, self.slots.clone().acquire_owned())
             .await
+            .map_err(|_| HashError::Busy)?
             .map_err(|e| HashError::Failed(e.to_string()))?;
         tokio::task::spawn_blocking(move || {
             // Held here, as the work outlives a caller that goes away.
@@ -95,6 +103,14 @@ mod tests {
         assert!(verify("password123", Some(&hash)).await.unwrap());
         assert!(!verify("password124", Some(&hash)).await.unwrap());
         assert!(!verify("password123", None).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_slot_gives_up() {
+        let hasher = Argon2PasswordHasher::with_slots(1, Duration::from_millis(20));
+        let _taken = hasher.slots.clone().acquire_owned().await.unwrap();
+        let res = hasher.hash_password("password123").await;
+        assert!(matches!(res, Err(HashError::Busy)));
     }
 
     #[tokio::test]

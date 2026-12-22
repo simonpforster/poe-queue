@@ -8,7 +8,7 @@ use tower_sessions::Session;
 
 use super::middleware::{clear_session, set_session_user};
 use super::pages::{safe_next, LoginPage, RegisterPage};
-use super::rate_limit::{retry_message, ClientIp};
+use super::rate_limit::{rate_key, retry_message, ClientIp};
 use crate::state::AppState;
 use poe_queue_application::port::inbound::auth::{
     AuthError, AuthenticateUser, LoginRequest, RegisterRequest, RegisterUser,
@@ -37,6 +37,10 @@ fn form_error(action: &str, err: AuthError) -> (StatusCode, String) {
                 "Something went wrong on our side. Please try again.".to_string(),
             )
         }
+        AuthError::Busy => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The server is busy. Please try again in a moment.".to_string(),
+        ),
         other => (StatusCode::OK, other.to_string()),
     }
 }
@@ -110,7 +114,7 @@ pub async fn handle_register(
     Form(form): Form<RegisterForm>,
 ) -> Response {
     let next = safe_next(form.next.as_deref());
-    if let Err(wait) = state.limits.register_per_ip.reserve(&ip.to_string()) {
+    if let Err(wait) = state.limits.register_per_ip.reserve(&rate_key(ip)) {
         tracing::warn!(%ip, "registration rate limited");
         let page = RegisterPage {
             error: Some(retry_message(wait)),
