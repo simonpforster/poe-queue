@@ -3,9 +3,9 @@
 
 mod support;
 
-use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 use reqwest::StatusCode;
-use support::{between, content_type, location, session_cookie, spawn, spawn_with, Via, PASSWORD};
+use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+use support::{PASSWORD, Via, between, content_type, location, session_cookie, spawn, spawn_with};
 
 #[tokio::test]
 async fn register_login_logout() {
@@ -16,10 +16,11 @@ async fn register_login_logout() {
     assert_eq!(location(&res), "/login");
 
     let alice = app.register("Alice", "alice@example.test").await;
-    assert!(app
-        .page("/dashboard", Some(&alice))
-        .await
-        .contains("Your Groups"));
+    assert!(
+        app.page("/dashboard", Some(&alice))
+            .await
+            .contains("Your Groups")
+    );
 
     let res = app.post("/logout", Some(&alice), Via::Page, &[]).await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
@@ -67,11 +68,12 @@ async fn register_login_logout() {
             ],
         )
         .await;
-    assert!(res
-        .text()
-        .await
-        .unwrap()
-        .contains("email already registered"));
+    assert!(
+        res.text()
+            .await
+            .unwrap()
+            .contains("email already registered")
+    );
 }
 
 #[tokio::test]
@@ -416,10 +418,11 @@ async fn private_groups_are_hidden_and_public_ones_read_only() {
 
     let code = app.invite_code(&alice, &group).await;
     app.join(&bob, &code).await;
-    assert!(app
-        .add_entry(&bob, &group, "Bob pick", false)
-        .await
-        .contains("Bob pick"));
+    assert!(
+        app.add_entry(&bob, &group, "Bob pick", false)
+            .await
+            .contains("Bob pick")
+    );
 }
 
 #[tokio::test]
@@ -443,10 +446,11 @@ async fn cross_site_posts_are_refused() {
             .await;
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
     }
-    assert!(!app
-        .page("/dashboard", Some(&alice))
-        .await
-        .contains("Forged"));
+    assert!(
+        !app.page("/dashboard", Some(&alice))
+            .await
+            .contains("Forged")
+    );
 
     let mut same_origin = HeaderMap::new();
     same_origin.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
@@ -743,10 +747,11 @@ async fn invite_links_bring_new_users_into_the_group() {
     let res = app.post(&invite, Some(&newbie), Via::Page, &[]).await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&res), group_page);
-    assert!(app
-        .page(&group_page, Some(&newbie))
-        .await
-        .contains("Newbie"));
+    assert!(
+        app.page(&group_page, Some(&newbie))
+            .await
+            .contains("Newbie")
+    );
 
     // Members following the link again go straight to the group.
     let res = app.get(&invite, Some(&newbie)).await;

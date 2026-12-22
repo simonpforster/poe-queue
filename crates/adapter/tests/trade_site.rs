@@ -13,7 +13,7 @@ use poe_queue_adapter::outbound::persistence::gem_price_repo::SqliteGemPriceRepo
 use poe_queue_application::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
 use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::league::League;
-use support::{spawn, spawn_with, Via};
+use support::{Via, spawn, spawn_with};
 
 type Seen = Arc<Mutex<Vec<String>>>;
 

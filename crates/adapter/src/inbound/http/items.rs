@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 
 use poe_queue_application::port::inbound::auth::AuthenticatedUser;
 use poe_queue_application::port::inbound::item::{
-    ItemServiceError, ItemView, SearchItems, MIN_QUERY_LEN,
+    ItemServiceError, ItemView, MIN_QUERY_LEN, SearchItems,
 };
 use poe_queue_application::port::inbound::league::QueryLeagues;
 use poe_queue_domain::item::category::ItemCategory;
@@ -89,8 +89,12 @@ impl Currency {
     /// Icon from the PoE CDN, the same host as the item icons.
     pub fn icon(&self) -> &'static str {
         match self {
-            Currency::Divine => "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lNb2RWYWx1ZXMiLCJzY2FsZSI6MSwicmVhbG0iOiJwb2UyIn1d/2986e220b3/CurrencyModValues.png",
-            Currency::Exalted => "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lBZGRNb2RUb1JhcmUiLCJzY2FsZSI6MSwicmVhbG0iOiJwb2UyIn1d/ad7c366789/CurrencyAddModToRare.png",
+            Currency::Divine => {
+                "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lNb2RWYWx1ZXMiLCJzY2FsZSI6MSwicmVhbG0iOiJwb2UyIn1d/2986e220b3/CurrencyModValues.png"
+            }
+            Currency::Exalted => {
+                "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lBZGRNb2RUb1JhcmUiLCJzY2FsZSI6MSwicmVhbG0iOiJwb2UyIn1d/ad7c366789/CurrencyAddModToRare.png"
+            }
         }
     }
 
@@ -238,7 +242,7 @@ pub async fn search_items(
 
 #[cfg(test)]
 mod tests {
-    use super::{exact_price, format_price, Currency};
+    use super::{Currency, exact_price, format_price};
 
     fn tag(exalted: f64, divine: Option<f64>) -> (String, Currency) {
         let t = format_price(exalted, divine);

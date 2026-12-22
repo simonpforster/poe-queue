@@ -17,8 +17,8 @@ use poe_queue_domain::queue::value::QueueItemId;
 
 use super::error::AppError;
 use super::is_fixi;
-use super::pages::{audit_rows, render_template, AuditRow, RECENT_ACTIVITY};
-use super::queue::{entry_row, EntryRow};
+use super::pages::{AuditRow, RECENT_ACTIVITY, audit_rows, render_template};
+use super::queue::{EntryRow, entry_row};
 use crate::state::AppState;
 
 #[derive(Template)]

@@ -7,11 +7,11 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, LOCATION, SET_COOKIE};
-use reqwest::{redirect, Response, StatusCode};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, LOCATION, SET_COOKIE};
+use reqwest::{Response, StatusCode, redirect};
 use tokio::net::{TcpListener, TcpStream};
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use poe_queue_adapter::config::AppConfig;
@@ -326,7 +326,7 @@ pub async fn next_push(ws: &mut Socket) -> Pushed {
         match msg {
             Some(Ok(Message::Text(t))) => return Pushed::Html(t.to_string()),
             Some(Ok(Message::Close(frame))) => {
-                return Pushed::Closed(frame.map(|f| u16::from(f.code)).unwrap_or(1005))
+                return Pushed::Closed(frame.map(|f| u16::from(f.code)).unwrap_or(1005));
             }
             Some(Ok(_)) => continue, // pings
             other => panic!("socket ended: {other:?}"),

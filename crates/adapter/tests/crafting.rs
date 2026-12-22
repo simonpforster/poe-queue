@@ -4,9 +4,9 @@
 
 mod support;
 
-use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::StatusCode;
-use support::{between, next_html, spawn, TestApp};
+use reqwest::header::{HeaderMap, HeaderValue};
+use support::{TestApp, between, next_html, spawn};
 
 /// Without a league list, Standard is the only league on offer.
 const LEAGUE: &str = "Standard";

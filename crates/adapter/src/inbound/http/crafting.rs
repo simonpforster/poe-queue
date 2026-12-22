@@ -18,7 +18,7 @@ use poe_queue_domain::user::value::UserId;
 
 use super::error::AppError;
 use super::is_fixi;
-use super::items::{format_price, pick_league, PriceTag};
+use super::items::{PriceTag, format_price, pick_league};
 use super::pages::render_template;
 use crate::state::AppState;
 

@@ -39,7 +39,7 @@ pub const MIN_QUERY_LEN: usize = 2;
 pub trait SearchItems: Send + Sync {
     /// Items matching `query`, priced in `league`.
     async fn search(&self, league: &League, query: &str)
-        -> Result<Vec<ItemView>, ItemServiceError>;
+    -> Result<Vec<ItemView>, ItemServiceError>;
 }
 
 #[async_trait]

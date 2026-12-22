@@ -2,7 +2,7 @@
 
 mod support;
 
-use support::{spawn, TestApp};
+use support::{TestApp, spawn};
 
 async fn seed_item(app: &TestApp, api_id: &str, name: &str, exalted: f64) {
     let id = uuid::Uuid::new_v4().to_string();
@@ -34,10 +34,11 @@ async fn seed_item(app: &TestApp, api_id: &str, name: &str, exalted: f64) {
 async fn odd_searches_match_nothing() {
     let app = spawn().await;
     seed_item(&app, "divine", "Divine Orb", 300.0).await;
-    assert!(app
-        .page("/items?q=divine", None)
-        .await
-        .contains("<strong>Divine Orb</strong>"));
+    assert!(
+        app.page("/items?q=divine", None)
+            .await
+            .contains("<strong>Divine Orb</strong>")
+    );
     for q in [
         "a".repeat(50_001),
         "%00zzz".into(),

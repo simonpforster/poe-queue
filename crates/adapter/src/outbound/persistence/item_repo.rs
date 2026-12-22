@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
 
-use poe_queue_application::port::outbound::item_repo::ItemRepository;
 use poe_queue_application::port::outbound::RepoError;
+use poe_queue_application::port::outbound::item_repo::ItemRepository;
 use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::item::value::{PoeItemId, Price};
@@ -281,7 +281,7 @@ impl ItemRow {
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_like, is_searchable, MAX_QUERY_CHARS};
+    use super::{MAX_QUERY_CHARS, escape_like, is_searchable};
 
     #[test]
     fn escapes_like_wildcards() {

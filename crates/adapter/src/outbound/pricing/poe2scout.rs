@@ -7,8 +7,8 @@
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use serde::de::{self, Deserializer};
 use serde::Deserialize;
+use serde::de::{self, Deserializer};
 use tokio::sync::Mutex;
 
 use poe_queue_application::port::outbound::pricing::{

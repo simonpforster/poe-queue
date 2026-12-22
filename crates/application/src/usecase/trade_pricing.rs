@@ -10,9 +10,9 @@ use chrono::{DateTime, Duration, Utc};
 use poe_queue_domain::league::League;
 use tracing::{info, warn};
 
+use crate::port::outbound::RepoError;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::trade::{TradeError, TradeListing};
-use crate::port::outbound::RepoError;
 
 /// Trade prices in exalted need no conversion.
 pub(crate) const EXALTED: &str = "exalted";

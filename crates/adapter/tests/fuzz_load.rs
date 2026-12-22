@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use support::{spawn, Via};
+use support::{Via, spawn};
 
 /// A search id near the longest accepted that inflates to almost 64 KiB.
 fn dense_id(i: usize) -> String {

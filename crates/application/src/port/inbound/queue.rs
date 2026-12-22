@@ -101,14 +101,14 @@ impl EntryValue {
                 source: ValueSource::TradeLink,
             });
         }
-        if let Some(i) = item {
-            if let Some(exalted) = i.price_exalted {
-                return Some(Self {
-                    exalted,
-                    divine: i.price_divine,
-                    source: ValueSource::Catalogue,
-                });
-            }
+        if let Some(i) = item
+            && let Some(exalted) = i.price_exalted
+        {
+            return Some(Self {
+                exalted,
+                divine: i.price_divine,
+                source: ValueSource::Catalogue,
+            });
         }
         let gem = gem?;
         let (exalted, source) = match (&gem.buy, &gem.estimate) {

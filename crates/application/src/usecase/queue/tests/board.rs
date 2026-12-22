@@ -328,12 +328,14 @@ async fn trade_links_come_first_then_catalogue_then_gem_prices() {
         "a priced link beats the catalogue and gem prices; an unpriced one falls back"
     );
     assert_eq!(board.queued[0].value.unwrap().divine, Some(2.0));
-    assert!(board.queued[4]
-        .trade_price
-        .as_ref()
-        .unwrap()
-        .problem
-        .is_some());
+    assert!(
+        board.queued[4]
+            .trade_price
+            .as_ref()
+            .unwrap()
+            .problem
+            .is_some()
+    );
     assert_eq!(
         board.purchased[0].value.map(|v| (v.exalted, v.source)),
         Some((600.0, ValueSource::TradeLink)),

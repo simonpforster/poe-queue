@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
 
-use poe_queue_application::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
 use poe_queue_application::port::outbound::RepoError;
+use poe_queue_application::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
 use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;

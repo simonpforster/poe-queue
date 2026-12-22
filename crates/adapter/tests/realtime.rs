@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
-use support::{between, next_html, next_push, spawn, Pushed, Via};
+use support::{Pushed, Via, between, next_html, next_push, spawn};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 #[tokio::test]

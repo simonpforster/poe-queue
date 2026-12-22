@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use support::{spawn_with, Via};
+use support::{Via, spawn_with};
 
 const GEMS: &str = r#"{"result":[{"id":"gem","entries":[{"type":"Spark"}]}]}"#;
 

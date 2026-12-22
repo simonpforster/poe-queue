@@ -21,10 +21,10 @@ impl ManageQueue for QueueUseCase {
             entry.trade_link.as_deref(),
             entry.notes.as_deref(),
         )?;
-        if let Some(id) = &entry.poe_item_id {
-            if self.items.find_by_id(id).await?.is_none() {
-                return Err(QueueServiceError::ItemNotFound);
-            }
+        if let Some(id) = &entry.poe_item_id
+            && self.items.find_by_id(id).await?.is_none()
+        {
+            return Err(QueueServiceError::ItemNotFound);
         }
         let (_guard, mut queue) = self.begin(actor, group_id).await?;
         let id = queue.add(entry.poe_item_id, actor.clone(), details, entry.destination)?;

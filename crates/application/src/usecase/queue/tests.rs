@@ -33,7 +33,7 @@ use crate::port::outbound::events::RecordedEvents;
 use crate::port::outbound::group_repo::GroupRepository;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::testing::{
-    display_name_of, Calls, MemAudit, MemDisplayNames, MemGroups, MemItems, MemQueues,
+    Calls, MemAudit, MemDisplayNames, MemGroups, MemItems, MemQueues, display_name_of,
 };
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;

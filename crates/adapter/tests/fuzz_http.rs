@@ -7,9 +7,9 @@ mod support;
 use std::collections::BTreeSet;
 
 use futures_util::SinkExt;
-use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::StatusCode;
-use support::{location, next_html, session_cookie, spawn, spawn_with, TestApp, User, Via};
+use reqwest::header::{HeaderMap, HeaderValue};
+use support::{TestApp, User, Via, location, next_html, session_cookie, spawn, spawn_with};
 use tokio_tungstenite::tungstenite::Message;
 
 /// A small deterministic generator (SplitMix64), so failures replay.

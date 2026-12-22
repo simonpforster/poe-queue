@@ -21,6 +21,7 @@ use poe_queue_domain::trade::TradeSearchLink;
 use poe_queue_domain::user::entity::User;
 use poe_queue_domain::user::value::UserId;
 
+use crate::port::outbound::RepoError;
 use crate::port::outbound::audit_repo::AuditRepository;
 use crate::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
 use crate::port::outbound::group_repo::GroupRepository;
@@ -34,7 +35,6 @@ use crate::port::outbound::trade_link_price_repo::{
     TradeLinkPriceRecord, TradeLinkPriceRepository,
 };
 use crate::port::outbound::user_repo::UserRepository;
-use crate::port::outbound::RepoError;
 
 /// Counts repository calls, one per method call, which is about one query
 /// each on a real database.

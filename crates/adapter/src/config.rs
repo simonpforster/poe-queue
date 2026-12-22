@@ -149,7 +149,7 @@ pub fn parse_public_url(raw: &str) -> Option<String> {
 mod tests {
     use std::collections::HashMap;
 
-    use super::{parse_public_url, AppConfig};
+    use super::{AppConfig, parse_public_url};
 
     #[test]
     fn the_database_directory_comes_from_the_url() {

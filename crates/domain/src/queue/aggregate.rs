@@ -358,14 +358,15 @@ mod tests {
             ),
             Err(QueueError::MissingItem)
         );
-        assert!(q
-            .add(
+        assert!(
+            q.add(
                 Some(PoeItemId::new()),
                 UserId::new(),
                 EntryDetails::default(),
                 Destination::Queue
             )
-            .is_ok());
+            .is_ok()
+        );
     }
 
     #[test]
@@ -451,12 +452,14 @@ mod tests {
         let invisible = EntryDetails::new(Some("\u{200b}\u{202e}"), None, None).unwrap();
         assert_eq!(invisible.custom_name, None);
 
-        assert!(EntryDetails::new(
-            None,
-            Some("https://www.pathofexile.com/trade2/search/x"),
-            None
-        )
-        .is_ok());
+        assert!(
+            EntryDetails::new(
+                None,
+                Some("https://www.pathofexile.com/trade2/search/x"),
+                None
+            )
+            .is_ok()
+        );
         for bad in [
             "javascript:alert(1)",
             "ftp://x",

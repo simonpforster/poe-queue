@@ -14,10 +14,10 @@ use poe_queue_application::port::inbound::entry_icon::KeepEntryIcons;
 use poe_queue_application::port::outbound::item_repo::ItemRepository;
 use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::league::League;
-use reqwest::header::CACHE_CONTROL;
 use reqwest::StatusCode;
-use serde_json::{json, Value};
-use support::{between, content_type, spawn, spawn_with, TestApp, User, Via};
+use reqwest::header::CACHE_CONTROL;
+use serde_json::{Value, json};
+use support::{TestApp, User, Via, between, content_type, spawn, spawn_with};
 
 const CDN: &str = "https://web.poecdn.com/gen/image";
 
@@ -368,10 +368,12 @@ async fn entries_without_an_image_show_their_category_or_a_placeholder() {
     let sprite = between(&board, r#"<use href=""#, "#");
     let res = app.get(sprite, None).await;
     assert_eq!(res.status(), StatusCode::OK);
-    assert!(res.headers()[CACHE_CONTROL]
-        .to_str()
-        .unwrap()
-        .contains("immutable"));
+    assert!(
+        res.headers()[CACHE_CONTROL]
+            .to_str()
+            .unwrap()
+            .contains("immutable")
+    );
     assert_eq!(content_type(&res), "image/svg+xml");
     assert!(res.text().await.unwrap().contains(r#"<symbol id="weapon""#));
 }
