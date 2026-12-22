@@ -242,7 +242,8 @@ impl AppConfig {
     }
 
     /// The settings in effect as `NAME=value` pairs for the start-up log.
-    /// Nothing personal: the trade contact only shows whether it is set.
+    /// Nothing personal or secret: the trade contact only shows whether it is
+    /// set, and URLs lose any credentials and query.
     #[must_use]
     pub fn summary(&self) -> String {
         let set = |o: &Option<String>| if o.is_some() { "set" } else { "unset" };
@@ -254,14 +255,17 @@ impl AppConfig {
             format!("TRUSTED_PROXY_HOPS={}", server.trusted_proxy_hops),
             format!(
                 "PUBLIC_URL={}",
-                server.public_url.as_deref().unwrap_or("unset")
+                server
+                    .public_url
+                    .as_deref()
+                    .map_or("unset".into(), loggable_url)
             ),
-            format!("DATABASE_URL={}", self.database.url),
+            format!("DATABASE_URL={}", loggable_url(&self.database.url)),
             format!("COOKIE_SECURE={}", self.session.cookie_secure),
-            format!("POE2SCOUT_URL={}", pricing.poe2scout_url),
+            format!("POE2SCOUT_URL={}", loggable_url(&pricing.poe2scout_url)),
             format!("POE_LEAGUE={}", league.as_deref().unwrap_or("unset")),
             format!("PRICE_REFRESH_INTERVAL={:?}", pricing.refresh_interval),
-            format!("TRADE_URL={}", trade.url),
+            format!("TRADE_URL={}", loggable_url(&trade.url)),
             format!("TRADE_CONTACT={}", set(&trade.contact)),
             format!("TRADE_MIN_INTERVAL={:?}", trade.min_interval),
             format!("TRADE_RATE_MARGIN={}%", trade.rate_margin_percent),
@@ -434,14 +438,14 @@ fn parse_duration(raw: &str) -> Option<Duration> {
     let split = raw.find(|c: char| !c.is_ascii_digit())?;
     let (digits, unit) = raw.split_at(split);
     let n: u64 = digits.parse().ok()?;
-    let per_unit = match unit {
-        "ms" => return Some(Duration::from_millis(n)).filter(|d| *d <= MAX_DURATION),
-        "s" => 1,
-        "m" => 60,
-        "h" => 3600,
+    let duration = match unit {
+        "ms" => Duration::from_millis(n),
+        "s" => Duration::from_secs(n),
+        "m" => Duration::from_secs(n.checked_mul(60)?),
+        "h" => Duration::from_secs(n.checked_mul(3600)?),
         _ => return None,
     };
-    Some(Duration::from_secs(n.checked_mul(per_unit)?)).filter(|d| *d <= MAX_DURATION)
+    (duration <= MAX_DURATION).then_some(duration)
 }
 
 /// Reads settings through a lookup, noting each invalid one and carrying on
@@ -588,6 +592,18 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
             self.reject(key, expected, &raw);
         }
         parsed
+    }
+}
+
+/// A URL without the credentials before an `@` or the query after a `?`.
+fn loggable_url(url: &str) -> String {
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    match url.split_once("://") {
+        Some((scheme, rest)) => match rest.rsplit_once('@') {
+            Some((_, host)) => format!("{scheme}://{host}"),
+            None => url.to_string(),
+        },
+        None => url.to_string(),
     }
 }
 
@@ -914,6 +930,13 @@ mod tests {
         let summary = c.summary();
         assert!(summary.contains("TRADE_CONTACT=set"), "{summary}");
         assert!(!summary.contains("someone@example.com"), "{summary}");
+        let c = config(&[("DATABASE_URL", "postgres://user:pass@host/db?sslpassword=x")]).unwrap();
+        let summary = c.summary();
+        assert!(
+            summary.contains("DATABASE_URL=postgres://host/db "),
+            "{summary}"
+        );
+        assert!(!summary.contains("pass"), "{summary}");
     }
 
     #[test]
