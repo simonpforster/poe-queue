@@ -177,7 +177,7 @@ See [ADR 0003](adr/0003-poe-data-sources.md) for details. Summary:
 - [x] Item repository (SQLite): case-insensitive substring search on name and base type, prefix matches first. At ~1,400 items a `LIKE` scan is instant and, unlike FTS prefix queries, finds matches mid-word
 - [x] Item search use case and HTTP handler (`GET /items?q=`, full page or fixi fragment)
 - [x] Item search UI with search-as-you-type (fixi.js, lazy-loaded after first paint; works without JS)
-- [x] Price caching and staleness tracking: background refresh on startup and every `PRICE_REFRESH_MINUTES`; prices older than two intervals are marked stale
+- [x] Price caching and staleness tracking: background refresh on startup and every `PRICE_REFRESH_INTERVAL`; prices older than two intervals are marked stale
 - [x] Prices shown in Divine Orbs once an item is worth at least one, otherwise Exalted Orbs
 
 ### Phase 4: Queue + Staging (COMPLETE)

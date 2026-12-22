@@ -32,7 +32,9 @@ Open http://127.0.0.1:8080 and register an account. The SQLite database is creat
 
 ### Configuration
 
-Set these as environment variables or in a `.env` file: A blank value counts as unset and takes the default. A value that is set but invalid stops startup, and every invalid setting is listed together.
+Set these as environment variables or in a `.env` file.
+
+A blank value counts as unset and takes the default. A value that is set but invalid stops startup, and every invalid setting is listed together.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
@@ -41,18 +43,18 @@ Set these as environment variables or in a `.env` file: A blank value counts as 
 | `PORT` | `8080` | Port to listen on. Startup fails if it isn't a valid port |
 | `COOKIE_SECURE` | `true` | Mark the session cookie `Secure`. Set to `false` when reaching a dev server over plain HTTP from another machine (e.g. `HOST=0.0.0.0` and `http://<host>:8080`); otherwise login won't stick. Takes `true`/`false`, `yes`/`no`, `on`/`off` or `1`/`0`; startup fails on anything else |
 | `RUST_LOG` | (none) | Log filter, e.g. `poe_queue=debug,tower_http=debug` |
-| `POE_LEAGUE` | current softcore league | Default league for new groups and price check, e.g. `Standard`. Each group's owner can change its league |
-| `PRICE_REFRESH_MINUTES` | `30` | How often to refresh prices from PoE2 Scout |
+| `POE_LEAGUE` | current softcore league | Default league for new groups and price check, e.g. `Standard`. Each group's owner can change its league. Startup fails if the name isn't 1 to 64 characters |
+| `PRICE_REFRESH_INTERVAL` | `30m` | How often to refresh prices from PoE2 Scout. Takes a duration with a unit (`ms`, `s`, `m` or `h`); startup fails on anything else |
 | `POE2SCOUT_URL` | `https://api.poe2scout.com` | PoE2 Scout API base URL |
 | `TRADE_URL` | `https://www.pathofexile.com` | Official trade site, searched for 21/20 gem prices (ADR 0011) and to price entries from their trade link (ADR 0012) |
 | `TRADE_CONTACT` | (none) | Contact added to the trade site User-Agent, e.g. an email address, as GGG asks of API clients |
-| `TRADE_MIN_INTERVAL_MS` | `250` | Shortest pause between requests to the trade site, on top of the limits it advertises; lower it only against a stand-in site |
-| `TRADE_RATE_MARGIN` | `10` | Percentage of each trade site rate-limit window kept free, at least one request, so requests are spaced to stay inside the limits it advertises (ADR 0015); 0 to 50 |
+| `TRADE_MIN_INTERVAL` | `250ms` | Shortest pause between requests to the trade site, on top of the limits it advertises; lower it only against a stand-in site |
+| `TRADE_RATE_MARGIN` | `10` | Percentage of each trade site rate-limit window kept free, at least one request, so requests are spaced to stay inside the limits it advertises (ADR 0015); 0 to 50, with or without a `%` (`10` or `10%`) |
 | `TRADE_QUEUE_SIZE` | `200` | Most trade site requests waiting at once; every request waits its turn in one queue, and more are refused, the refresh sooner than people's requests (ADR 0015) |
-| `TRADE_PAGE_WAIT_SECS` | `120` | How long a page waits for a trade request in the queue before it is told to try again; entries' lookups and the refresh wait without limit |
-| `TRADE_CACHE_MINUTES` | `15` | How long a trade price is reused before it is searched again |
+| `TRADE_PAGE_WAIT` | `2m` | How long a page waits for a trade request in the queue before it is told to try again; entries' lookups and the refresh wait without limit |
+| `TRADE_CACHE_TTL` | `15m` | How long a trade price is reused before it is searched again |
 | `TRADE_REFRESH_LIMIT` | `100` | Most trade searches of one scheduled refresh, the longest unsearched first; the rest wait for the next one (about one search per 10s is all the site allows) |
-| `PUBLIC_URL` | (browser's address) | Address people use to reach the site, e.g. `https://queue.example.com`. Invite links are built from it; unset, they use whatever address the inviter's browser is on |
+| `PUBLIC_URL` | (browser's address) | Address people use to reach the site, e.g. `https://queue.example.com`. Invite links are built from it; unset, they use whatever address the inviter's browser is on. Startup fails if it isn't an `http://` or `https://` address |
 | `TRUSTED_PROXY_HOPS` | `0` (`1` on Cloud Run) | Reverse proxies in front of the server that append to `X-Forwarded-For`. Used to find the client address for login rate limits; `0` uses the connection's address. Startup fails if it isn't a whole number |
 
 ### Docker

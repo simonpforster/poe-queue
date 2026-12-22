@@ -155,8 +155,8 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 impl AppConfig {
-    /// Settings for tests: a local run's defaults, with no outside access and
-    /// nothing that slows a test down.
+    /// Settings for tests only: a local run's defaults, with no outside access
+    /// and nothing that slows a test down.
     #[must_use]
     pub fn test() -> Self {
         Self {
@@ -260,29 +260,41 @@ impl AppConfig {
         let pricing = Pricing {
             poe2scout_url: env.text("POE2SCOUT_URL").unwrap_or(defaults.poe2scout_url),
             league: env.optional("POE_LEAGUE", "1 to 64 characters", |l| League::new(l).ok()),
-            refresh_interval: env.minutes("PRICE_REFRESH_MINUTES", defaults.refresh_interval),
+            refresh_interval: env.duration(
+                "PRICE_REFRESH_INTERVAL",
+                Some(Legacy::Minutes("PRICE_REFRESH_MINUTES")),
+                defaults.refresh_interval,
+                false,
+            ),
         };
         let defaults = Trade::default();
         let trade = Trade {
             url: env.text("TRADE_URL").unwrap_or(defaults.url),
             contact: env.text("TRADE_CONTACT"),
-            min_interval: Duration::from_millis(env.number(
-                "TRADE_MIN_INTERVAL_MS",
-                millis(defaults.min_interval),
-                "a whole number of milliseconds",
-                |_| true,
-            )),
-            rate_margin_percent: env.number(
+            min_interval: env.duration(
+                "TRADE_MIN_INTERVAL",
+                Some(Legacy::Millis("TRADE_MIN_INTERVAL_MS")),
+                defaults.min_interval,
+                true,
+            ),
+            rate_margin_percent: env.percent(
                 "TRADE_RATE_MARGIN",
                 defaults.rate_margin_percent,
-                &format!("a whole percentage up to {MAX_RATE_MARGIN_PERCENT}"),
-                |p| *p <= MAX_RATE_MARGIN_PERCENT,
+                MAX_RATE_MARGIN_PERCENT,
             ),
             queue_size: env.positive("TRADE_QUEUE_SIZE", defaults.queue_size),
-            page_wait: Duration::from_secs(
-                env.positive("TRADE_PAGE_WAIT_SECS", defaults.page_wait.as_secs()),
+            page_wait: env.duration(
+                "TRADE_PAGE_WAIT",
+                Some(Legacy::Seconds("TRADE_PAGE_WAIT_SECS")),
+                defaults.page_wait,
+                false,
             ),
-            cache_ttl: env.minutes("TRADE_CACHE_MINUTES", defaults.cache_ttl),
+            cache_ttl: env.duration(
+                "TRADE_CACHE_TTL",
+                Some(Legacy::Minutes("TRADE_CACHE_MINUTES")),
+                defaults.cache_ttl,
+                false,
+            ),
             refresh_limit: env.positive("TRADE_REFRESH_LIMIT", defaults.refresh_limit),
         };
         if env.problems.is_empty() {
@@ -299,8 +311,61 @@ impl AppConfig {
     }
 }
 
-fn millis(d: Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+/// The old name of a duration setting, whose value has a fixed unit.
+#[derive(Clone, Copy)]
+enum Legacy {
+    Millis(&'static str),
+    Seconds(&'static str),
+    Minutes(&'static str),
+}
+
+impl Legacy {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Millis(k) | Self::Seconds(k) | Self::Minutes(k) => k,
+        }
+    }
+
+    fn expected(self, zero_ok: bool) -> String {
+        let unit = match self {
+            Self::Millis(_) => "milliseconds",
+            Self::Seconds(_) => "seconds",
+            Self::Minutes(_) => "minutes",
+        };
+        let above = if zero_ok { "" } else { " above 0" };
+        format!("a whole number of {unit}{above}")
+    }
+
+    fn parse(self, raw: &str, zero_ok: bool) -> Option<Duration> {
+        // Minutes stay within u32 so that converting can't overflow.
+        let n: u64 = match self {
+            Self::Minutes(_) => u32::try_from(raw.parse::<u64>().ok()?).ok()?.into(),
+            _ => raw.parse().ok()?,
+        };
+        if n == 0 && !zero_ok {
+            return None;
+        }
+        Some(match self {
+            Self::Millis(_) => Duration::from_millis(n),
+            Self::Seconds(_) => Duration::from_secs(n),
+            Self::Minutes(_) => minutes(n),
+        })
+    }
+}
+
+/// A whole number and a unit: `250ms`, `30s`, `2m` or `1h`.
+fn parse_duration(raw: &str) -> Option<Duration> {
+    let split = raw.find(|c: char| !c.is_ascii_digit())?;
+    let (digits, unit) = raw.split_at(split);
+    let n: u64 = digits.parse().ok()?;
+    let per_unit = match unit {
+        "ms" => return Some(Duration::from_millis(n)),
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        _ => return None,
+    };
+    Some(Duration::from_secs(n.checked_mul(per_unit)?))
 }
 
 /// Reads settings through a lookup, noting each invalid one and carrying on
@@ -346,11 +411,81 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
         })
     }
 
-    /// Whole minutes above 0, kept to what `u32` holds so converting to
-    /// seconds or milliseconds can't overflow.
-    fn minutes(&mut self, key: &str, default: Duration) -> Duration {
-        let default_minutes = u32::try_from(default.as_secs() / 60).unwrap_or(u32::MAX);
-        minutes(u64::from(self.positive(key, default_minutes)))
+    /// A duration with a unit, `250ms` or `2m`. Its old name, if still set,
+    /// takes a bare number in a fixed unit and is deprecated.
+    fn duration(
+        &mut self,
+        key: &str,
+        legacy: Option<Legacy>,
+        default: Duration,
+        zero_ok: bool,
+    ) -> Duration {
+        let expected = if zero_ok {
+            "a duration like 250ms, 30s, 2m or 1h"
+        } else {
+            "a duration above 0 like 250ms, 30s, 2m or 1h"
+        };
+        let parse_new = |raw: &str| parse_duration(raw).filter(|d| zero_ok || !d.is_zero());
+        let new = self.text(key);
+        let old = legacy.and_then(|l| self.text(l.key()).map(|raw| (l, raw)));
+        let parsed_old = |old: &(Legacy, String)| old.0.parse(&old.1, zero_ok);
+        match (new, old) {
+            (None, None) => default,
+            (Some(raw), None) => parse_new(&raw).unwrap_or_else(|| {
+                self.reject(key, expected, &raw);
+                default
+            }),
+            (None, Some(old)) => {
+                let (legacy, raw) = &old;
+                tracing::warn!("{} is deprecated; use {key} instead", legacy.key());
+                parsed_old(&old).unwrap_or_else(|| {
+                    self.reject(legacy.key(), &legacy.expected(zero_ok), raw);
+                    default
+                })
+            }
+            (Some(raw), Some(old)) => {
+                let (legacy, old_raw) = &old;
+                match (parse_new(&raw), parsed_old(&old)) {
+                    (Some(a), Some(b)) if a == b => {
+                        tracing::warn!("{} is deprecated; use {key} only", legacy.key());
+                        a
+                    }
+                    (Some(_), Some(_)) => {
+                        self.problems.push(format!(
+                            "{key} and {} are both set, to different values; set only {key}",
+                            legacy.key()
+                        ));
+                        default
+                    }
+                    (new, old_parsed) => {
+                        if new.is_none() {
+                            self.reject(key, expected, &raw);
+                        }
+                        if old_parsed.is_none() {
+                            self.reject(legacy.key(), &legacy.expected(zero_ok), old_raw);
+                        }
+                        default
+                    }
+                }
+            }
+        }
+    }
+
+    /// A whole percentage up to `max`, with an optional `%`.
+    fn percent(&mut self, key: &str, default: u8, max: u8) -> u8 {
+        let Some(raw) = self.text(key) else {
+            return default;
+        };
+        let digits = raw.strip_suffix('%').unwrap_or(&raw).trim_end();
+        if let Some(p) = digits.parse().ok().filter(|p| *p <= max) {
+            return p;
+        }
+        self.reject(
+            key,
+            &format!("a whole percentage up to {max}, like 10 or 10%"),
+            &raw,
+        );
+        default
     }
 
     fn boolean(&mut self, key: &str, default: bool) -> bool {
@@ -526,6 +661,95 @@ mod tests {
             let err = error(&[(key, bad)]);
             assert!(err.contains(key), "{key}={bad}: {err}");
         }
+    }
+
+    #[test]
+    fn durations_take_a_unit() {
+        let wait = |v| config(&[("TRADE_PAGE_WAIT", v)]).map(|c| c.trade.page_wait);
+        assert_eq!(wait("90s"), Ok(Duration::from_secs(90)));
+        assert_eq!(wait("2m"), Ok(Duration::from_mins(2)));
+        assert_eq!(wait("1h"), Ok(Duration::from_hours(1)));
+        assert_eq!(wait("1500ms"), Ok(Duration::from_millis(1500)));
+        for bad in [
+            "120",
+            "0s",
+            "2 m",
+            "m",
+            "-1s",
+            "1.5m",
+            "2d",
+            "",
+            "99999999999999999999s",
+        ] {
+            if bad.is_empty() {
+                assert_eq!(wait(bad), Ok(Duration::from_mins(2)), "blank is unset");
+            } else {
+                assert!(wait(bad).is_err(), "{bad}");
+            }
+        }
+        let interval = |v| config(&[("TRADE_MIN_INTERVAL", v)]).map(|c| c.trade.min_interval);
+        assert_eq!(interval("0ms"), Ok(Duration::ZERO));
+        assert_eq!(interval("250ms"), Ok(Duration::from_millis(250)));
+        assert!(interval("250").is_err());
+        let c = config(&[("PRICE_REFRESH_INTERVAL", "5m"), ("TRADE_CACHE_TTL", "45m")]).unwrap();
+        assert_eq!(c.pricing.refresh_interval, Duration::from_mins(5));
+        assert_eq!(c.trade.cache_ttl, Duration::from_mins(45));
+    }
+
+    #[test]
+    fn old_duration_names_still_work_in_their_old_unit() {
+        let c = config(&[
+            ("PRICE_REFRESH_MINUTES", "5"),
+            ("TRADE_MIN_INTERVAL_MS", "0"),
+            ("TRADE_PAGE_WAIT_SECS", "30"),
+            ("TRADE_CACHE_MINUTES", "45"),
+        ])
+        .unwrap();
+        assert_eq!(c.pricing.refresh_interval, Duration::from_mins(5));
+        assert_eq!(c.trade.min_interval, Duration::ZERO);
+        assert_eq!(c.trade.page_wait, Duration::from_secs(30));
+        assert_eq!(c.trade.cache_ttl, Duration::from_mins(45));
+    }
+
+    #[test]
+    fn both_names_must_agree() {
+        let same = config(&[("TRADE_PAGE_WAIT", "2m"), ("TRADE_PAGE_WAIT_SECS", "120")]);
+        assert_eq!(same.unwrap().trade.page_wait, Duration::from_mins(2));
+        let err = error(&[("TRADE_PAGE_WAIT", "2m"), ("TRADE_PAGE_WAIT_SECS", "60")]);
+        assert!(
+            err.contains("TRADE_PAGE_WAIT") && err.contains("different"),
+            "{err}"
+        );
+        let err = error(&[("TRADE_CACHE_TTL", "soon"), ("TRADE_CACHE_MINUTES", "x")]);
+        assert!(
+            err.contains("TRADE_CACHE_TTL") && err.contains("TRADE_CACHE_MINUTES"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn rate_margin_takes_an_optional_percent_sign() {
+        let margin = |v| config(&[("TRADE_RATE_MARGIN", v)]).map(|c| c.trade.rate_margin_percent);
+        assert_eq!(margin("25"), Ok(25));
+        assert_eq!(margin("10%"), Ok(10));
+        assert_eq!(margin("0%"), Ok(0));
+        for bad in ["%", "51%", "-1", "5 0", "half"] {
+            assert!(margin(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_blank_k_service_is_not_cloud_run() {
+        let c = config(&[("K_SERVICE", " ")]).unwrap();
+        assert_eq!(c.bind_addr(), "127.0.0.1:8080");
+        assert_eq!(c.server.trusted_proxy_hops, 0);
+    }
+
+    #[test]
+    fn an_overlong_league_is_rejected_on_its_own() {
+        let err = error(&[("POE_LEAGUE", &"x".repeat(65))]);
+        assert!(err.contains("POE_LEAGUE"), "{err}");
+        assert_eq!(err.matches(';').count(), 0, "{err}");
     }
 
     #[test]
