@@ -297,6 +297,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("my data?x#1%20.db");
         let pool = connect_database(&path).await.unwrap();
+        let (mode, keys): (String, i64) = sqlx::query_as(
+            "SELECT (SELECT journal_mode FROM pragma_journal_mode), (SELECT foreign_keys FROM pragma_foreign_keys)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((mode.as_str(), keys), ("wal", 1));
         pool.close().await;
         assert!(path.exists(), "created at the path as given");
         connect_database(&path).await.unwrap().close().await;

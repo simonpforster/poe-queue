@@ -743,6 +743,7 @@ mod tests {
         assert_eq!(c.bind_addr(), "127.0.0.1:8080");
         assert_eq!(c.server.trusted_proxy_hops, 0);
         assert!(c.session.cookie_secure);
+        assert_eq!(c.database.path, "data/poe-queue.db");
         assert_eq!(c.pricing.refresh_interval, Duration::from_mins(30));
         let trade = &c.trade;
         assert_eq!(trade.min_interval, Duration::from_millis(250));
