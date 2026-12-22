@@ -40,6 +40,8 @@ async fn main() {
         }
     };
 
+    tracing::info!("settings: {}", config.summary());
+
     if let Some(dir) = config.database_dir()
         && let Err(e) = std::fs::create_dir_all(dir)
     {

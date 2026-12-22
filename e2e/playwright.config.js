@@ -60,6 +60,11 @@ module.exports = defineConfig({
         // but variables already set win).
         PUBLIC_URL: "",
         PRICE_REFRESH_INTERVAL: "30m",
+        // The old names too: left over in a .env, they'd clash with these.
+        PRICE_REFRESH_MINUTES: "",
+        TRADE_MIN_INTERVAL_MS: "",
+        TRADE_PAGE_WAIT_SECS: "",
+        TRADE_CACHE_MINUTES: "",
         RUST_LOG: "warn",
       },
     },

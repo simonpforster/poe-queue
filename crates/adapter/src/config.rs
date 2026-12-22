@@ -6,6 +6,49 @@ use poe_queue_domain::league::League;
 
 /// The most of a trade rate-limit window `TRADE_RATE_MARGIN` can keep free.
 const MAX_RATE_MARGIN_PERCENT: u8 = 50;
+/// The longest a duration setting can be: far past any useful value, and well
+/// short of where a timer's deadline arithmetic overflows.
+const MAX_DURATION: Duration = Duration::from_hours(24 * 365);
+
+/// A setting read from the environment, for the reference in the README and
+/// `.env.example`, which tests keep in step with this table.
+#[derive(Debug, Clone, Copy)]
+pub struct Setting {
+    pub name: &'static str,
+    /// The default, written as the value that would set it; `None` when the
+    /// setting is optional with no default.
+    pub default: Option<&'static str>,
+}
+
+const fn setting(name: &'static str, default: Option<&'static str>) -> Setting {
+    Setting { name, default }
+}
+
+/// Every setting [`AppConfig::from_lookup`] reads, apart from the deprecated
+/// old names of renamed ones.
+pub const SETTINGS: &[Setting] = &[
+    setting("DATABASE_URL", Some("sqlite://data/poe-queue.db?mode=rwc")),
+    setting("HOST", Some("127.0.0.1")),
+    setting("PORT", Some("8080")),
+    setting("COOKIE_SECURE", Some("true")),
+    setting("TRUSTED_PROXY_HOPS", Some("0")),
+    setting("PUBLIC_URL", None),
+    setting("POE_LEAGUE", None),
+    setting("POE2SCOUT_URL", Some("https://api.poe2scout.com")),
+    setting("PRICE_REFRESH_INTERVAL", Some("30m")),
+    setting("TRADE_URL", Some("https://www.pathofexile.com")),
+    setting("TRADE_CONTACT", None),
+    setting("TRADE_MIN_INTERVAL", Some("250ms")),
+    setting("TRADE_RATE_MARGIN", Some("10")),
+    setting("TRADE_QUEUE_SIZE", Some("200")),
+    setting("TRADE_PAGE_WAIT", Some("2m")),
+    setting("TRADE_CACHE_TTL", Some("15m")),
+    setting("TRADE_REFRESH_LIMIT", Some("100")),
+];
+
+/// Read outside [`AppConfig`]: `K_SERVICE` by the Cloud Run detection above
+/// it (only to choose other defaults), `RUST_LOG` by the log filter.
+pub const READ_ELSEWHERE: &[&str] = &["K_SERVICE", "RUST_LOG"];
 
 /// Every setting, grouped by what it configures. The defaults live in the
 /// `Default` impls; `from_lookup` only overrides what the environment sets.
@@ -198,6 +241,38 @@ impl AppConfig {
             .filter(|dir| !dir.as_os_str().is_empty())
     }
 
+    /// The settings in effect as `NAME=value` pairs for the start-up log.
+    /// Nothing personal: the trade contact only shows whether it is set.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let set = |o: &Option<String>| if o.is_some() { "set" } else { "unset" };
+        let (server, pricing, trade) = (&self.server, &self.pricing, &self.trade);
+        let league = pricing.league.as_ref().map(ToString::to_string);
+        [
+            format!("HOST={}", server.host),
+            format!("PORT={}", server.port),
+            format!("TRUSTED_PROXY_HOPS={}", server.trusted_proxy_hops),
+            format!(
+                "PUBLIC_URL={}",
+                server.public_url.as_deref().unwrap_or("unset")
+            ),
+            format!("DATABASE_URL={}", self.database.url),
+            format!("COOKIE_SECURE={}", self.session.cookie_secure),
+            format!("POE2SCOUT_URL={}", pricing.poe2scout_url),
+            format!("POE_LEAGUE={}", league.as_deref().unwrap_or("unset")),
+            format!("PRICE_REFRESH_INTERVAL={:?}", pricing.refresh_interval),
+            format!("TRADE_URL={}", trade.url),
+            format!("TRADE_CONTACT={}", set(&trade.contact)),
+            format!("TRADE_MIN_INTERVAL={:?}", trade.min_interval),
+            format!("TRADE_RATE_MARGIN={}%", trade.rate_margin_percent),
+            format!("TRADE_QUEUE_SIZE={}", trade.queue_size),
+            format!("TRADE_PAGE_WAIT={:?}", trade.page_wait),
+            format!("TRADE_CACHE_TTL={:?}", trade.cache_ttl),
+            format!("TRADE_REFRESH_LIMIT={}", trade.refresh_limit),
+        ]
+        .join(" ")
+    }
+
     #[must_use]
     pub fn bind_addr(&self) -> String {
         format!("{}:{}", self.server.host, self.server.port)
@@ -333,7 +408,7 @@ impl Legacy {
             Self::Minutes(_) => "minutes",
         };
         let above = if zero_ok { "" } else { " above 0" };
-        format!("a whole number of {unit}{above}")
+        format!("a whole number of {unit}{above}, at most 365 days")
     }
 
     fn parse(self, raw: &str, zero_ok: bool) -> Option<Duration> {
@@ -345,11 +420,12 @@ impl Legacy {
         if n == 0 && !zero_ok {
             return None;
         }
-        Some(match self {
+        let d = match self {
             Self::Millis(_) => Duration::from_millis(n),
             Self::Seconds(_) => Duration::from_secs(n),
             Self::Minutes(_) => minutes(n),
-        })
+        };
+        (d <= MAX_DURATION).then_some(d)
     }
 }
 
@@ -359,13 +435,13 @@ fn parse_duration(raw: &str) -> Option<Duration> {
     let (digits, unit) = raw.split_at(split);
     let n: u64 = digits.parse().ok()?;
     let per_unit = match unit {
-        "ms" => return Some(Duration::from_millis(n)),
+        "ms" => return Some(Duration::from_millis(n)).filter(|d| *d <= MAX_DURATION),
         "s" => 1,
         "m" => 60,
         "h" => 3600,
         _ => return None,
     };
-    Some(Duration::from_secs(n.checked_mul(per_unit)?))
+    Some(Duration::from_secs(n.checked_mul(per_unit)?)).filter(|d| *d <= MAX_DURATION)
 }
 
 /// Reads settings through a lookup, noting each invalid one and carrying on
@@ -421,9 +497,9 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
         zero_ok: bool,
     ) -> Duration {
         let expected = if zero_ok {
-            "a duration like 250ms, 30s, 2m or 1h"
+            "a whole number and one lowercase unit (ms, s, m or h) like 250ms, 2m or 1h, at most 365 days"
         } else {
-            "a duration above 0 like 250ms, 30s, 2m or 1h"
+            "a whole number above 0 and one lowercase unit (ms, s, m or h) like 250ms, 2m or 1h, at most 365 days"
         };
         let parse_new = |raw: &str| parse_duration(raw).filter(|d| zero_ok || !d.is_zero());
         let new = self.text(key);
@@ -540,7 +616,7 @@ mod tests {
     use std::collections::HashMap;
     use std::time::Duration;
 
-    use super::{AppConfig, ConfigError, parse_public_url};
+    use super::{AppConfig, ConfigError, READ_ELSEWHERE, SETTINGS, parse_public_url};
 
     fn config(vars: &[(&str, &str)]) -> Result<AppConfig, ConfigError> {
         let vars: HashMap<String, String> = vars
@@ -697,6 +773,32 @@ mod tests {
     }
 
     #[test]
+    fn durations_are_one_number_and_one_lowercase_unit_up_to_a_year() {
+        let interval = |v| config(&[("PRICE_REFRESH_INTERVAL", v)]);
+        for bad in [
+            "1h30m",
+            "5M",
+            "10 s",
+            "9999999999999999999s",
+            "366d",
+            "8761h",
+            "525601m",
+            "31536001s",
+            "99999999999999ms",
+        ] {
+            let err = interval(bad).unwrap_err().to_string();
+            assert!(err.contains("PRICE_REFRESH_INTERVAL"), "{bad}: {err}");
+            assert!(err.contains("one lowercase unit"), "{err}");
+        }
+        assert_eq!(
+            interval("8760h").unwrap().pricing.refresh_interval,
+            Duration::from_hours(8760)
+        );
+        let err = error(&[("PRICE_REFRESH_MINUTES", "99999999")]);
+        assert!(err.contains("PRICE_REFRESH_MINUTES"), "{err}");
+    }
+
+    #[test]
     fn old_duration_names_still_work_in_their_old_unit() {
         let c = config(&[
             ("PRICE_REFRESH_MINUTES", "5"),
@@ -736,6 +838,82 @@ mod tests {
         for bad in ["%", "51%", "-1", "5 0", "half"] {
             assert!(margin(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_settings_table_matches_what_is_read_and_its_defaults() {
+        use std::cell::RefCell;
+        let asked = RefCell::new(std::collections::BTreeSet::new());
+        let vars: HashMap<&str, &str> = SETTINGS
+            .iter()
+            .filter_map(|s| s.default.map(|d| (s.name, d)))
+            .collect();
+        let config = AppConfig::from_lookup(|k| {
+            asked.borrow_mut().insert(k.to_string());
+            vars.get(k).map(ToString::to_string)
+        })
+        .unwrap();
+        assert_eq!(config.summary(), AppConfig::default().summary());
+        let known: Vec<&str> = SETTINGS
+            .iter()
+            .map(|s| s.name)
+            .chain(READ_ELSEWHERE.iter().copied().filter(|n| *n == "K_SERVICE"))
+            .collect();
+        let asked = asked.into_inner();
+        for name in &asked {
+            let legacy =
+                name.ends_with("_MINUTES") || name.ends_with("_MS") || name.ends_with("_SECS");
+            assert!(
+                known.contains(&name.as_str()) || legacy,
+                "{name} is read but not in SETTINGS"
+            );
+        }
+        for name in known {
+            assert!(asked.contains(name), "{name} is in SETTINGS but never read");
+        }
+    }
+
+    #[test]
+    fn the_readme_and_env_example_list_every_setting() {
+        let readme = include_str!("../../../README.md");
+        let env_example = include_str!("../../../.env.example");
+        for setting in SETTINGS {
+            let name = setting.name;
+            let row = readme
+                .lines()
+                .find(|l| l.starts_with(&format!("| `{name}` |")))
+                .unwrap_or_else(|| panic!("README has no table row for {name}"));
+            if let Some(default) = setting.default {
+                assert!(
+                    row.contains(&format!("`{default}`")),
+                    "README row for {name} lacks `{default}`"
+                );
+            }
+            assert!(
+                env_example
+                    .lines()
+                    .any(|l| { l.trim_start_matches("# ").starts_with(&format!("{name}=")) }),
+                ".env.example has no {name}= line"
+            );
+        }
+        for name in READ_ELSEWHERE {
+            assert!(
+                readme.contains(&format!("`{name}`")),
+                "README doesn't mention {name}"
+            );
+            assert!(
+                env_example.contains(name),
+                ".env.example doesn't mention {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_summary_leaves_out_the_trade_contact() {
+        let c = config(&[("TRADE_CONTACT", "someone@example.com")]).unwrap();
+        let summary = c.summary();
+        assert!(summary.contains("TRADE_CONTACT=set"), "{summary}");
+        assert!(!summary.contains("someone@example.com"), "{summary}");
     }
 
     #[test]
