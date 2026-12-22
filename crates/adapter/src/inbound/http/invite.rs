@@ -1,6 +1,7 @@
 //! Invite links: `/invite/{code}` shows the group and a join button, or asks
 //! anonymous visitors to log in or register and then brings them back here.
 
+use super::group_url;
 use askama::Template;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -11,7 +12,6 @@ use poe_queue_application::port::inbound::group::{
     GroupServiceError, InvitePreview, ManageGroups, QueryGroups,
 };
 use poe_queue_domain::group::error::GroupError;
-use poe_queue_domain::group::value::GroupId;
 
 use super::pages::render_template;
 use crate::state::AppState;
@@ -52,10 +52,6 @@ fn invite_path(code: &str) -> String {
         .take(32)
         .collect();
     format!("/invite/{}", code.to_ascii_lowercase())
-}
-
-fn group_url(id: &GroupId) -> String {
-    format!("/groups/{}", id.as_uuid())
 }
 
 fn page(

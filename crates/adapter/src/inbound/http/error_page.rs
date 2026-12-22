@@ -5,6 +5,7 @@
 //! requests keep the plain text, which `app.js` shows in place, so an error
 //! page is never swapped into part of a page.
 
+use super::is_fixi;
 use askama::Template;
 use axum::body::{to_bytes, Body};
 use axum::extract::Request;
@@ -24,8 +25,7 @@ pub struct ErrorPage {
 }
 
 pub async fn error_pages(req: Request, next: Next) -> Response {
-    let wants_page =
-        !req.headers().contains_key("fx-request") && !req.uri().path().starts_with("/static/");
+    let wants_page = !is_fixi(req.headers()) && !req.uri().path().starts_with("/static/");
     let res = next.run(req).await;
     let status = res.status();
     if !wants_page || !(status.is_client_error() || status.is_server_error()) {

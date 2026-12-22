@@ -1,3 +1,4 @@
+use crate::port::outbound::password_hasher::HashError;
 use async_trait::async_trait;
 use poe_queue_domain::user::entity::User;
 use poe_queue_domain::user::value::UserId;
@@ -35,6 +36,12 @@ pub enum AuthError {
     InvalidDisplayName,
     #[error("internal error: {0}")]
     Internal(String),
+}
+
+impl From<HashError> for AuthError {
+    fn from(err: HashError) -> Self {
+        Self::Internal(err.to_string())
+    }
 }
 
 #[async_trait]

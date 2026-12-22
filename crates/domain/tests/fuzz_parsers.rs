@@ -11,7 +11,6 @@ use poe_queue_domain::item::category::ItemCategory;
 use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::item::name::closest_item;
-use poe_queue_domain::item::value::PriceCurrency;
 use poe_queue_domain::league::League;
 use poe_queue_domain::queue::value::{EntryDetails, QueueStatus};
 use poe_queue_domain::trade::TradeSearchLink;
@@ -142,7 +141,6 @@ proptest! {
         if let Ok(v) = s.parse::<Role>() { prop_assert_eq!(v.to_string(), s.clone()); }
         if let Ok(v) = s.parse::<Visibility>() { prop_assert_eq!(v.to_string(), s.clone()); }
         if let Ok(v) = s.parse::<QueueStatus>() { prop_assert_eq!(v.to_string(), s.clone()); }
-        if let Ok(v) = s.parse::<PriceCurrency>() { prop_assert_eq!(v.to_string(), s.clone()); }
         if let Ok(v) = s.parse::<AuditAction>() { prop_assert_eq!(v.to_string(), s.clone()); }
     }
 

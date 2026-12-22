@@ -518,9 +518,6 @@ mod tests {
         async fn save(&self, _: &User) -> Result<(), RepoError> {
             Ok(())
         }
-        async fn find_by_id(&self, _: &UserId) -> Result<Option<User>, RepoError> {
-            Ok(None)
-        }
         async fn find_by_email(&self, _: &str) -> Result<Option<User>, RepoError> {
             Ok(None)
         }
