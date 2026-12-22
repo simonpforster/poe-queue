@@ -264,14 +264,14 @@ impl AppConfig {
             format!("COOKIE_SECURE={}", self.session.cookie_secure),
             format!("POE2SCOUT_URL={}", loggable_url(&pricing.poe2scout_url)),
             format!("POE_LEAGUE={}", league.as_deref().unwrap_or("unset")),
-            format!("PRICE_REFRESH_INTERVAL={:?}", pricing.refresh_interval),
+            format!("PRICE_REFRESH_INTERVAL={}", show(pricing.refresh_interval)),
             format!("TRADE_URL={}", loggable_url(&trade.url)),
             format!("TRADE_CONTACT={}", set(&trade.contact)),
-            format!("TRADE_MIN_INTERVAL={:?}", trade.min_interval),
+            format!("TRADE_MIN_INTERVAL={}", show(trade.min_interval)),
             format!("TRADE_RATE_MARGIN={}%", trade.rate_margin_percent),
             format!("TRADE_QUEUE_SIZE={}", trade.queue_size),
-            format!("TRADE_PAGE_WAIT={:?}", trade.page_wait),
-            format!("TRADE_CACHE_TTL={:?}", trade.cache_ttl),
+            format!("TRADE_PAGE_WAIT={}", show(trade.page_wait)),
+            format!("TRADE_CACHE_TTL={}", show(trade.cache_ttl)),
             format!("TRADE_REFRESH_LIMIT={}", trade.refresh_limit),
         ]
         .join(" ")
@@ -463,8 +463,12 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
     }
 
     fn reject(&mut self, key: &str, expected: &str, got: &str) {
-        self.problems
-            .push(format!("{key} must be {expected}, got {got:?}"));
+        // A URL may carry credentials, so its value is never echoed.
+        self.problems.push(if key.ends_with("_URL") {
+            format!("{key} must be {expected}")
+        } else {
+            format!("{key} must be {expected}, got {got:?}")
+        });
     }
 
     /// A value `check` accepts, parsed by `FromStr`.
@@ -595,16 +599,42 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
     }
 }
 
-/// A URL without the credentials before an `@` or the query after a `?`.
-fn loggable_url(url: &str) -> String {
-    let url = url.split(['?', '#']).next().unwrap_or_default();
-    match url.split_once("://") {
-        Some((scheme, rest)) => match rest.rsplit_once('@') {
-            Some((_, host)) => format!("{scheme}://{host}"),
-            None => url.to_string(),
-        },
-        None => url.to_string(),
+/// A duration in the largest whole unit, as it can be written in a setting.
+fn show(d: Duration) -> String {
+    let ms = d.as_millis();
+    if ms == 0 || !ms.is_multiple_of(1000) {
+        return format!("{ms}ms");
     }
+    let secs = d.as_secs();
+    match (secs % 60, secs % 3600) {
+        (s, _) if s != 0 => format!("{secs}s"),
+        (_, m) if m != 0 => format!("{}m", secs / 60),
+        _ => format!("{}h", secs / 3600),
+    }
+}
+
+/// A URL's scheme, host and path, without credentials, query or fragment.
+/// Anything that isn't `scheme://authority...` is only reported as set, as it
+/// could be a credential in another shape.
+fn loggable_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return "set".into();
+    };
+    let scheme_ok = !scheme.is_empty()
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if !scheme_ok {
+        return "set".into();
+    }
+    // Only a `/` ends the authority: a `?` or `#` in credentials must not
+    // leave part of them looking like a host.
+    let (authority, after) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let cut = |text: &str| text[..text.find(['?', '#']).unwrap_or(text.len())].to_string();
+    format!("{scheme}://{}{}", cut(host), cut(after))
 }
 
 fn parse_bool(raw: &str) -> Option<bool> {
@@ -632,7 +662,7 @@ mod tests {
     use std::collections::HashMap;
     use std::time::Duration;
 
-    use super::{AppConfig, ConfigError, READ_ELSEWHERE, SETTINGS, parse_public_url};
+    use super::{AppConfig, ConfigError, READ_ELSEWHERE, SETTINGS, loggable_url, parse_public_url};
 
     fn config(vars: &[(&str, &str)]) -> Result<AppConfig, ConfigError> {
         let vars: HashMap<String, String> = vars
@@ -856,6 +886,14 @@ mod tests {
         }
     }
 
+    /// The deprecated names, listed by hand so that a new one must be added.
+    const LEGACY_NAMES: [&str; 4] = [
+        "PRICE_REFRESH_MINUTES",
+        "TRADE_MIN_INTERVAL_MS",
+        "TRADE_PAGE_WAIT_SECS",
+        "TRADE_CACHE_MINUTES",
+    ];
+
     #[test]
     fn the_settings_table_matches_what_is_read_and_its_defaults() {
         use std::cell::RefCell;
@@ -870,62 +908,113 @@ mod tests {
         })
         .unwrap();
         assert_eq!(config.summary(), AppConfig::default().summary());
-        let known: Vec<&str> = SETTINGS
-            .iter()
-            .map(|s| s.name)
-            .chain(READ_ELSEWHERE.iter().copied().filter(|n| *n == "K_SERVICE"))
-            .collect();
         let asked = asked.into_inner();
         for name in &asked {
-            let legacy =
-                name.ends_with("_MINUTES") || name.ends_with("_MS") || name.ends_with("_SECS");
+            let known = SETTINGS.iter().any(|s| s.name == name)
+                || READ_ELSEWHERE.contains(&name.as_str())
+                || LEGACY_NAMES.contains(&name.as_str());
+            assert!(known, "{name} is read but not in SETTINGS");
+        }
+        for setting in SETTINGS {
             assert!(
-                known.contains(&name.as_str()) || legacy,
-                "{name} is read but not in SETTINGS"
+                asked.contains(setting.name),
+                "{} is never read",
+                setting.name
             );
         }
-        for name in known {
-            assert!(asked.contains(name), "{name} is in SETTINGS but never read");
+        for name in LEGACY_NAMES {
+            assert!(asked.contains(name), "{name} is never read");
         }
     }
 
+    /// `NAME` and `value` of an `.env.example` line like `NAME=value` or `# NAME=value`.
+    fn env_example_assignments(text: &str) -> Vec<(&str, &str)> {
+        text.lines()
+            .filter_map(|line| {
+                let line = line.strip_prefix("# ").unwrap_or(line);
+                let (name, value) = line.split_once('=')?;
+                let name_ok = !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+                name_ok.then_some((name, value))
+            })
+            .collect()
+    }
+
+    fn is_documented(name: &str) -> bool {
+        SETTINGS.iter().any(|s| s.name == name) || READ_ELSEWHERE.contains(&name)
+    }
+
     #[test]
-    fn the_readme_and_env_example_list_every_setting() {
+    fn the_readme_lists_exactly_the_settings() {
         let readme = include_str!("../../../README.md");
-        let env_example = include_str!("../../../.env.example");
-        for setting in SETTINGS {
-            let name = setting.name;
-            let row = readme
-                .lines()
-                .find(|l| l.starts_with(&format!("| `{name}` |")))
-                .unwrap_or_else(|| panic!("README has no table row for {name}"));
-            if let Some(default) = setting.default {
-                assert!(
-                    row.contains(&format!("`{default}`")),
-                    "README row for {name} lacks `{default}`"
-                );
-            }
+        let rows: Vec<Vec<&str>> = readme
+            .lines()
+            .filter(|l| l.starts_with("| `"))
+            .map(|l| l.split('|').map(str::trim).collect())
+            .collect();
+        for row in &rows {
+            let name = row[1].trim_matches('`');
             assert!(
-                env_example
-                    .lines()
-                    .any(|l| { l.trim_start_matches("# ").starts_with(&format!("{name}=")) }),
-                ".env.example has no {name}= line"
+                is_documented(name),
+                "README documents {name}, which isn't in SETTINGS"
             );
+        }
+        for setting in SETTINGS {
+            let row = rows
+                .iter()
+                .find(|r| r[1] == format!("`{}`", setting.name))
+                .unwrap_or_else(|| panic!("README has no row for {}", setting.name));
+            match setting.default {
+                Some(default) => assert!(
+                    row[2].starts_with(&format!("`{default}`")),
+                    "README default for {} isn't `{default}`: {}",
+                    setting.name,
+                    row[2]
+                ),
+                None => assert!(!row[2].starts_with('`'), "{} has no default", setting.name),
+            }
         }
         for name in READ_ELSEWHERE {
             assert!(
                 readme.contains(&format!("`{name}`")),
                 "README doesn't mention {name}"
             );
-            assert!(
-                env_example.contains(name),
-                ".env.example doesn't mention {name}"
-            );
         }
     }
 
     #[test]
-    fn the_summary_leaves_out_the_trade_contact() {
+    fn the_env_example_lists_exactly_the_settings_with_their_defaults() {
+        let text = include_str!("../../../.env.example");
+        let assignments = env_example_assignments(text);
+        for (name, value) in &assignments {
+            assert!(
+                is_documented(name),
+                ".env.example has {name}, which isn't in SETTINGS"
+            );
+            if let Some(default) = SETTINGS
+                .iter()
+                .find(|s| s.name == *name)
+                .and_then(|s| s.default)
+            {
+                assert_eq!(*value, default, "{name} in .env.example isn't its default");
+            }
+        }
+        for setting in SETTINGS {
+            assert!(
+                assignments.iter().any(|(name, _)| *name == setting.name),
+                ".env.example has no {}= line",
+                setting.name
+            );
+        }
+        for name in READ_ELSEWHERE {
+            assert!(text.contains(name), ".env.example doesn't mention {name}");
+        }
+    }
+
+    #[test]
+    fn the_summary_leaves_out_secrets_and_reads_back_as_settings() {
         let c = config(&[("TRADE_CONTACT", "someone@example.com")]).unwrap();
         let summary = c.summary();
         assert!(summary.contains("TRADE_CONTACT=set"), "{summary}");
@@ -937,6 +1026,68 @@ mod tests {
             "{summary}"
         );
         assert!(!summary.contains("pass"), "{summary}");
+        let c = config(&[
+            ("PRICE_REFRESH_INTERVAL", "90m"),
+            ("TRADE_MIN_INTERVAL", "0ms"),
+            ("TRADE_PAGE_WAIT", "90s"),
+            ("TRADE_CACHE_TTL", "3h"),
+        ])
+        .unwrap();
+        let summary = c.summary();
+        for expected in [
+            "PRICE_REFRESH_INTERVAL=90m",
+            "TRADE_MIN_INTERVAL=0ms",
+            "TRADE_PAGE_WAIT=90s",
+            "TRADE_CACHE_TTL=3h",
+        ] {
+            assert!(summary.contains(expected), "{expected} in {summary}");
+        }
+    }
+
+    #[test]
+    fn urls_are_logged_without_credentials_query_or_fragment() {
+        for (url, shown) in [
+            ("postgres://user:pa?ss@host/db", "postgres://host/db"),
+            (
+                "postgres://user:pass@host:5432/db?x=1#f",
+                "postgres://host:5432/db",
+            ),
+            ("https://host/a@b", "https://host/a@b"),
+            ("https://u:pw@h/?token=x", "https://h/"),
+            ("sqlite://data/app.db?mode=rwc", "sqlite://data/app.db"),
+            ("user:pw@host/db", "set"),
+            ("sqlite::memory:", "set"),
+            ("u:p@h/x://y", "set"),
+            ("://host", "set"),
+        ] {
+            assert_eq!(loggable_url(url), shown, "{url}");
+        }
+    }
+
+    #[test]
+    fn an_invalid_url_is_reported_without_its_value() {
+        let err = error(&[("PUBLIC_URL", "ftp://u:pw@h/?token=x")]);
+        assert!(err.contains("PUBLIC_URL"), "{err}");
+        assert!(!err.contains("pw") && !err.contains("token"), "{err}");
+    }
+
+    #[test]
+    fn the_duration_cap_is_exactly_365_days() {
+        let year_ms = 365 * 24 * 3600 * 1000_u64;
+        let ok = |name: &str, value: String| config(&[(name, &value)]).is_ok();
+        assert!(ok("TRADE_CACHE_TTL", format!("{year_ms}ms")));
+        assert!(!ok("TRADE_CACHE_TTL", format!("{}ms", year_ms + 1)));
+        assert!(ok("TRADE_CACHE_TTL", "8760h".into()));
+        assert!(!ok("TRADE_CACHE_TTL", "8761h".into()));
+        assert!(ok("TRADE_MIN_INTERVAL_MS", year_ms.to_string()));
+        assert!(!ok("TRADE_MIN_INTERVAL_MS", (year_ms + 1).to_string()));
+        assert!(ok("TRADE_PAGE_WAIT_SECS", (year_ms / 1000).to_string()));
+        assert!(!ok(
+            "TRADE_PAGE_WAIT_SECS",
+            (year_ms / 1000 + 1).to_string()
+        ));
+        assert!(ok("PRICE_REFRESH_MINUTES", "525600".into()));
+        assert!(!ok("PRICE_REFRESH_MINUTES", "525601".into()));
     }
 
     #[test]
