@@ -62,7 +62,7 @@
   // on pages that have one; the entry buttons work without it.
   // Allowed moves match the buttons; staging and purchased are unordered.
   var moves = {queued: ["queued", "staged", "purchased"], staged: ["queued"], purchased: ["staged"]};
-  var drake = null, loading = false, styled = false, holdFired = false;
+  var drake = null, loading = false, styled = false, holdFired = false, holdTimer = null;
 
   // Touch: a swipe on an image scrolls the page, press-and-hold starts a drag.
   // Dragula would grab at once, so it doesn't see these touches; it gets mouse
@@ -76,7 +76,7 @@
       if (armed) {
         armed.classList.remove("drag-armed");
         // The click after the hold, if any, comes at once; a drag has none.
-        setTimeout(function(){ holdFired = false; }, 600);
+        holdTimer = setTimeout(function(){ holdFired = false; }, 600);
       }
       armed = null;
     }
@@ -193,28 +193,54 @@
 
   // Touch: a tap opens a tile's card as a bottom sheet; a tap elsewhere or
   // Escape closes it. A hold that armed a drag ends in a click, which isn't a tap.
-  document.addEventListener("touchstart", function(){ holdFired = false; }, {capture: true, passive: true});
+  document.addEventListener("touchstart", function(){
+    holdFired = false;
+    clearTimeout(holdTimer);
+  }, {capture: true, passive: true});
   function closeCards(except){
     document.querySelectorAll(".tile.open").forEach(function(t){ if (t !== except) t.classList.remove("open"); });
   }
+  // Closed by the user while focus or the pointer stays on the tile: it stays
+  // closed until both have left (see .dismissed in base.html).
+  function undismiss(e){
+    var t = e.target.closest && e.target.closest(".tile.dismissed");
+    if (!t || (e.relatedTarget && t.contains(e.relatedTarget))) return;
+    if (e.type === "mouseout" && t.contains(document.activeElement)) return;
+    if (e.type === "focusout" && t.matches(":hover")) return;
+    t.classList.remove("dismissed");
+  }
+  document.addEventListener("focusout", undismiss);
+  document.addEventListener("mouseout", undismiss);
   // iOS Safari sends no click for a tap on a plain element, so closing by a tap elsewhere uses pointerdown.
   document.addEventListener("pointerdown", function(e){
     if (!e.target.closest(".tile")) closeCards();
   });
+  // Opening uses click, which iOS sends for tiles because they get cursor:pointer
+  // on touch screens; one path means a tap can't open and close in one go.
   document.addEventListener("click", function(e){
     if (holdFired) { holdFired = false; return; }
     var tile = e.target.closest(".tile");
-    if (e.target.closest(".tip-close")) { closeCards(); e.preventDefault(); return; }
+    if (e.target.closest(".tip-close")) {
+      closeCards();
+      tile.classList.add("dismissed");
+      tile.focus({preventScroll: true});
+      e.preventDefault();
+      return;
+    }
     if (!tile) { closeCards(); return; }
-    if (e.target.closest(".tip") || !(e.pointerType === "touch" || matchMedia("(hover:none)").matches)) return;
+    if (e.target.closest(".tip")) return;
     closeCards(tile);
+    if (!(e.pointerType === "touch" || matchMedia("(hover:none)").matches)) return;
+    tile.classList.remove("dismissed");
     tile.classList.toggle("open");
   });
   document.addEventListener("keydown", function(e){
-    if (e.key !== "Escape") return;
-    closeCards();
+    if (e.key !== "Escape" || e.isComposing) return;
     var a = document.activeElement;
-    if (a && a.closest(".tile")) a.blur();
+    if (a && a.matches("input,textarea,select")) return;
+    var tile = (a && a.closest(".tile")) || document.querySelector(".tile:hover");
+    closeCards();
+    if (tile) tile.classList.add("dismissed");
   });
 
   // Edit forms load when opened, keeping them out of the first round trip.

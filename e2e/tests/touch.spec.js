@@ -81,6 +81,8 @@ test("a live update waits for an open sheet and keeps it open", async () => {
   await other.fill("#custom_name", "Third");
   await other.locator("#add").getByRole("button", { name: "Add to queue" }).click();
   await expect(other.locator("#queue-list")).toContainText("Third");
+  // Touching the sheet restarts the ten-second hold, whatever the CI load.
+  await tile("First").locator(".entry-name").tap();
   await phone.waitForTimeout(1500);
   await expect(tile("Third")).toHaveCount(0);
   await opened("First");
@@ -94,4 +96,68 @@ test("a button in the sheet acts", async () => {
   await sheet("First").tap();
   await expect(phone.locator("#purchased-list")).toContainText("First");
   await expect(phone.locator("#queue-list")).not.toContainText("First");
+});
+
+test("a keyboard user closes the sheet with Close and keeps their place", async () => {
+  await tile("Second").locator(".tile-icon").tap();
+  await opened("Second");
+  await tile("Second").getByRole("link", { name: "Close" }).focus();
+  await phone.keyboard.press("Enter");
+  await closed("Second");
+  expect(await phone.evaluate(() => document.activeElement.classList.contains("tile"))).toBe(true);
+});
+
+test("Escape closes a card but not while typing", async () => {
+  await tile("Second").locator(".tile-icon").tap();
+  await tile("Second").locator("details.edit summary").tap();
+  const name = tile("Second").locator('input[name="custom_name"]');
+  await expect(name).toBeVisible();
+  await name.focus();
+  await phone.keyboard.press("Escape");
+  await opened("Second");
+  await phone.locator("h1").tap();
+  await closed("Second");
+});
+
+test("a sheet reopens on the same entry when a late update replaces the board", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 420, height: 860 }, isMobile: true, hasTouch: true });
+  await stubItemImages(context);
+  await context.addCookies(await phone.context().cookies());
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.waitForFunction(() => !!window.dragula);
+  await expect(page.locator("#activity > ul.list")).toBeVisible();
+  await page.waitForFunction(() => document.getAnimations().length === 0);
+  const t = (name) => page.locator("#queue-list li.entry").filter({ hasText: name });
+  await t("Second").locator(".tile-icon").tap();
+  await expect(t("Second")).toHaveClass(/open/);
+  // Installed once the page has settled and the tap is done: from here on its timers and Date.now are the fake ones.
+  await page.clock.install();
+  await other.goto(url);
+  await other.locator("#add details.edit").evaluate((d) => { d.open = true; });
+  await other.fill("#custom_name", "Latecomer");
+  await other.locator("#add").getByRole("button", { name: "Add to queue" }).click();
+  await expect(other.locator("#queue-list")).toContainText("Latecomer");
+  await page.waitForTimeout(500);
+  await page.clock.fastForward(11000);
+  await expect(t("Latecomer")).toHaveCount(1);
+  await expect(t("Second")).toHaveClass(/open/);
+  await context.close();
+});
+
+test("on a touch laptop a tap opens a sheet and a mouse click on another tile closes it", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 1100, height: 900 }, hasTouch: true });
+  await stubItemImages(context);
+  await context.addCookies(await phone.context().cookies());
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.waitForFunction(() => !!window.dragula);
+  await expect(page.locator("#activity > ul.list")).toBeVisible();
+  await page.waitForFunction(() => document.getAnimations().length === 0);
+  const t = (name) => page.locator("#queue-list li.entry").filter({ hasText: name });
+  await t("Second").locator(".tile-icon").tap();
+  await expect(t("Second")).toHaveClass(/open/);
+  await t("Third").locator(".tile-icon").click();
+  await expect(t("Second")).not.toHaveClass(/open/);
+  await context.close();
 });
