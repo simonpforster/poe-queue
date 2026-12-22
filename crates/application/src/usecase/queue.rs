@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::Duration;
@@ -22,6 +22,7 @@ use tokio::sync::OwnedMutexGuard;
 use tracing::warn;
 
 use super::item::{divine_rate, item_view};
+use super::keyed_locks::KeyedLocks;
 use crate::port::inbound::crafting::{CompareGemCraft, GemCraftView};
 use crate::port::inbound::entry_icon::{EntryIconError, KeepEntryIcons};
 use crate::port::inbound::queue::{
@@ -58,7 +59,7 @@ pub struct QueueUseCase {
     trade_links: Option<Arc<dyn PriceTradeLinks>>,
     icons: Option<Arc<dyn KeepEntryIcons>>,
     /// Serialises read-modify-write cycles per group within this process.
-    locks: Mutex<HashMap<GroupId, Arc<tokio::sync::Mutex<()>>>>,
+    locks: KeyedLocks<GroupId>,
 }
 
 impl QueueUseCase {
@@ -82,7 +83,7 @@ impl QueueUseCase {
             gem_craft: None,
             trade_links: None,
             icons: None,
-            locks: Mutex::new(HashMap::new()),
+            locks: KeyedLocks::new(),
         }
     }
 
@@ -241,14 +242,7 @@ impl QueueUseCase {
         if !access.can_modify() {
             return Err(QueueServiceError::NotAMember);
         }
-        let lock = self
-            .locks
-            .lock()
-            .expect("queue lock map poisoned")
-            .entry(group_id.clone())
-            .or_default()
-            .clone();
-        let guard = lock.lock_owned().await;
+        let guard = self.locks.lock(group_id).await;
         let entries = self.queues.load(group_id).await?;
         Ok((guard, GroupQueue::load(group_id.clone(), entries)))
     }

@@ -1,5 +1,4 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use poe_queue_domain::audit::entity::AuditEntry;
@@ -13,6 +12,7 @@ use poe_queue_domain::user::value::UserId;
 use tokio::sync::OwnedMutexGuard;
 use tracing::{info, warn};
 
+use super::keyed_locks::KeyedLocks;
 use crate::port::inbound::group::{
     AuditView, GroupServiceError, GroupSummary, GroupView, InvitePreview, LeaveOutcome,
     ManageGroups, MemberView, QueryGroups,
@@ -43,7 +43,7 @@ pub struct GroupUseCase {
     events: Arc<dyn EventPublisher>,
     leagues: Arc<dyn QueryLeagues>,
     /// Serialises read-modify-write cycles per group within this process.
-    locks: Mutex<HashMap<GroupId, Arc<tokio::sync::Mutex<()>>>>,
+    locks: KeyedLocks<GroupId>,
 }
 
 impl GroupUseCase {
@@ -60,7 +60,7 @@ impl GroupUseCase {
             audit,
             events,
             leagues,
-            locks: Mutex::new(HashMap::new()),
+            locks: KeyedLocks::new(),
         }
     }
 
@@ -99,14 +99,7 @@ impl GroupUseCase {
     }
 
     async fn lock(&self, id: &GroupId) -> OwnedMutexGuard<()> {
-        let lock = self
-            .locks
-            .lock()
-            .expect("group lock map poisoned")
-            .entry(id.clone())
-            .or_default()
-            .clone();
-        lock.lock_owned().await
+        self.locks.lock(id).await
     }
 
     /// Lock a group the actor belongs to and load it. Hold the guard until
@@ -116,8 +109,6 @@ impl GroupUseCase {
         actor: &UserId,
         id: &GroupId,
     ) -> Result<(OwnedMutexGuard<()>, Group), GroupServiceError> {
-        // Checked before locking too, so made-up ids don't fill the lock map.
-        self.load_as_member(id, actor).await?;
         let guard = self.lock(id).await;
         let group = self.load_as_member(id, actor).await?;
         Ok((guard, group))
@@ -126,10 +117,6 @@ impl GroupUseCase {
     /// Delete a group whose lock the caller holds.
     async fn delete_locked(&self, id: &GroupId) -> Result<(), GroupServiceError> {
         self.groups.delete(id).await?;
-        self.locks
-            .lock()
-            .expect("group lock map poisoned")
-            .remove(id);
         self.events.publish(DomainEvent::GroupDeleted {
             group_id: id.clone(),
         });
