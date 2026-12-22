@@ -176,6 +176,9 @@ test("on a phone the open drawer is a modal dialog that shuts the page behind it
   await expect(drawer).toHaveAttribute("aria-modal", "true");
   expect(await page.evaluate(() => document.querySelector("nav").inert)).toBe(true);
   expect(await page.evaluate(() => document.querySelector("main > .row").inert)).toBe(true);
+  // The dialog itself is live and holds the focus.
+  expect(await page.evaluate(() => document.querySelector("#group").inert)).toBe(false);
+  expect(await page.evaluate(() => document.querySelector("#group").contains(document.activeElement))).toBe(true);
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflow)).toBe("hidden");
   await page.keyboard.press("Escape");
   await expect(drawer).toBeHidden();
@@ -191,6 +194,10 @@ test("an anchor jump lands below the bars that stay in view", async () => {
     const spacer = document.createElement("div");
     spacer.style.height = "1500px";
     document.querySelector(".lists").before(spacer);
+    // Room below too, so the section can reach the top of the window.
+    const after = document.createElement("div");
+    after.style.height = "2000px";
+    document.querySelector("main").append(after);
     location.hash = "#queue";
   });
   await expect.poll(() => page.evaluate(() => {
@@ -284,4 +291,32 @@ test("without JavaScript on a wide screen the nav doesn't pin the results", asyn
   const bar = await page.evaluate(() => getComputedStyle(document.querySelector(".board-bar")).top);
   expect(bar).toBe("0px");
   await context.close();
+});
+
+test("resizing across the phone width with the drawer open keeps its state right", async () => {
+  const page = await open({ width: 1400, height: 800 });
+  await page.getByRole("button", { name: "Group", exact: true }).click();
+  const state = () => page.evaluate(() => ({
+    inert: document.querySelector("nav").inert,
+    modal: document.querySelector("#group").getAttribute("aria-modal"),
+    overflow: getComputedStyle(document.documentElement).overflow,
+  }));
+  expect(await state()).toMatchObject({ inert: false, modal: null });
+  await page.setViewportSize({ width: 420, height: 800 });
+  await expect.poll(state).toMatchObject({ inert: true, modal: "true", overflow: "hidden" });
+  await page.setViewportSize({ width: 1400, height: 800 });
+  await expect.poll(state).toMatchObject({ inert: false, modal: null });
+  expect((await state()).overflow).not.toBe("hidden");
+  await page.context().close();
+});
+
+test("Escape from a field in the dropdown keeps focus in the search", async () => {
+  const page = await open({ width: 1400, height: 900 });
+  await page.focus('input[name="q"]');
+  await page.locator("#add details.edit summary").click();
+  await page.locator("#custom_name").focus();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#add")).toBeHidden();
+  await expect(page.getByRole("searchbox", { name: "Search items to add" })).toBeFocused();
+  await page.context().close();
 });

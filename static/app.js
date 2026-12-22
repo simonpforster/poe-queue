@@ -211,15 +211,21 @@
   }
   // Closed by the user while focus or the pointer stays on the tile: it stays
   // closed until both have left (see .dismissed in base.html).
-  function undismiss(e){
-    var t = e.target.closest && e.target.closest(".tile.dismissed");
-    if (!t || (e.relatedTarget && t.contains(e.relatedTarget))) return;
-    if (e.type === "mouseout" && t.contains(document.activeElement)) return;
-    if (e.type === "focusout" && t.matches(":hover")) return;
-    t.classList.remove("dismissed");
+  // The pointer's tile comes from mouseover events and not :hover, which touch emulation and
+  // synthetic input leave stale: a dismissed card returns once neither pointer nor focus is on it.
+  var pointerTile = null;
+  function settleDismissed(){
+    document.querySelectorAll(".tile.dismissed").forEach(function(t){
+      if (t !== pointerTile && !t.contains(document.activeElement)) t.classList.remove("dismissed");
+    });
   }
-  document.addEventListener("focusout", undismiss);
-  document.addEventListener("mouseout", undismiss);
+  document.addEventListener("mouseover", function(e){
+    pointerTile = (e.target.closest && e.target.closest(".tile")) || null;
+    settleDismissed();
+  });
+  ["focusin", "focusout"].forEach(function(type){
+    document.addEventListener(type, function(){ setTimeout(settleDismissed, 0); });
+  });
   // iOS Safari sends no click for a tap on a plain element, so closing by a tap elsewhere uses pointerdown.
   document.addEventListener("pointerdown", function(e){
     if (!e.target.closest(".tile")) closeCards();
@@ -357,6 +363,8 @@
       document.querySelectorAll("nav, main > *").forEach(function(el){ if (el !== drawer) el.inert = phone; });
       root.style.overflow = phone ? "hidden" : "";
     };
+    // Crossing the phone width with the drawer open changes what it is.
+    matchMedia("(max-width:800px)").addEventListener("change", function(){ modal(root.dataset.menu === "open"); });
     // refocus: back to the Group link, for the keyboard (Escape, Close); a click elsewhere keeps the focus it just moved.
     var setMenu = function(open, refocus){
       if (open) root.dataset.menu = "open"; else delete root.dataset.menu;
@@ -402,7 +410,13 @@
   // Escape closes the search dropdown but keeps focus in the field; typing or coming back opens it again.
   var searchBox = document.querySelector(".nav-search");
   if (searchBox) {
-    searchBox.addEventListener("keydown", function(e){ if (e.key === "Escape") searchBox.classList.add("shut"); });
+    searchBox.addEventListener("keydown", function(e){
+      if (e.key !== "Escape") return;
+      searchBox.classList.add("shut");
+      // From a field in the dropdown, the dropdown is about to hide: keep focus in the search.
+      var input = searchBox.querySelector("input[type=search]");
+      if (document.activeElement !== input) input.focus();
+    });
     ["input", "click"].forEach(function(t){ searchBox.addEventListener(t, function(){ searchBox.classList.remove("shut"); }); });
     searchBox.addEventListener("focusout", function(e){ if (!searchBox.contains(e.relatedTarget)) searchBox.classList.remove("shut"); });
   }
