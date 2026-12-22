@@ -208,6 +208,32 @@ impl ItemRepository for SqliteItemRepository {
             .transpose()
     }
 
+    async fn find_by_api_ids(
+        &self,
+        league: &League,
+        api_ids: &[String],
+    ) -> Result<HashMap<String, PoeItem>, RepoError> {
+        if api_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        // Only numbered placeholders are interpolated; values are bound.
+        let placeholders = (2..api_ids.len() + 2)
+            .map(|n| format!("?{n}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut query = sqlx::query_as::<_, ItemRow>(sqlx::AssertSqlSafe(format!(
+            "{SELECT} WHERE i.api_id IN ({placeholders})"
+        )))
+        .bind(league.as_str());
+        for id in api_ids {
+            query = query.bind(id);
+        }
+        let rows = query.fetch_all(&self.pool).await.map_err(db_err)?;
+        rows.into_iter()
+            .map(|r| r.into_entity().map(|i| (i.api_id().to_string(), i)))
+            .collect()
+    }
+
     async fn last_price_update(&self, league: &League) -> Result<Option<DateTime<Utc>>, RepoError> {
         let latest: Option<String> =
             sqlx::query_scalar("SELECT MAX(updated_at) FROM item_prices WHERE league = ?")

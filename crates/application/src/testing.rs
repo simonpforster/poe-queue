@@ -177,6 +177,25 @@ impl ItemRepository for MemItems {
         let item = self.items.lock().unwrap().get(api_id).cloned();
         Ok(item.map(|i| self.priced(league, &i)))
     }
+    async fn find_by_api_ids(
+        &self,
+        league: &League,
+        api_ids: &[String],
+    ) -> Result<HashMap<String, PoeItem>, RepoError> {
+        self.calls.hit();
+        let found: Vec<PoeItem> = self
+            .items
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|i| api_ids.iter().any(|a| a == i.api_id()))
+            .cloned()
+            .collect();
+        Ok(found
+            .iter()
+            .map(|i| (i.api_id().to_string(), self.priced(league, i)))
+            .collect())
+    }
     async fn last_price_update(&self, league: &League) -> Result<Option<DateTime<Utc>>, RepoError> {
         self.calls.hit();
         Ok(self

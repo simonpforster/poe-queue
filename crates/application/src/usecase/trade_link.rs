@@ -2,18 +2,17 @@
 //! cheapest instant buyout listings of the linked search, cached like 21/20
 //! gem prices (ADR 0011).
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use poe_queue_domain::crafting::gem::typical_buy_price;
 use poe_queue_domain::event::DomainEvent;
-use poe_queue_domain::league::League;
 use poe_queue_domain::trade::TradeSearchLink;
-use tracing::{info, warn};
+use tracing::info;
 
 use super::entry_icon::remember_found;
+use super::trade_pricing::{self, asking_exalted, is_fresh, CachedSearch};
 use crate::port::inbound::trade_link::{
     PriceTradeLinks, RefreshTradeLinkPrices, TradeLinkPrice, TradeLinkProblem,
     TradeLinkServiceError,
@@ -26,9 +25,6 @@ use crate::port::outbound::trade_link_price_repo::{
     LinkSearchOutcome, TradeLinkPriceRecord, TradeLinkPriceRepository,
 };
 use crate::port::outbound::RepoError;
-
-/// Trade prices in exalted need no conversion.
-const EXALTED: &str = "exalted";
 
 impl From<RepoError> for TradeLinkServiceError {
     fn from(e: RepoError) -> Self {
@@ -65,27 +61,6 @@ impl TradeLinkPriceUseCase {
         }
     }
 
-    async fn is_fresh(&self, link: &TradeSearchLink) -> Result<bool, RepoError> {
-        Ok(self
-            .prices
-            .find(link)
-            .await?
-            .is_some_and(|r| Utc::now() - r.fetched_at <= self.cache_for))
-    }
-
-    /// Exalted per unit of a trade currency in `league`, from the catalogue.
-    async fn exalted_per(&self, league: &League, currency: &str) -> Result<Option<f64>, RepoError> {
-        if currency == EXALTED {
-            return Ok(Some(1.0));
-        }
-        Ok(self
-            .items
-            .find_by_api_id(league, currency)
-            .await?
-            .and_then(|i| i.current_price().map(|p| p.amount))
-            .filter(|r| *r > 0.0))
-    }
-
     /// Search trade and store the outcome. Transient failures (rate limits,
     /// the site being down) aren't stored, so the next refresh tries again.
     async fn search(
@@ -106,15 +81,7 @@ impl TradeLinkPriceUseCase {
                 (LinkSearchOutcome::NoRates, None, found.total)
             }
             Ok(found) => {
-                let mut asking = Vec::with_capacity(found.listings.len());
-                for l in &found.listings {
-                    match self.exalted_per(league, &l.currency).await? {
-                        Some(rate) => asking.push(l.amount * rate),
-                        None => {
-                            warn!(currency = %l.currency, "skipping a listing in an unpriced currency")
-                        }
-                    }
-                }
+                let asking = asking_exalted(self.items.as_ref(), league, &found.listings).await?;
                 match typical_buy_price(&asking) {
                     Some(p) => (LinkSearchOutcome::Priced, Some(p), found.total),
                     None => (LinkSearchOutcome::NoRates, None, found.total),
@@ -186,48 +153,55 @@ impl PriceTradeLinks for TradeLinkPriceUseCase {
 }
 
 #[async_trait]
+impl CachedSearch for TradeLinkPriceUseCase {
+    type Key = TradeSearchLink;
+    type Id = TradeSearchLink;
+
+    fn id(link: &Self::Key) -> Self::Id {
+        link.clone()
+    }
+
+    fn describe(link: &Self::Key) -> impl std::fmt::Display {
+        link.search_id().to_string()
+    }
+
+    async fn is_fresh(&self, link: &Self::Key) -> Result<bool, RepoError> {
+        Ok(self
+            .prices
+            .find(link)
+            .await?
+            .is_some_and(|r| is_fresh(r.fetched_at, self.cache_for)))
+    }
+
+    async fn search_and_store(
+        &self,
+        link: &Self::Key,
+    ) -> Result<Result<(), TradeError>, RepoError> {
+        Ok(self.search(link).await?.map(drop))
+    }
+}
+
+#[async_trait]
 impl RefreshTradeLinkPrices for TradeLinkPriceUseCase {
     async fn refresh_one(&self, link: &str) -> Result<bool, TradeLinkServiceError> {
         let Ok(link) = TradeSearchLink::parse(link) else {
             return Ok(false);
         };
-        if self.is_fresh(&link).await? {
-            return Ok(false);
+        let searched = trade_pricing::refresh_one(self, &link).await?;
+        if searched {
+            self.events.publish(DomainEvent::PricesRefreshed);
         }
-        match self.search(&link).await? {
-            Ok(_) => {
-                self.events.publish(DomainEvent::PricesRefreshed);
-                Ok(true)
-            }
-            Err(e) => {
-                warn!(search = link.search_id(), error = %e, "trade link search failed");
-                Ok(false)
-            }
-        }
+        Ok(searched)
     }
 
     async fn refresh_queued(&self) -> Result<usize, TradeLinkServiceError> {
-        let mut seen = HashSet::new();
-        let mut searched = 0;
-        for url in self.queues.open_trade_links().await? {
-            let Ok(link) = TradeSearchLink::parse(&url) else {
-                continue;
-            };
-            if !seen.insert(link.clone()) || self.is_fresh(&link).await? {
-                continue;
-            }
-            match self.search(&link).await? {
-                Ok(_) => searched += 1,
-                Err(TradeError::RateLimited { retry_after_secs }) => {
-                    info!(
-                        retry_after_secs,
-                        "trade rate limit reached; other links wait for the next refresh"
-                    );
-                    break;
-                }
-                Err(e) => warn!(search = link.search_id(), error = %e, "trade link search failed"),
-            }
-        }
+        let wanted = self
+            .queues
+            .open_trade_links()
+            .await?
+            .into_iter()
+            .filter_map(|url| TradeSearchLink::parse(&url).ok());
+        let searched = trade_pricing::refresh_stale(self, wanted).await?;
         if searched > 0 {
             self.events.publish(DomainEvent::PricesRefreshed);
         }
@@ -249,6 +223,7 @@ mod tests {
     use crate::port::outbound::trade::{GemListings, SearchListings, TradeListing};
     use crate::testing::{MemItems, MemLinkPrices, MemQueues};
     use poe_queue_domain::item::icon::ItemIcon;
+    use poe_queue_domain::league::League;
 
     const PRICED: &str = "https://www.pathofexile.com/trade2/search/poe2/Conquerors/priced";
     const HEADHUNTER_ICON: &str = "https://web.poecdn.com/gen/image/Headhunter.png";

@@ -1,7 +1,6 @@
 //! Craft versus buy for 21/20 gems (ADR 0011): craft inputs from the price
 //! catalogue, the buy price from cached trade searches.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -15,6 +14,7 @@ use tracing::{info, warn};
 
 use super::entry_icon::remember_found;
 use super::item::divine_rate;
+use super::trade_pricing::{self, asking_exalted, is_fresh, CachedSearch};
 use crate::port::inbound::crafting::{
     BuyPrice, CompareGemCraft, CraftInput, CraftServiceError, GemCraftView, RefreshGemPrices,
     TradeLookup, TradeProblem,
@@ -30,8 +30,6 @@ use crate::port::outbound::RepoError;
 const GEMCUTTERS_PRISM: &str = "gcp";
 const PERFECT_JEWELLERS_ORB: &str = "perfect-jewellers-orb";
 const VAAL_ORB: &str = "vaal";
-/// Trade prices in exalted need no conversion.
-const EXALTED: &str = "exalted";
 /// How long an unknown gem's record outlives its last search. Gems still
 /// queued are searched again long before this.
 const UNKNOWN_KEPT_FOR: Duration = Duration::days(1);
@@ -73,35 +71,6 @@ impl GemCraftUseCase {
         }
     }
 
-    fn is_fresh(&self, record: &GemPriceRecord) -> bool {
-        Utc::now() - record.fetched_at <= self.cache_for
-    }
-
-    async fn fresh_record(
-        &self,
-        league: &League,
-        target: &GemTarget,
-    ) -> Result<Option<GemPriceRecord>, RepoError> {
-        Ok(self
-            .gem_prices
-            .find(league, target)
-            .await?
-            .filter(|r| self.is_fresh(r)))
-    }
-
-    /// Exalted per unit of a trade currency, from the catalogue.
-    async fn exalted_per(&self, league: &League, currency: &str) -> Result<Option<f64>, RepoError> {
-        if currency == EXALTED {
-            return Ok(Some(1.0));
-        }
-        Ok(self
-            .items
-            .find_by_api_id(league, currency)
-            .await?
-            .and_then(|i| i.current_price().map(|p| p.amount))
-            .filter(|r| *r > 0.0))
-    }
-
     async fn unit_price(
         &self,
         league: &League,
@@ -123,18 +92,10 @@ impl GemCraftUseCase {
         &self,
         league: &League,
         target: &GemTarget,
-    ) -> Result<Result<GemPriceRecord, TradeError>, CraftServiceError> {
+    ) -> Result<Result<GemPriceRecord, TradeError>, RepoError> {
         let record = match self.trade.gem_listings(league, target).await {
             Ok(found) => {
-                let mut asking = Vec::with_capacity(found.listings.len());
-                for l in &found.listings {
-                    match self.exalted_per(league, &l.currency).await? {
-                        Some(rate) => asking.push(l.amount * rate),
-                        None => {
-                            warn!(currency = %l.currency, "skipping a listing in an unpriced currency")
-                        }
-                    }
-                }
+                let asking = asking_exalted(self.items.as_ref(), league, &found.listings).await?;
                 GemPriceRecord {
                     league: league.clone(),
                     target: GemTarget::new(&found.name).unwrap_or_else(|_| target.clone()),
@@ -164,11 +125,7 @@ impl GemCraftUseCase {
     }
 
     /// Store a search for `target`, and its image on the entries for it.
-    async fn store(
-        &self,
-        target: &GemTarget,
-        record: &GemPriceRecord,
-    ) -> Result<(), CraftServiceError> {
+    async fn store(&self, target: &GemTarget, record: &GemPriceRecord) -> Result<(), RepoError> {
         self.gem_prices.save(record).await?;
         if let Some(icon) = &record.icon {
             remember_found(self.queues.as_ref(), icon, |in_league, e| {
@@ -181,19 +138,6 @@ impl GemCraftUseCase {
         }
         info!(league = %record.league, gem = %record.target, price = ?record.price_exalted, "gem trade price stored");
         Ok(())
-    }
-
-    /// Search for a gem in someone's queue and store the outcome, unknown
-    /// gems included, so the queue can say so.
-    async fn search_and_store(
-        &self,
-        league: &League,
-        target: &GemTarget,
-    ) -> Result<Result<(), TradeError>, CraftServiceError> {
-        match self.search(league, target).await? {
-            Ok(record) => Ok(Ok(self.store(target, &record).await?)),
-            Err(e) => Ok(Err(e)),
-        }
     }
 
     async fn inputs(
@@ -244,7 +188,9 @@ impl CompareGemCraft for GemCraftUseCase {
     ) -> Result<GemCraftView, CraftServiceError> {
         let mut record = self.gem_prices.find(league, target).await?;
         let mut problem = None;
-        let stale = record.as_ref().is_none_or(|r| !self.is_fresh(r));
+        let stale = record
+            .as_ref()
+            .is_none_or(|r| !is_fresh(r.fetched_at, self.cache_for));
         if stale && lookup == TradeLookup::IfStale {
             match self.search(league, target).await? {
                 Ok(mut r) => {
@@ -312,54 +258,63 @@ impl CompareGemCraft for GemCraftUseCase {
 }
 
 #[async_trait]
+impl CachedSearch for GemCraftUseCase {
+    type Key = (League, GemTarget);
+    type Id = (League, String);
+
+    fn id((league, target): &Self::Key) -> Self::Id {
+        (league.clone(), target.key())
+    }
+
+    fn describe((league, target): &Self::Key) -> impl std::fmt::Display {
+        format!("{league} {target}")
+    }
+
+    async fn is_fresh(&self, (league, target): &Self::Key) -> Result<bool, RepoError> {
+        Ok(self
+            .gem_prices
+            .find(league, target)
+            .await?
+            .is_some_and(|r| is_fresh(r.fetched_at, self.cache_for)))
+    }
+
+    /// Store the outcome, unknown gems included, so the queue can say so.
+    async fn search_and_store(
+        &self,
+        (league, target): &Self::Key,
+    ) -> Result<Result<(), TradeError>, RepoError> {
+        match self.search(league, target).await? {
+            Ok(record) => Ok(Ok(self.store(target, &record).await?)),
+            Err(e) => Ok(Err(e)),
+        }
+    }
+}
+
+#[async_trait]
 impl RefreshGemPrices for GemCraftUseCase {
     async fn refresh_one(
         &self,
         league: &League,
         target: &GemTarget,
     ) -> Result<bool, CraftServiceError> {
-        if self.fresh_record(league, target).await?.is_some() {
-            return Ok(false);
+        let searched = trade_pricing::refresh_one(self, &(league.clone(), target.clone())).await?;
+        if searched {
+            self.events.publish(DomainEvent::PricesRefreshed);
         }
-        match self.search_and_store(league, target).await? {
-            Ok(()) => {
-                self.events.publish(DomainEvent::PricesRefreshed);
-                Ok(true)
-            }
-            Err(e) => {
-                warn!(%league, gem = %target, error = %e, "trade search failed");
-                Ok(false)
-            }
-        }
+        Ok(searched)
     }
 
     async fn refresh_queued(&self) -> Result<usize, CraftServiceError> {
         self.gem_prices
             .delete_unknown_before(Utc::now() - UNKNOWN_KEPT_FOR)
             .await?;
-        let mut seen = HashSet::new();
-        let mut searched = 0;
-        for (league, name) in self.queues.open_custom_names().await? {
-            let Some(target) = GemTarget::from_entry_name(&name) else {
-                continue;
-            };
-            if !seen.insert((league.clone(), target.key()))
-                || self.fresh_record(&league, &target).await?.is_some()
-            {
-                continue;
-            }
-            match self.search_and_store(&league, &target).await? {
-                Ok(()) => searched += 1,
-                Err(TradeError::RateLimited { retry_after_secs }) => {
-                    info!(
-                        retry_after_secs,
-                        "trade rate limit reached; the rest wait for the next refresh"
-                    );
-                    break;
-                }
-                Err(e) => warn!(%league, gem = %target, error = %e, "trade search failed"),
-            }
-        }
+        let wanted = self
+            .queues
+            .open_custom_names()
+            .await?
+            .into_iter()
+            .filter_map(|(league, name)| Some((league, GemTarget::from_entry_name(&name)?)));
+        let searched = trade_pricing::refresh_stale(self, wanted).await?;
         if searched > 0 {
             self.events.publish(DomainEvent::PricesRefreshed);
         }
