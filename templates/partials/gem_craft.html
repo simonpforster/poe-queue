@@ -2,7 +2,7 @@
 {% if let Some(e) = panel.error %}
 <p class="error">{{ e }}</p>
 {% else if let Some(r) = panel.result %}
-<h2 class="row">{% if !r.icon_url.is_empty() %}<img class="item-icon" src="{{ r.icon_url }}" alt="" width="32" height="32" loading="lazy">{% endif %}{{ r.target }} <span class="badge">{{ r.kind }} gem</span></h2>
+<h2 class="row">{% if !r.icon_url.is_empty() %}<img class="item-icon" src="{{ r.icon_url }}" alt="" width="64" height="64" loading="lazy">{% endif %}{{ r.target }} <span class="badge">{{ r.kind }} gem</span></h2>
 {% if let Some(v) = r.verdict %}<p class="verdict"><strong>{% if v.craft %}Craft it{% else %}Buy it{% endif %}</strong>: about {% call price::tag(Some(v.saving.clone())) %}{% endcall %} cheaper on average.</p>{% endif %}
 <ul class="list">
   <li class="row">Craft, on average<span class="push price">{% call price::tag(r.expected) %}{% endcall %}</span></li>
