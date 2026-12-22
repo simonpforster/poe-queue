@@ -10,7 +10,7 @@ use poe_queue_domain::crafting::market::typical_buy_price;
 use poe_queue_domain::crafting::verdict::Verdict;
 use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::league::League;
-use poe_queue_domain::time::{Duration, now};
+use poe_queue_domain::time::{Duration, Timestamp, now};
 use tracing::info;
 
 use super::prices::CraftPrices;
@@ -26,7 +26,9 @@ use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
 use crate::port::outbound::trade::{TradeError, TradePriority, TradeSearch};
 use crate::usecase::entry_icon::remember_found;
-use crate::usecase::trade_pricing::{self, CachedSearch, asking_exalted, is_fresh};
+use crate::usecase::trade_pricing::{
+    self, CachedSearch, DEFAULT_SWEEP_LIMIT, asking_exalted, is_fresh,
+};
 
 /// Catalogue keys of the currency the recipe uses.
 const GEMCUTTERS_PRISM: &str = "gcp";
@@ -44,6 +46,8 @@ pub struct GemCraftUseCase {
     events: Arc<dyn EventPublisher>,
     /// How long a trade search is reused before searching again.
     cache_for: Duration,
+    /// Most searches of one scheduled refresh.
+    sweep_limit: usize,
     recipe: CorruptionRecipe,
 }
 
@@ -63,8 +67,15 @@ impl GemCraftUseCase {
             queues,
             events,
             cache_for,
+            sweep_limit: DEFAULT_SWEEP_LIMIT,
             recipe: CorruptionRecipe::LEVEL_21,
         }
+    }
+
+    #[must_use]
+    pub fn with_sweep_limit(mut self, limit: usize) -> Self {
+        self.sweep_limit = limit;
+        self
     }
 
     /// Search trade without storing the result. An unknown gem gives a record
@@ -275,12 +286,23 @@ impl CachedSearch for GemCraftUseCase {
         format!("{league} {target}")
     }
 
-    async fn is_fresh(&self, (league, target): &Self::Key) -> Result<bool, RepoError> {
+    fn cache_for(&self) -> Duration {
+        self.cache_for
+    }
+
+    async fn fetched_at(
+        &self,
+        (league, target): &Self::Key,
+    ) -> Result<Option<Timestamp>, RepoError> {
         Ok(self
             .gem_prices
             .find(league, target)
             .await?
-            .is_some_and(|r| is_fresh(r.fetched_at, self.cache_for)))
+            .map(|r| r.fetched_at))
+    }
+
+    fn announce(&self) {
+        self.events.publish(DomainEvent::PricesRefreshed);
     }
 
     /// Store the outcome, unknown gems included, so the queue can say so.
@@ -325,11 +347,7 @@ impl RefreshGemPrices for GemCraftUseCase {
             .await?
             .into_iter()
             .filter_map(|(league, name)| Some((league, GemTarget::from_entry_name(&name)?)));
-        let searched = trade_pricing::refresh_stale(self, wanted).await?;
-        if searched > 0 {
-            self.events.publish(DomainEvent::PricesRefreshed);
-        }
-        Ok(searched)
+        Ok(trade_pricing::refresh_stale(self, wanted, self.sweep_limit).await?)
     }
 }
 
@@ -687,7 +705,11 @@ mod tests {
         ];
         let f = fixture(false, open).await;
         assert_eq!(f.uc.refresh_queued().await.unwrap(), 2);
-        assert_eq!(f.events.take(), [DomainEvent::PricesRefreshed]);
+        assert_eq!(
+            f.events.take(),
+            [DomainEvent::PricesRefreshed, DomainEvent::PricesRefreshed],
+            "each price is announced as it lands"
+        );
         assert_eq!(f.uc.refresh_queued().await.unwrap(), 0, "now fresh");
         assert_eq!(f.events.take(), Vec::new());
         let v =

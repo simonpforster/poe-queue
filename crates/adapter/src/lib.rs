@@ -71,10 +71,6 @@ pub async fn connect_database(database_url: &str) -> Result<SqlitePool, sqlx::Er
     Ok(pool)
 }
 
-/// How long a trade search for a gem's or a trade link's price is reused.
-/// The trade site allows about one search every 10 seconds, sustained.
-const GEM_PRICE_CACHE_MINUTES: i64 = 15;
-
 /// The wired application: the router to serve, and what background jobs need.
 pub struct App {
     pub router: Router,
@@ -232,22 +228,28 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
         link_price_repo.clone(),
         events.clone(),
     ));
-    let crafting_use_case = Arc::new(GemCraftUseCase::new(
-        out.item_repo.clone(),
-        gem_price_repo,
-        out.trade.clone(),
-        out.queue_repo.clone(),
-        events.clone(),
-        poe_queue_domain::time::Duration::minutes(GEM_PRICE_CACHE_MINUTES),
-    ));
-    let trade_link_use_case = Arc::new(TradeLinkPriceUseCase::new(
-        out.item_repo.clone(),
-        link_price_repo,
-        out.trade,
-        out.queue_repo.clone(),
-        events.clone(),
-        poe_queue_domain::time::Duration::minutes(GEM_PRICE_CACHE_MINUTES),
-    ));
+    let crafting_use_case = Arc::new(
+        GemCraftUseCase::new(
+            out.item_repo.clone(),
+            gem_price_repo,
+            out.trade.clone(),
+            out.queue_repo.clone(),
+            events.clone(),
+            poe_queue_domain::time::Duration::minutes(i64::from(config.trade_cache_minutes)),
+        )
+        .with_sweep_limit(config.trade_refresh_limit),
+    );
+    let trade_link_use_case = Arc::new(
+        TradeLinkPriceUseCase::new(
+            out.item_repo.clone(),
+            link_price_repo,
+            out.trade,
+            out.queue_repo.clone(),
+            events.clone(),
+            poe_queue_domain::time::Duration::minutes(i64::from(config.trade_cache_minutes)),
+        )
+        .with_sweep_limit(config.trade_refresh_limit),
+    );
     let queue_use_case = Arc::new(
         QueueUseCase::new(
             out.group_repo,
