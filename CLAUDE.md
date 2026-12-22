@@ -57,7 +57,7 @@ Gates run cheapest first. Enable the git hooks once per clone with
 | Tier | Where | Check |
 |------|-------|-------|
 | 0 | `commit-msg` hook, CI | Conventional Commit message (CI also checks the PR title) |
-| 1 | `pre-commit` hook, CI | `cargo fmt --check`, then `cargo clippy -D warnings` (hook skips when no Rust files are staged) |
+| 1 | `pre-commit` hook, CI | `cargo fmt --check`, then `cargo clippy -D warnings` with `clippy::pedantic` workspace-wide and no `allow` exceptions (hook skips when no Rust files are staged) |
 | 1 | CI | `cargo deny check` against `deny.toml` (advisories, licences, bans, sources) |
 | 2 | `pre-push` hook, CI | `cargo test --workspace` |
 | 3 | `pre-push` hook (when `e2e/node_modules` exists), CI | Playwright browser tests in `e2e/` |
