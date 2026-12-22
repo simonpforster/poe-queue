@@ -29,7 +29,7 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
 
 {% if let Some(msg) = board.error %}<p class="error" role="alert">{{ msg }}</p>{% endif %}
 
-<section class="card" id="queue">
+<section class="card" id="queue" tabindex="-1">
   <div class="row">
     <h2 class="flush">Queue ({{ board.queued.len() }})</h2>
     {% if let Some(t) = board.total %}<span class="push small dim">Total <span class="price">{% call price::amount(t) %}{% endcall %}</span>{% if board.unpriced > 0 %} + {{ board.unpriced }} unpriced{% endif %}</span>{% endif %}
@@ -43,7 +43,7 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
     <li class="entry tile" tabindex="0"{% call drag(board.can_modify, e) %}{% endcall %}>
       <span class="pos">{{ loop.index }}<span class="sr-only">.</span></span>
       {% call entry::icon(e, board.can_modify) %}{% endcall %}
-      <div class="tip">
+      <div class="tip" role="group" aria-labelledby="n{{ e.url }}">
         {% call entry::details(e) %}{% endcall %}
         {% if board.can_modify %}
         <div class="entry-actions">
@@ -56,15 +56,17 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
           {% call edit_form(e) %}{% endcall %}
         </div>
         {% endif %}
+        <a class="tip-close btn btn-secondary btn-sm" href="#queue">Close</a>
       </div>
       {% call entry::cost(e) %}{% endcall %}
     </li>
     {% endfor %}
+    {% if board.can_modify %}<li class="tile-end" aria-hidden="true"></li>{% endif %}
   </ol>
   {% endif %}
 </section>
 
-<section class="card" id="staging">
+<section class="card" id="staging" tabindex="-1">
   <h2>Staging ({{ board.staged.len() }})</h2>
   {% if board.staged.is_empty() %}
     <p class="dim">Items you're considering but haven't committed to.</p>
@@ -74,7 +76,7 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
     {% for e in board.staged %}
     <li class="entry tile" tabindex="0"{% call drag(board.can_modify, e) %}{% endcall %}>
       {% call entry::icon(e, board.can_modify) %}{% endcall %}
-      <div class="tip">
+      <div class="tip" role="group" aria-labelledby="n{{ e.url }}">
         {% call entry::details(e) %}{% endcall %}
         {% if board.can_modify %}
         <div class="entry-actions">
@@ -84,17 +86,19 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
           {% call edit_form(e) %}{% endcall %}
         </div>
         {% endif %}
+        <a class="tip-close btn btn-secondary btn-sm" href="#staging">Close</a>
       </div>
       {% call entry::cost(e) %}{% endcall %}
     </li>
     {% endfor %}
+    {% if board.can_modify %}<li class="tile-end" aria-hidden="true"></li>{% endif %}
   </ul>
   {% endif %}
 </section>
 
 {#- Members always see the section, so there is somewhere to drop. -#}
 {% if board.purchased_count > 0 || board.can_modify %}
-<section class="card" id="purchased">
+<section class="card" id="purchased" tabindex="-1">
   <details data-keep="purchased"{% if board.purchased_count <= 5 %} open{% endif %}>
     <summary><h2>Purchased ({{ board.purchased_count }})</h2></summary>
     {% if board.purchased_count == 0 %}<p class="dim">Nothing purchased yet.</p>{% endif %}
@@ -102,7 +106,7 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
       {% for e in board.purchased %}
       <li class="entry tile purchased" tabindex="0"{% call drag(board.can_modify, e) %}{% endcall %}>
         {% call entry::icon(e, board.can_modify) %}{% endcall %}
-        <div class="tip">
+        <div class="tip" role="group" aria-labelledby="n{{ e.url }}">
           {% call entry::details(e) %}{% endcall %}
           {% if board.can_modify %}
           <div class="entry-actions">
@@ -111,10 +115,12 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
             {%- call act(e.url, "remove", "Remove", e.display_name) %}{% endcall %}</form>
           </div>
           {% endif %}
+          <a class="tip-close btn btn-secondary btn-sm" href="#purchased">Close</a>
         </div>
         {% call entry::cost(e) %}{% endcall %}
       </li>
       {% endfor %}
+      {% if board.can_modify %}<li class="tile-end" aria-hidden="true"></li>{% endif %}
     </ul>
     {% if board.purchased_count > board.purchased.len() %}<p class="small"><a href="{{ board.purchased_url }}">Show all {{ board.purchased_count }} purchased items</a></p>{% endif %}
   </details>

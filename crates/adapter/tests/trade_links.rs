@@ -161,11 +161,14 @@ async fn entries_show_the_listed_items_image_and_unique_name() {
     );
 
     let board = add_linked(&app, &alice, &group, "Headhunter", &link("belt")).await;
+    // The unique's name shows next to the first entry's vague name only; the
+    // second entry is already named Headhunter.
     assert_eq!(
-        board.matches(">Headhunter<").count(),
-        3, // the first entry's unique name, and the second's name and its phone label
+        board.matches(r#"class="dim small">Headhunter<"#).count(),
+        1,
         "not repeated when the custom name says it: {board}"
     );
+    assert_eq!(board.matches(">Headhunter</strong>").count(), 1);
 
     let board = add_linked(&app, &alice, &group, "Rogue", &link("rogue")).await;
     assert!(!board.contains("evil.test"), "{board}");

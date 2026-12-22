@@ -14,6 +14,8 @@
   // is rendered before any push that follows it but can land after it, and
   // would swap the older board over the newer one.
   var inflight = new Set();
+  var HOVER_HOLD_MS = 10000, moved = 0;
+  document.addEventListener("mousemove", function(){ moved = Date.now(); }, {passive: true});
 
   function connect(){
     clearTimeout(retryTimer);
@@ -43,10 +45,14 @@
   function busy(targets){
     if (inflight.size) return true;
     if (document.querySelector(".gu-mirror,.drag-armed")) return true;
-    // Touch screens leave :hover on the last tile tapped, which would hold updates back for good.
-    if (matchMedia("(hover:hover)").matches && document.querySelector(".tile:hover")) return true;
+    // The card under the pointer must not change. Touch screens leave :hover on
+    // the last tile tapped, and a parked mouse would freeze the board, so only a
+    // pointer that moved in the last few seconds counts.
+    if (matchMedia("(hover:hover)").matches && Date.now() - moved < HOVER_HOLD_MS && document.querySelector(".tile:hover")) return true;
     var active = document.activeElement;
     return targets.some(function(t){
+      // A push would drop keyboard focus to the body and close its card.
+      if (active && t.contains(active) && active.closest(".tile") && active.matches(":focus-visible")) return true;
       if (active && t.contains(active) && active.matches("input,textarea,select")) return true;
       return Array.prototype.some.call(t.querySelectorAll("input:not([type=hidden]),textarea"), function(i){
         return i.value !== i.defaultValue;

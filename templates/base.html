@@ -90,31 +90,40 @@
     .price{color:var(--price);font-weight:600;white-space:nowrap}
     .price.stale{color:var(--fg-dim);font-weight:400}
     .cur{width:1.25em;height:1.25em;vertical-align:-0.3em}
-    .tiles{list-style:none;padding:0;display:grid;grid-template-columns:repeat(6,1fr);margin-top:var(--s2)}
-    .tile{position:relative;display:flex;flex-direction:column;align-items:center;gap:var(--s1);padding:var(--s2);border-radius:var(--r-lg)}
+    .tiles{list-style:none;padding:0;display:flex;flex-wrap:wrap;margin-top:var(--s2);--tip-w:20rem;--tip-o:visible}
+    .tile{flex:0 0 calc(100%/6);position:relative;display:flex;flex-direction:column;align-items:center;gap:var(--s1);padding:var(--s2);border-radius:var(--r-lg)}
+    {#- The last item takes the rest of the row, so every point of a list is over a child and dragula places by the tile it is over. -#}
+    .tile-end{flex:1 1 0;min-width:0}
+    .tile-end:only-child{min-height:3rem}
     .tile-icon{display:grid;place-items:center;width:96px;height:96px;border:2px solid var(--border);border-radius:12px;background:var(--bg-raised);overflow:hidden}
     .tile .item-icon{width:100%;height:100%}
     .tile:hover .tile-icon,.tile:focus-within .tile-icon{border-color:var(--accent)}
     .tile .price{font-size:var(--t-md)}
     .tile.purchased .tile-icon{opacity:.55}
-    .tname{display:none}
-    .pos{position:absolute;left:var(--s2);top:var(--s2);z-index:1;padding:0 var(--s2);border-radius:999px;background:var(--bg);color:var(--accent);font-size:.75rem;font-weight:700;font-variant-numeric:tabular-nums}
-    {#- The card stays in the page for screen readers: shown on hover or focus, clipped to a pixel otherwise. -#}
-    .tip{position:absolute;top:100%;left:0;z-index:10;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;text-align:left;font-size:var(--t-base)}
+    .tname,.tip-close{display:none}
+    .pos{position:absolute;left:var(--s2);top:var(--s2);z-index:1;pointer-events:none;padding:0 var(--s2);border-radius:999px;background:var(--bg);color:var(--accent);font-size:.75rem;font-weight:700;font-variant-numeric:tabular-nums}
+    {#- The card stays in the page for screen readers: clipped to a pixel until the tile is hovered or focused with the keyboard. -#}
+    .tip{position:absolute;top:100%;left:0;z-index:10;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;text-align:left;font-size:var(--t-base);padding:var(--s3);background:var(--bg-card);border:1px solid var(--accent);border-radius:var(--r-lg);box-shadow:0 10px 30px var(--shadow)}
     .tiles>:nth-child(6n+4) .tip,.tiles>:nth-child(6n+5) .tip,.tiles>:nth-child(6n) .tip{left:auto;right:0}
-    .tile:hover .tip,.tile:focus-within .tip,.tile.open .tip{width:20rem;max-width:calc(100vw - 2rem);height:auto;overflow:visible;clip-path:none;white-space:normal;padding:var(--s3);background:var(--bg-card);border:1px solid var(--accent);border-radius:var(--r-lg);box-shadow:0 10px 30px var(--shadow)}
+    .tile:focus-visible .tip{width:var(--tip-w);max-width:100vw;height:auto;overflow:var(--tip-o);clip-path:none;white-space:normal}
+    .tile:has(:focus-visible) .tip{width:var(--tip-w);max-width:100vw;height:auto;overflow:var(--tip-o);clip-path:none;white-space:normal}
+    @media(hover:hover){.tile:hover .tip{width:var(--tip-w);max-width:100vw;height:auto;overflow:var(--tip-o);clip-path:none;white-space:normal}}
+    @media(hover:none){.tile:focus-within .tip{width:var(--tip-w);max-width:100vw;height:auto;overflow:var(--tip-o);clip-path:none;white-space:normal}}
     .gu-mirror .tip,.gu-unselectable .tip,.drag-armed .tip{display:none!important}
     .tip .entry-main>*{margin-top:var(--s1)}
     .entry-actions{display:flex;gap:var(--s1);flex-wrap:wrap;align-items:center;margin-top:var(--s3)}
     .entry-actions>form{display:inline-flex;gap:var(--s1);flex-wrap:wrap}
     .purchased .entry-name{text-decoration:line-through;color:var(--purchased)}
     .js .drag-handle{cursor:grab;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+    section[tabindex="-1"]:focus{outline:0}
     @media(max-width:800px){
-      .tiles{grid-template-columns:repeat(3,1fr)}
+      .tiles{--tip-w:100vw;--tip-o:auto}
+      .tile{flex-basis:calc(100%/3)}
       .tile-icon{width:88px;height:88px}
       .tname{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--t-sm)}
-      .tile:hover .tip,.tile:focus-within .tip,.tile.open .tip{position:fixed;left:0;right:0;top:auto;bottom:0;width:auto;max-width:none;border-radius:var(--r-lg) var(--r-lg) 0 0;padding:var(--s4) var(--s4) var(--s5)}
-      .tiles>:nth-child(n) .tip{left:0;right:0}
+      {#- A bottom sheet; its Close link moves focus out, which closes it without JS. -#}
+      .tip,.tiles>:nth-child(n) .tip{position:fixed;left:0;right:auto;top:auto;bottom:0;max-height:80vh;border-radius:var(--r-lg) var(--r-lg) 0 0;padding:var(--s4) var(--s4) var(--s5)}
+      .tip-close{display:inline-flex;margin-top:var(--s3)}
       .entry-actions .btn{padding:var(--s3) var(--s3);font-size:var(--t-base)}
     }
     {#- Presses land on the handle, so the browser never drags the image itself. #}

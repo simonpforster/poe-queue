@@ -183,7 +183,7 @@ test("drag-and-drop by the image reorders and saves", async () => {
   // Saved on the server, not just moved in the DOM.
   const html = await (await a.context().request.get(groupUrl)).text();
   const list = html.slice(html.indexOf('id="queue-list"'), html.indexOf("</ol>", html.indexOf('id="queue-list"')));
-  const served = [...list.matchAll(/class="entry-name">([^<]+)</g)].map((m) => m[1]);
+  const served = [...list.matchAll(/class="entry-name" id="[^"]*">([^<]+)</g)].map((m) => m[1]);
   expect(served).toEqual(after);
 });
 
@@ -391,9 +391,11 @@ test("league: new groups start in the current softcore league; the owner switche
   const badge = (page) => page.locator('.badge[title="Prices are from this league"]');
   // An entry's price: the total is in divine orbs, which scale with the league too, so it can stay put.
   const total = (page) => page.locator("#queue-list .price").first().textContent();
+  const queueTotal = (page) => page.locator("#queue .row .price").first().textContent();
   await expect(badge(a)).toHaveText("E2E League");
   await expect(badge(b)).toHaveText("E2E League");
   const before = await total(a);
+  const beforeTotal = (await queueTotal(a)).trim();
 
   await a.selectOption("#league", "Standard");
   await a.locator('form[action$="/league"]').getByRole("button", { name: "Save" }).click();
@@ -402,6 +404,8 @@ test("league: new groups start in the current softcore league; the owner switche
   await a.mouse.move(0, 0); // the page reloaded under the pointer; live updates wait while it is on a tile
   // The stub prices Standard at a quarter of the challenge league.
   await expect.poll(() => total(a)).not.toBe(before);
+  // Every stub price scales with the league, so a total in divine orbs stays put.
+  expect((await queueTotal(a)).trim()).toBe(beforeTotal);
   // Bob's open page reloads for the new league.
   await expect(badge(b)).toHaveText("Standard");
   await jsReady(b);

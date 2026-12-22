@@ -69,8 +69,8 @@ const unlabelled = () =>
 async function openEverything() {
   await page.evaluate(() => {
     document.querySelectorAll("details").forEach((d) => { d.open = true; });
-    document.querySelectorAll(".tile").forEach((t) => t.classList.add("open"));
   });
+
 }
 
 test.beforeAll(async ({ browser }) => {
@@ -102,6 +102,10 @@ for (const colorScheme of /** @type {const} */ (["light", "dark"])) {
     for (const path of ["/dashboard", "/items?q=divine", groupUrl, "/login", "/register", "/no/such/page"]) {
       await page.goto(path);
       await openEverything();
+      // Show every card at once, so their text is checked too.
+      await page.addStyleTag({
+        content: ".tip{width:20rem!important;height:auto!important;overflow:visible!important;clip-path:none!important;white-space:normal!important}",
+      });
       // Shown only at times: an error, and a price that may be out of date.
       await page.evaluate(() => {
         const main = document.querySelector("main");
@@ -124,7 +128,6 @@ test("every field has a label, also with two edit forms open", async () => {
   await expect(page.locator('#board textarea[name="notes"]')).toHaveCount(2);
   expect(await page.evaluate(unlabelled)).toEqual([]);
   // Each label leads to its own entry's field.
-  await page.evaluate(() => document.querySelectorAll(".tile.open").forEach((t) => t.classList.remove("open")));
   for (const list of ["#queue", "#staging"]) {
     await page.evaluate(() => document.activeElement.blur());
     await page.locator(`${list} li.entry`).first().hover();

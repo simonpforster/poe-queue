@@ -14,7 +14,7 @@
     {% for e in purchased %}
     <li class="entry tile purchased" tabindex="0">
       {% call entry::icon(e, false) %}{% endcall %}
-      <div class="tip">{% call entry::details(e) %}{% endcall %}</div>
+      <div class="tip" role="group" aria-labelledby="n{{ e.url }}">{% call entry::details(e) %}{% endcall %}</div>
       {% call entry::cost(e) %}{% endcall %}
     </li>
     {% endfor %}

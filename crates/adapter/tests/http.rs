@@ -176,9 +176,12 @@ fn list_names(board: &str, list: &str) -> Vec<String> {
     let rest = &board[start..];
     let end = rest.find("</ol>").or_else(|| rest.find("</ul>")).unwrap();
     rest[..end]
-        .split(r#"class="entry-name">"#)
+        .split(r#"class="entry-name" id=""#)
         .skip(1)
-        .map(|s| s[..s.find('<').unwrap()].to_string())
+        .map(|s| {
+            let s = &s[s.find("\">").unwrap() + 2..];
+            s[..s.find('<').unwrap()].to_string()
+        })
         .collect()
 }
 
@@ -407,7 +410,8 @@ async fn private_groups_are_hidden_and_public_ones_read_only() {
     assert!(page.contains("read-only"));
     assert!(!page.contains("Invite code"), "invite code stays private");
     assert!(page.contains(r#"class="item-icon""#));
-    assert!(!page.contains(r#"class="drag-handle""#) && !page.contains("data-move-url"));
+    assert!(page.contains(r#"class="tile-icon""#));
+    assert!(!page.contains("tile-icon drag-handle") && !page.contains("data-move-url"));
 
     let res = app
         .post(
