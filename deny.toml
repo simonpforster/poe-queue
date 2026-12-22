@@ -5,7 +5,6 @@ unmaintained = "all"
 unsound = "all"
 yanked = "deny"
 ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; chrono replacement planned" },
     { id = "RUSTSEC-2026-0374", reason = "basic-toml is unmaintained; comes in through askama, waiting on upstream" },
 ]
 

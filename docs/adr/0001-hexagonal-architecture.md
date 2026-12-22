@@ -12,7 +12,7 @@ We need a clean architecture for a Rust web application that separates business 
 
 Adopt Domain-Driven Design with Ports & Adapters (Hexagonal Architecture) using a Cargo workspace with three crates:
 
-- **`domain`** — Pure business logic. Entities, value objects, aggregates, domain services, domain events. Zero infrastructure dependencies (only `serde`, `uuid`, `thiserror`, `chrono`).
+- **`domain`** — Pure business logic. Entities, value objects, aggregates, domain services, domain events. Zero infrastructure dependencies (only `serde`, `uuid`, `thiserror`, `time`).
 - **`application`** — Use cases and port definitions. Inbound ports (trait interfaces for use cases) and outbound ports (trait interfaces for repositories and external services). Depends only on `domain`.
 - **`adapter`** — All infrastructure. HTTP handlers, WebSocket handlers, SQLite repositories, PoE API clients, session middleware. Depends on `application` and `domain`.
 
