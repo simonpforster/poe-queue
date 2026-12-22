@@ -8,7 +8,7 @@
 <div class="card">
   <form method="get" action="/items" class="row" role="search">
     <input type="search" name="q" value="{{ query }}" placeholder="Search items, e.g. Headhunter or Divine Orb"
-      aria-label="Search items" autocomplete="off" autofocus style="flex:1"
+      aria-label="Search items" autocomplete="off" autofocus class="grow"
       fx-action="/items" fx-trigger="input" fx-target="#item-results" fx-swap="innerHTML" fx-latest>
     {% call leagues::select(leagues, league, "/items", "item-results") %}{% endcall %}
     <button type="submit" class="btn">Search</button>
@@ -19,10 +19,10 @@
 </div>
 <details class="card" id="craft"{% if !panel.gem.is_empty() %} open{% endif %}>
   <summary><strong>Craft vs buy: 21/20 gem</strong></summary>
-  <form method="get" action="/items/gem-craft" class="row" style="margin-top:.75rem"
+  <form method="get" action="/items/gem-craft" class="row gap-top"
     fx-action="/items/gem-craft" fx-target="#gem-craft" fx-swap="innerHTML">
     <input type="text" name="gem" value="{{ panel.gem }}" placeholder="Gem, e.g. Spark" aria-label="Gem name"
-      autocomplete="off" required style="flex:1">
+      autocomplete="off" required class="grow">
     <input type="hidden" name="league" id="gem-league" value="{{ league }}">
     <button type="submit" class="btn">Compare</button>
   </form>

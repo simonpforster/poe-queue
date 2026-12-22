@@ -2,7 +2,7 @@
    form into `target` (fixi); otherwise it's a plain form field. A league
    no longer offered (an ended challenge league) stays listed when current. #}
 {% macro select(leagues, current, action, target) %}
-<select name="league" id="league" aria-label="League" style="width:auto"
+<select name="league" id="league" aria-label="League" class="auto"
   {%- if !action.is_empty() %} fx-action="{{ action }}" fx-trigger="change" fx-target="#{{ target }}" fx-swap="innerHTML"{% endif %}>
   {%- for l in leagues %}
   <option value="{{ l }}"{% if l.as_str() == current.as_str() %} selected{% endif %}>{{ l }}</option>
