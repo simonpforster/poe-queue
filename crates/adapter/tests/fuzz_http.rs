@@ -706,7 +706,6 @@ async fn register_from(app: &TestApp, i: usize) -> User {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "finding F4: the loser of a race for an email gets a 500"]
 async fn racing_registrations_are_not_server_errors() {
     let app = std::sync::Arc::new(spawn().await);
     let form = [
@@ -722,7 +721,6 @@ async fn racing_registrations_are_not_server_errors() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "finding F2: parallel logins are all checked before any is counted"]
 async fn parallel_logins_respect_the_limit() {
     let app = std::sync::Arc::new(spawn().await);
     app.register("Alice", "alice@example.test").await;
@@ -749,7 +747,6 @@ async fn parallel_logins_respect_the_limit() {
 }
 
 #[tokio::test]
-#[ignore = "finding F3: unknown emails skip hashing, so timing reveals accounts"]
 async fn login_time_does_not_reveal_accounts() {
     let app = spawn().await;
     app.register("Alice", "alice@example.test").await;
@@ -776,7 +773,6 @@ async fn login_time_does_not_reveal_accounts() {
 }
 
 #[tokio::test]
-#[ignore = "finding F5: only the first X-Forwarded-For header is read, which the client controls"]
 async fn a_forged_forwarded_header_does_not_dodge_the_limit() {
     let app = spawn_with(|c| c.trusted_proxy_hops = 1).await;
     let mut statuses = BTreeSet::new();
@@ -798,7 +794,6 @@ async fn a_forged_forwarded_header_does_not_dodge_the_limit() {
 }
 
 #[tokio::test]
-#[ignore = "finding F7: display names are limited to 32 bytes, not characters"]
 async fn display_names_may_have_32_characters_of_any_script() {
     let app = spawn().await;
     let form = [
@@ -812,7 +807,6 @@ async fn display_names_may_have_32_characters_of_any_script() {
 }
 
 #[tokio::test]
-#[ignore = "finding F6: emails have no length limit and hardly any validation"]
 async fn absurd_emails_are_refused() {
     let app = spawn().await;
     for email in [
@@ -831,7 +825,6 @@ async fn absurd_emails_are_refused() {
 }
 
 #[tokio::test]
-#[ignore = "finding F20: names of only invisible characters are accepted"]
 async fn invisible_group_names_are_refused() {
     let app = spawn().await;
     let alice = app.register("Alice", "alice@example.test").await;

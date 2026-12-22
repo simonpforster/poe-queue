@@ -19,7 +19,7 @@ fn dense_id(i: usize) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "finding F21: password hashing runs on the async workers and stalls every request"]
+#[ignore = "timing (F21, fixed): passes in release only; see the command above"]
 async fn logins_do_not_stall_other_requests() {
     let app = Arc::new(spawn().await);
     app.register("Alice", "alice@example.test").await;
