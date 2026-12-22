@@ -81,8 +81,9 @@ async fn refresh_icons(icons: &dyn KeepEntryIcons) {
     }
 }
 
-/// Stale trade searches of open queues. Both share the trade client's rate
-/// limits; whatever doesn't fit waits for the next tick.
+/// Stale trade searches of open queues, in the trade queue's background lane
+/// (ADR 0015): the longest unsearched first, a capped number per pass, the
+/// rest on the next tick.
 async fn refresh_trade(gems: &dyn RefreshGemPrices, links: &dyn RefreshTradeLinkPrices) {
     if let Err(e) = gems.refresh_queued().await {
         tracing::warn!(error = %e, "gem trade price refresh failed");

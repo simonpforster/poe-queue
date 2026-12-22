@@ -8,12 +8,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use poe_queue_domain::crafting::market::typical_buy_price;
 use poe_queue_domain::event::DomainEvent;
-use poe_queue_domain::time::{Duration, now};
+use poe_queue_domain::time::{Duration, Timestamp, now};
 use poe_queue_domain::trade::TradeSearchLink;
 use tracing::info;
 
 use super::entry_icon::remember_found;
-use super::trade_pricing::{self, CachedSearch, asking_exalted, is_fresh};
+use super::trade_pricing::{self, CachedSearch, DEFAULT_SWEEP_LIMIT, asking_exalted};
 use crate::port::inbound::trade_link::{
     PriceTradeLinks, RefreshTradeLinkPrices, TradeLinkPrice, TradeLinkProblem,
     TradeLinkServiceError,
@@ -41,6 +41,8 @@ pub struct TradeLinkPriceUseCase {
     events: Arc<dyn EventPublisher>,
     /// How long a search is reused before searching again.
     cache_for: Duration,
+    /// Most searches of one scheduled refresh.
+    sweep_limit: usize,
 }
 
 impl TradeLinkPriceUseCase {
@@ -59,7 +61,14 @@ impl TradeLinkPriceUseCase {
             queues,
             events,
             cache_for,
+            sweep_limit: DEFAULT_SWEEP_LIMIT,
         }
+    }
+
+    #[must_use]
+    pub fn with_sweep_limit(mut self, limit: usize) -> Self {
+        self.sweep_limit = limit;
+        self
     }
 
     /// Search trade and store the outcome. Transient failures (rate limits,
@@ -196,12 +205,16 @@ impl CachedSearch for TradeLinkPriceUseCase {
         link.search_id().to_string()
     }
 
-    async fn is_fresh(&self, link: &Self::Key) -> Result<bool, RepoError> {
-        Ok(self
-            .prices
-            .find(link)
-            .await?
-            .is_some_and(|r| is_fresh(r.fetched_at, self.cache_for)))
+    fn cache_for(&self) -> Duration {
+        self.cache_for
+    }
+
+    async fn fetched_at(&self, link: &Self::Key) -> Result<Option<Timestamp>, RepoError> {
+        Ok(self.prices.find(link).await?.map(|r| r.fetched_at))
+    }
+
+    fn announce(&self) {
+        self.events.publish(DomainEvent::PricesRefreshed);
     }
 
     async fn search_and_store(
@@ -233,11 +246,7 @@ impl RefreshTradeLinkPrices for TradeLinkPriceUseCase {
             .await?
             .into_iter()
             .filter_map(|url| TradeSearchLink::parse(&url).ok());
-        let searched = trade_pricing::refresh_stale(self, wanted).await?;
-        if searched > 0 {
-            self.events.publish(DomainEvent::PricesRefreshed);
-        }
-        Ok(searched)
+        Ok(trade_pricing::refresh_stale(self, wanted, self.sweep_limit).await?)
     }
 }
 
@@ -557,10 +566,47 @@ mod tests {
         let open = [PRICED, live.as_str(), empty.as_str(), "https://poe.ninja/x"];
         let f = fixture(false, &open).await;
         assert_eq!(f.uc.refresh_queued().await.unwrap(), 2);
-        assert_eq!(f.events.take(), [DomainEvent::PricesRefreshed]);
+        assert_eq!(
+            f.events.take(),
+            [DomainEvent::PricesRefreshed, DomainEvent::PricesRefreshed]
+        );
         assert_eq!(f.uc.refresh_queued().await.unwrap(), 0, "now fresh");
         assert_eq!(f.events.take(), Vec::new());
         assert_eq!(f.searches(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_pass_searches_the_longest_unsearched_first_up_to_its_limit() {
+        let (empty, expired) = (url("Conquerors", "empty"), url("Conquerors", "expired"));
+        let f = fixture(false, &[PRICED, empty.as_str(), expired.as_str()]).await;
+        assert_eq!(f.uc.refresh_queued().await.unwrap(), 3);
+        let age = |link: &str, by: poe_queue_domain::time::Duration| {
+            let link = TradeSearchLink::parse(link).unwrap();
+            f.prices
+                .records
+                .lock()
+                .unwrap()
+                .get_mut(&link)
+                .unwrap()
+                .fetched_at -= by;
+        };
+        age(PRICED, poe_queue_domain::time::Duration::hours(1));
+        age(&expired, poe_queue_domain::time::Duration::hours(2));
+        age(&empty, poe_queue_domain::time::Duration::hours(3));
+        f.events.take();
+        let uc = f.uc.with_sweep_limit(2);
+        assert_eq!(uc.refresh_queued().await.unwrap(), 2);
+        assert_eq!(
+            f.events.take(),
+            [DomainEvent::PricesRefreshed, DomainEvent::PricesRefreshed]
+        );
+        let stale = |link: &str| {
+            let link = TradeSearchLink::parse(link).unwrap();
+            let at = f.prices.records.lock().unwrap()[&link].fetched_at;
+            now() - at > poe_queue_domain::time::Duration::minutes(15)
+        };
+        assert!(!stale(&empty) && !stale(&expired), "the two oldest");
+        assert!(stale(PRICED), "the newest waits for the next pass");
     }
 
     #[tokio::test]

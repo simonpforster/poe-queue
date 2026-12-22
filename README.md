@@ -50,6 +50,8 @@ Set these as environment variables or in a `.env` file:
 | `TRADE_RATE_MARGIN` | `10` | Percentage of each trade site rate-limit window kept free, at least one request, so requests are spaced to stay inside the limits it advertises (ADR 0015); 0 to 50 |
 | `TRADE_QUEUE_SIZE` | `200` | Most trade site requests waiting at once; every request waits its turn in one queue, and more are refused, the refresh sooner than people's requests (ADR 0015) |
 | `TRADE_PAGE_WAIT_SECS` | `120` | How long a page waits for a trade request in the queue before it is told to try again; entries' lookups and the refresh wait without limit |
+| `TRADE_CACHE_MINUTES` | `15` | How long a trade price is reused before it is searched again |
+| `TRADE_REFRESH_LIMIT` | `100` | Most trade searches of one scheduled refresh, the longest unsearched first; the rest wait for the next one (about one search per 10s is all the site allows) |
 | `PUBLIC_URL` | (browser's address) | Address people use to reach the site, e.g. `https://queue.example.com`. Invite links are built from it; unset, they use whatever address the inviter's browser is on |
 | `TRUSTED_PROXY_HOPS` | `0` (`1` on Cloud Run) | Reverse proxies in front of the server that append to `X-Forwarded-For`. Used to find the client address for login rate limits; `0` uses the connection's address. Startup fails if it isn't a whole number |
 

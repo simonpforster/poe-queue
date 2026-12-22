@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use poe_queue_application::usecase::DEFAULT_SWEEP_LIMIT;
+
 use crate::outbound::trade::{
     DEFAULT_MIN_REQUEST_INTERVAL, DEFAULT_PAGE_WAIT, DEFAULT_QUEUE_SIZE,
     DEFAULT_RATE_MARGIN_PERCENT,
@@ -8,6 +10,9 @@ use crate::outbound::trade::{
 const DEFAULT_REFRESH_MINUTES: u64 = 30;
 /// The most of a trade rate-limit window `TRADE_RATE_MARGIN` can keep free.
 const MAX_RATE_MARGIN_PERCENT: u8 = 50;
+/// How long a trade price is reused when none is configured. The site allows
+/// about one search every 10 seconds, sustained.
+const DEFAULT_TRADE_CACHE_MINUTES: u32 = 15;
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -43,6 +48,11 @@ pub struct AppConfig {
     /// How long a page waits for a trade request before it is told to try
     /// again (ADR 0015).
     pub trade_page_wait: Duration,
+    /// Minutes a trade price is reused before it is searched again.
+    pub trade_cache_minutes: u32,
+    /// Most trade searches of one scheduled refresh; the longest unsearched
+    /// go first and the rest wait for the next one.
+    pub trade_refresh_limit: usize,
 }
 
 impl AppConfig {
@@ -159,6 +169,18 @@ impl AppConfig {
                     || format!("TRADE_PAGE_WAIT_SECS must be a whole number above 0, got {n:?}"),
                 )?),
                 None => DEFAULT_PAGE_WAIT,
+            },
+            trade_cache_minutes: match set("TRADE_CACHE_MINUTES") {
+                Some(n) => n.parse().ok().filter(|n| *n > 0).ok_or_else(|| {
+                    format!("TRADE_CACHE_MINUTES must be a whole number above 0, got {n:?}")
+                })?,
+                None => DEFAULT_TRADE_CACHE_MINUTES,
+            },
+            trade_refresh_limit: match set("TRADE_REFRESH_LIMIT") {
+                Some(n) => n.parse().ok().filter(|n| *n > 0).ok_or_else(|| {
+                    format!("TRADE_REFRESH_LIMIT must be a whole number above 0, got {n:?}")
+                })?,
+                None => DEFAULT_SWEEP_LIMIT,
             },
         })
     }
@@ -366,6 +388,20 @@ mod tests {
             config(&[]).unwrap().trade_page_wait,
             Duration::from_secs(120)
         );
+    }
+
+    #[test]
+    fn trade_refresh_settings_are_positive_numbers_with_defaults() {
+        let cache = |v| config(&[("TRADE_CACHE_MINUTES", v)]).map(|c| c.trade_cache_minutes);
+        let limit = |v| config(&[("TRADE_REFRESH_LIMIT", v)]).map(|c| c.trade_refresh_limit);
+        assert_eq!(cache("45"), Ok(45));
+        assert_eq!(limit("20"), Ok(20));
+        for bad in ["0", "-1", "often"] {
+            assert!(cache(bad).is_err() && limit(bad).is_err(), "{bad}");
+        }
+        let default = config(&[]).unwrap();
+        assert_eq!(default.trade_cache_minutes, 15);
+        assert_eq!(default.trade_refresh_limit, 100);
     }
 
     #[test]

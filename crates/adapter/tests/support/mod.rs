@@ -62,6 +62,8 @@ pub fn config(database_url: &str) -> AppConfig {
         trade_rate_margin: 10,
         trade_queue_size: 200,
         trade_page_wait: Duration::from_secs(120),
+        trade_cache_minutes: 15,
+        trade_refresh_limit: 100,
     }
 }
 

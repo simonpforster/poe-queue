@@ -4,8 +4,10 @@
 use std::collections::HashSet;
 use std::fmt::Display;
 use std::hash::Hash;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
+use futures_util::{StreamExt, stream};
 use poe_queue_domain::league::League;
 use poe_queue_domain::time::{Duration, Timestamp, now};
 use tracing::{info, warn};
@@ -55,6 +57,14 @@ pub(crate) async fn asking_exalted(
     Ok(asking)
 }
 
+/// Most searches of one refresh pass, when none is configured. At the pace
+/// the trade site allows (about one search per 10 seconds, ADR 0015), a pass
+/// of this size takes under 20 minutes.
+pub const DEFAULT_SWEEP_LIMIT: usize = 100;
+/// How many searches of one pass wait in the trade queue at once: enough to
+/// keep it busy, few enough to leave its background room to others.
+const SWEEP_IN_QUEUE: usize = 16;
+
 /// Something whose trade searches are cached and refreshed.
 #[async_trait]
 pub(crate) trait CachedSearch: Sync {
@@ -64,13 +74,25 @@ pub(crate) trait CachedSearch: Sync {
 
     fn id(key: &Self::Key) -> Self::Id;
     fn describe(key: &Self::Key) -> impl Display;
-    async fn is_fresh(&self, key: &Self::Key) -> Result<bool, RepoError>;
+    /// How long a search is reused.
+    fn cache_for(&self) -> Duration;
+    /// When the cached search was made, if there is one.
+    async fn fetched_at(&self, key: &Self::Key) -> Result<Option<Timestamp>, RepoError>;
     /// Search and store the outcome.
     async fn search_and_store(
         &self,
         key: &Self::Key,
         priority: TradePriority,
     ) -> Result<Result<(), TradeError>, RepoError>;
+    /// Tell open boards that a price has landed.
+    fn announce(&self);
+}
+
+async fn is_cached<S: CachedSearch>(cache: &S, key: &S::Key) -> Result<bool, RepoError> {
+    Ok(cache
+        .fetched_at(key)
+        .await?
+        .is_some_and(|at| is_fresh(at, cache.cache_for())))
 }
 
 /// Search if the cached search is stale. Returns whether it searched.
@@ -79,7 +101,7 @@ pub(crate) async fn refresh_one<S: CachedSearch>(
     key: &S::Key,
     priority: TradePriority,
 ) -> Result<bool, RepoError> {
-    if cache.is_fresh(key).await? {
+    if is_cached(cache, key).await? {
         return Ok(false);
     }
     match cache.search_and_store(key, priority).await? {
@@ -93,36 +115,68 @@ pub(crate) async fn refresh_one<S: CachedSearch>(
     }
 }
 
-/// Search each stale one of `keys` once, stopping at the rate limit. Returns
-/// how many it searched.
+/// Search the stale ones of `keys` once, the longest unsearched first and at
+/// most `limit` of them; the rest wait for the next pass. Searches go to the
+/// trade queue's background lane a few at a time, and each finished one is
+/// announced. A rate limit the queue could not wait out (a penalty of
+/// minutes) or a full queue ends the pass, as the searches left would be
+/// refused too. Returns how many it searched.
 pub(crate) async fn refresh_stale<S: CachedSearch>(
     cache: &S,
     keys: impl IntoIterator<Item = S::Key> + Send,
+    limit: usize,
 ) -> Result<usize, RepoError> {
     let mut seen = HashSet::new();
-    let mut searched = 0;
+    let mut stale = Vec::new();
     for key in keys {
-        if !seen.insert(S::id(&key)) || cache.is_fresh(&key).await? {
+        if !seen.insert(S::id(&key)) {
             continue;
         }
-        match cache
-            .search_and_store(&key, TradePriority::Background)
-            .await?
-        {
-            Ok(()) => searched += 1,
-            Err(TradeError::RateLimited { retry_after_secs }) => {
-                info!(
-                    retry_after_secs,
-                    "trade rate limit reached; the rest wait for the next refresh"
-                );
-                break;
-            }
-            Err(TradeError::QueueFull) => {
-                info!("trade request queue is full; the rest wait for the next refresh");
-                break;
-            }
-            Err(e) => warn!(search = %S::describe(&key), error = %e, "trade search failed"),
+        let fetched = cache.fetched_at(&key).await?;
+        if !fetched.is_some_and(|at| is_fresh(at, cache.cache_for())) {
+            stale.push((fetched, key));
         }
+    }
+    stale.sort_by_key(|(fetched, _)| *fetched);
+    if stale.len() > limit {
+        info!(
+            stale = stale.len(),
+            limit, "more trade searches are stale than one pass takes; the newest wait"
+        );
+        stale.truncate(limit);
+    }
+    let stopped = AtomicBool::new(false);
+    let results: Vec<Result<bool, RepoError>> = stream::iter(stale)
+        .map(|(_, key)| {
+            let stopped = &stopped;
+            async move {
+                if stopped.load(Ordering::SeqCst) {
+                    return Ok(false);
+                }
+                match cache.search_and_store(&key, TradePriority::Background).await? {
+                    Ok(()) => {
+                        cache.announce();
+                        Ok(true)
+                    }
+                    Err(e @ (TradeError::RateLimited { .. } | TradeError::QueueFull)) => {
+                        if !stopped.swap(true, Ordering::SeqCst) {
+                            info!(error = %e, "trade requests are being held back; the rest wait for the next pass");
+                        }
+                        Ok(false)
+                    }
+                    Err(e) => {
+                        warn!(search = %S::describe(&key), error = %e, "trade search failed");
+                        Ok(false)
+                    }
+                }
+            }
+        })
+        .buffer_unordered(SWEEP_IN_QUEUE)
+        .collect()
+        .await;
+    let mut searched = 0;
+    for result in results {
+        searched += usize::from(result?);
     }
     Ok(searched)
 }
