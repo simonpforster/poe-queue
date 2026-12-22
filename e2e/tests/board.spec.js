@@ -221,3 +221,22 @@ test("a long purchased list starts folded until the user chooses", async ({ brow
   await expect(page.locator("#purchased-body")).toBeVisible();
   await context.close();
 });
+
+test("the bar stays in view while the page scrolls on a wide screen", async () => {
+  const page = await open({ width: 1400, height: 700 });
+  await page.evaluate(() => { document.body.style.paddingBottom = "2000px"; window.scrollTo(0, 500); });
+  await expect.poll(() => page.locator(".board-bar").evaluate((el) => el.getBoundingClientRect().top)).toBe(0);
+  await page.context().close();
+});
+
+test("a toggle saves only its own rail", async () => {
+  const page = await open({ width: 1400, height: 900 });
+  await page.evaluate(() => localStorage.removeItem("rails"));
+  await page.getByRole("button", { name: "Staging list" }).click();
+  expect(await page.evaluate(() => localStorage.getItem("rails"))).toBe("staging=closed");
+  await page.getByRole("button", { name: "Staging list" }).click();
+  // By now the group has more than 5 purchases, so purchased starts folded and this opens it.
+  await page.getByRole("button", { name: "Purchased list" }).click();
+  expect(await page.evaluate(() => localStorage.getItem("rails"))).toBe("staging=open purchased=open");
+  await page.context().close();
+});

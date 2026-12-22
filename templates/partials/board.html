@@ -49,6 +49,7 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
 
 {% if let Some(msg) = board.error %}<p class="error" role="alert">{{ msg }}</p>{% endif %}
 
+<div class="lists">
 <section class="card" id="queue" tabindex="-1">
   <h2>Queue ({{ board.queued.len() }})</h2>
   {% if board.queued.is_empty() %}
@@ -154,3 +155,4 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
   </div>
 </section>
 {% endif %}
+</div>

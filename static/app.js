@@ -181,7 +181,7 @@
           if (r.status === 401) { location.href = "/login"; return; }
           if (!/text\/html/.test(r.headers.get("content-type") || "")) { location.reload(); return; }
           return r.text().then(function(html){
-            // Keep <details> as the user left them (e.g. Purchased, opened to drop into).
+            // Keep <details> as the user left them (e.g. an open edit form).
             var kept = {};
             board.querySelectorAll("details[data-keep]").forEach(function(d){ kept[d.dataset.keep] = d.open; });
             board.innerHTML = html;
@@ -190,6 +190,7 @@
             });
             initSortable();
             syncBoard();
+            reopenChart();
           });
         })
         .catch(function(){ location.reload(); });
@@ -312,7 +313,10 @@
       var name = t.dataset.rail;
       root.dataset[name] = root.dataset[name] === "closed" ? "open" : "closed";
       try {
-        localStorage.setItem("rails", ["staging", "purchased"].filter(function(k){ return root.dataset[k]; }).map(function(k){ return k + "=" + root.dataset[k]; }).join(" "));
+        // Only the rail just toggled becomes a saved choice; the others keep their defaults.
+        var saved = (localStorage.getItem("rails") || "").split(" ").filter(function(p){ return p && p.split("=")[0] !== name; });
+        saved.push(name + "=" + root.dataset[name]);
+        localStorage.setItem("rails", saved.join(" "));
       } catch (_) { /* storage blocked: the state lasts until reload */ }
     }
     syncBoard();
