@@ -6,7 +6,7 @@ use sqlx::SqlitePool;
 
 use poe_queue_application::port::outbound::RepoError;
 use poe_queue_application::port::outbound::item_repo::ItemRepository;
-use poe_queue_domain::item::entity::PoeItem;
+use poe_queue_domain::item::entity::{PoeItem, PoeItemRecord};
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::item::value::{PoeItemId, Price};
 use poe_queue_domain::league::League;
@@ -262,22 +262,23 @@ struct ItemRow {
 
 impl ItemRow {
     fn into_entity(self) -> Result<PoeItem, RepoError> {
-        Ok(PoeItem::reconstitute(
-            PoeItemId::from_uuid(parse_uuid(&self.id)?),
-            self.api_id,
-            self.name,
-            self.base_type,
-            self.category,
+        Ok(PoeItem::reconstitute(PoeItemRecord {
+            id: PoeItemId::from_uuid(parse_uuid(&self.id)?),
+            api_id: self.api_id,
+            name: self.name,
+            base_type: self.base_type,
+            category: self.category,
             // Rows from before icons were checked on the way in.
-            ItemIcon::parse(&self.icon_url).map_or_default(|_| self.icon_url),
-            self.price_exalted.map(Price::exalted),
-            self.is_currency,
-            self.price_updated_at
+            icon_url: ItemIcon::parse(&self.icon_url).map_or_default(|_| self.icon_url),
+            current_price: self.price_exalted.map(Price::exalted),
+            is_currency: self.is_currency,
+            last_price_update: self
+                .price_updated_at
                 .as_deref()
                 .map(parse_db_string)
                 .transpose()?,
-            parse_db_string(&self.cached_at)?,
-        ))
+            cached_at: parse_db_string(&self.cached_at)?,
+        }))
     }
 }
 

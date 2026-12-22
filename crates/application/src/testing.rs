@@ -9,12 +9,12 @@ use poe_queue_domain::audit::entity::AuditEntry;
 use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::group::entity::Group;
 use poe_queue_domain::group::value::GroupId;
-use poe_queue_domain::item::entity::PoeItem;
+use poe_queue_domain::item::entity::{PoeItem, PoeItemRecord};
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::item::value::{PoeItemId, Price};
 use poe_queue_domain::league::League;
 use poe_queue_domain::queue::aggregate::GroupQueue;
-use poe_queue_domain::queue::entity::QueueItem;
+use poe_queue_domain::queue::entity::{QueueItem, QueueItemRecord};
 use poe_queue_domain::queue::value::{Destination, EntryDetails, QueueItemId, QueueStatus};
 use poe_queue_domain::time::Timestamp;
 use poe_queue_domain::trade::TradeSearchLink;
@@ -71,18 +71,18 @@ impl MemItems {
             .unwrap()
             .get(&(league.clone(), item.api_id().to_string()))
             .copied();
-        PoeItem::reconstitute(
-            item.id().clone(),
-            item.api_id().into(),
-            item.name().into(),
-            item.base_type().map(Into::into),
-            item.category().into(),
-            item.icon_url().into(),
-            price.map(|(p, _)| p),
-            item.is_currency(),
-            price.map(|(_, at)| at),
-            *item.cached_at(),
-        )
+        PoeItem::reconstitute(PoeItemRecord {
+            id: item.id().clone(),
+            api_id: item.api_id().into(),
+            name: item.name().into(),
+            base_type: item.base_type().map(Into::into),
+            category: item.category().into(),
+            icon_url: item.icon_url().into(),
+            current_price: price.map(|(p, _)| p),
+            is_currency: item.is_currency(),
+            last_price_update: price.map(|(_, at)| at),
+            cached_at: *item.cached_at(),
+        })
     }
 }
 
@@ -104,18 +104,18 @@ impl ItemRepository for MemItems {
                 Some(old) if item.icon_url().is_empty() => old.icon_url().to_string(),
                 _ => item.icon_url().to_string(),
             };
-            let stored = PoeItem::reconstitute(
+            let stored = PoeItem::reconstitute(PoeItemRecord {
                 id,
-                item.api_id().into(),
-                item.name().into(),
-                item.base_type().map(Into::into),
-                item.category().into(),
-                icon,
-                None,
-                item.is_currency(),
-                None,
-                *item.cached_at(),
-            );
+                api_id: item.api_id().into(),
+                name: item.name().into(),
+                base_type: item.base_type().map(Into::into),
+                category: item.category().into(),
+                icon_url: icon,
+                current_price: None,
+                is_currency: item.is_currency(),
+                last_price_update: None,
+                cached_at: *item.cached_at(),
+            });
             map.insert(item.api_id().into(), stored);
             if let (Some(p), Some(at)) = (item.current_price(), item.last_price_update()) {
                 prices.insert((league.clone(), item.api_id().into()), (*p, *at));
@@ -475,20 +475,20 @@ impl QueueRepository for MemQueues {
         let mut map = self.entries.lock().unwrap();
         for (id, icon) in icons {
             if let Some(e) = map.get_mut(id) {
-                *e = QueueItem::reconstitute(
-                    e.id().clone(),
-                    e.group_id().clone(),
-                    e.poe_item_id().cloned(),
-                    e.custom_name().map(Into::into),
-                    e.trade_link().map(Into::into),
-                    e.position().copied(),
-                    *e.status(),
-                    e.added_by().clone(),
-                    e.notes().map(Into::into),
-                    Some(icon.clone()),
-                    *e.created_at(),
-                    *e.updated_at(),
-                );
+                *e = QueueItem::reconstitute(QueueItemRecord {
+                    id: e.id().clone(),
+                    group_id: e.group_id().clone(),
+                    poe_item_id: e.poe_item_id().cloned(),
+                    custom_name: e.custom_name().map(Into::into),
+                    trade_link: e.trade_link().map(Into::into),
+                    position: e.position().copied(),
+                    status: *e.status(),
+                    added_by: e.added_by().clone(),
+                    notes: e.notes().map(Into::into),
+                    icon: Some(icon.clone()),
+                    created_at: *e.created_at(),
+                    updated_at: *e.updated_at(),
+                });
             }
         }
         Ok(())

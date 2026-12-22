@@ -27,6 +27,23 @@ pub struct QueueItem {
     updated_at: Timestamp,
 }
 
+/// The persisted fields of a [`QueueItem`], for rebuilding one from storage.
+#[derive(Debug, Clone)]
+pub struct QueueItemRecord {
+    pub id: QueueItemId,
+    pub group_id: GroupId,
+    pub poe_item_id: Option<PoeItemId>,
+    pub custom_name: Option<String>,
+    pub trade_link: Option<String>,
+    pub position: Option<Position>,
+    pub status: QueueStatus,
+    pub added_by: UserId,
+    pub notes: Option<String>,
+    pub icon: Option<ItemIcon>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
 impl QueueItem {
     pub(super) fn new(
         group_id: GroupId,
@@ -53,22 +70,22 @@ impl QueueItem {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[must_use]
-    pub fn reconstitute(
-        id: QueueItemId,
-        group_id: GroupId,
-        poe_item_id: Option<PoeItemId>,
-        custom_name: Option<String>,
-        trade_link: Option<String>,
-        position: Option<Position>,
-        status: QueueStatus,
-        added_by: UserId,
-        notes: Option<String>,
-        icon: Option<ItemIcon>,
-        created_at: Timestamp,
-        updated_at: Timestamp,
-    ) -> Self {
+    pub fn reconstitute(record: QueueItemRecord) -> Self {
+        let QueueItemRecord {
+            id,
+            group_id,
+            poe_item_id,
+            custom_name,
+            trade_link,
+            position,
+            status,
+            added_by,
+            notes,
+            icon,
+            created_at,
+            updated_at,
+        } = record;
         Self {
             id,
             group_id,
