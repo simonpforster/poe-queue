@@ -4,6 +4,7 @@
 // from the stub (stub-pricing.js).
 const zlib = require("zlib");
 const { test, expect } = require("@playwright/test");
+const { openEdit } = require("../tiles");
 const { stubItemImages } = require("../item-images");
 
 const PASSWORD = "password123";
@@ -58,11 +59,13 @@ test("an entry with a trade link is priced from its instant buyout listings", as
   await expect(ring.locator(".price").first()).toHaveText(/^\s*2\s*$/);
   await expect(ring.locator(".price img").first()).toHaveAttribute("alt", "divine");
   await expect(ring.locator(".price").first()).toHaveAttribute("title", /instant buyout listings/);
+  await ring.hover();
   await expect(ring.getByRole("link", { name: /trade/ })).toBeVisible();
   await expect(page.locator("#queue")).toContainText("Total 2");
 
   // Only the image drags: buttons and links keep their own clicks.
   await page.waitForFunction(() => !!window.dragula);
+  await ring.hover();
   const button = await ring.getByRole("button", { name: "Purchased" }).boundingBox();
   await page.mouse.move(button.x + 5, button.y + 5);
   await page.mouse.down();
@@ -70,6 +73,7 @@ test("an entry with a trade link is priced from its instant buyout listings", as
   await expect(page.locator(".gu-mirror")).toHaveCount(0);
   await page.mouse.up();
   await page.context().route("https://www.pathofexile.com/**", (route) => route.fulfill({ body: "trade site" }));
+  await ring.hover();
   const [site] = await Promise.all([
     page.waitForEvent("popup"),
     ring.getByRole("link", { name: /trade/ }).click(),
@@ -119,7 +123,7 @@ test("an entry with a trade link is priced from its instant buyout listings", as
     .toBeGreaterThan(0);
 
   // Once found, an image outlives the link it came from.
-  await ring.locator("details.edit summary").click();
+  await openEdit(ring);
   await ring.locator('input[name="trade_link"]').fill("");
   await ring.getByRole("button", { name: "Save" }).click();
   await expect(ring.getByRole("link", { name: /trade/ })).toHaveCount(0);

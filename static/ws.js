@@ -14,6 +14,10 @@
   // is rendered before any push that follows it but can land after it, and
   // would swap the older board over the newer one.
   var inflight = new Set();
+  var HOLD_MS = 10000, touched = 0;
+  ["mousemove", "touchstart"].forEach(function(type){
+    document.addEventListener(type, function(){ touched = Date.now(); }, {passive: true});
+  });
 
   function connect(){
     clearTimeout(retryTimer);
@@ -43,8 +47,16 @@
   function busy(targets){
     if (inflight.size) return true;
     if (document.querySelector(".gu-mirror,.drag-armed")) return true;
+    // The card the user is looking at must not change. A parked mouse or a
+    // forgotten tap would freeze the board, so only recent input counts, and
+    // touch screens leave :hover on the last tile tapped.
+    var recent = Date.now() - touched < HOLD_MS;
+    if (recent && matchMedia("(hover:hover)").matches && document.querySelector(".tile:hover")) return true;
+    if (recent && matchMedia("(hover:none)").matches && document.activeElement && document.activeElement.closest(".tile")) return true;
     var active = document.activeElement;
     return targets.some(function(t){
+      // A push would drop keyboard focus to the body and close its card.
+      if (active && t.contains(active) && active.closest(".tile") && active.matches(":focus-visible")) return true;
       if (active && t.contains(active) && active.matches("input,textarea,select")) return true;
       return Array.prototype.some.call(t.querySelectorAll("input:not([type=hidden]),textarea"), function(i){
         return i.value !== i.defaultValue;
@@ -94,6 +106,7 @@
     setTimeout(function(){ settled(cfg); }, 2000);
   });
   document.addEventListener("focusout", function(){ setTimeout(flush, 0); });
+  document.addEventListener("mouseout", function(){ setTimeout(flush, 0); });
   // Reconnect at once when the network or a page from the back/forward cache returns.
   window.addEventListener("online", function(){ attempt = 0; connect(); });
   window.addEventListener("pageshow", function(e){ if (e.persisted) { attempt = 0; connect(); } });

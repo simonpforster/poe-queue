@@ -1,15 +1,22 @@
-{#- Shared entry markup: icon (the drag handle if can_move), name, details and price. -#}
+{#- Shared entry markup for the tile grids: the image (the drag handle if can_move), the
+    detail card shown on hover or focus, and the price. The card stays in the
+    page for screen readers (see .tip in base.html). -#}
 {%- import "partials/item_icon.html" as icons -%}
 {%- import "partials/price.html" as price -%}
-{%- macro main(e, can_move) -%}
-{% if can_move %}<span class="drag-handle" aria-hidden="true">{% endif %}{% call icons::icon(e.icon_url, e.fallback_icon) %}{% endcall %}{% if can_move %}</span>{% endif %}
+{%- macro icon(e, can_move) -%}
+<span class="tile-icon{% if can_move %} drag-handle{% endif %}" aria-hidden="true">{% call icons::icon(e.icon_url, e.fallback_icon) %}{% endcall %}</span>
+<span class="tname" aria-hidden="true">{{ e.display_name }}</span>
+{%- endmacro -%}
+{%- macro details(e) -%}
 <div class="entry-main">
-  <strong class="entry-name">{{ e.display_name }}</strong>
+  <strong class="entry-name" id="n{{ e.url }}">{{ e.display_name }}</strong>
   {%- if let Some(n) = e.item_name %} <span class="dim small">{{ n }}</span>{% else if let Some(b) = e.base_type %} <span class="dim small">{{ b }}</span>{% endif %}
   {%- if let Some(link) = e.trade_link %} <a href="{{ link }}" class="small" target="_blank" rel="noopener noreferrer nofollow">trade &#8599;</a>{% if let Some(n) = e.trade_note %} <span class="small dim trade-note">{{ n }}</span>{% endif %}{% endif %}
   {% if let Some(n) = e.notes %}<div class="small">{{ n }}</div>{% endif %}
   {% if let Some(g) = e.gem_craft %}<div class="small gem-craft">21/20: craft {% if let Some(p) = g.expected %}~{% call price::amount(p) %}{% endcall %}{% else %}?{% endif %} &middot; buy {% if let Some(p) = g.buy %}{% call price::amount(p) %}{% endcall %}{% else %}<span class="dim">{% if let Some(m) = g.problem %}{{ m }}{% else %}?{% endif %}</span>{% endif %}{% if let Some(v) = g.verdict %} &rarr; <strong>{% if v.craft %}craft{% else %}buy{% endif %}</strong>{% endif %} <a href="{{ g.details_url }}#craft">details</a></div>{% endif %}
   <div class="small dim">added by {{ e.added_by }}</div>
 </div>
-<span class="price{% if e.stale %} stale{% endif %}"{% if let Some(x) = e.price_exact %} title="{{ x }}{% if e.stale %} (may be out of date){% endif %}"{% endif %}>{% if let Some(p) = e.price %}{% if e.estimated %}~{% endif %}{% call price::amount(p) %}{% endcall %}{% endif %}</span>
+{%- endmacro -%}
+{%- macro cost(e) -%}
+{% if let Some(p) = e.price %}<span class="sr-only">Price</span><span class="price{% if e.stale %} stale{% endif %}"{% if let Some(x) = e.price_exact %} title="{{ x }}{% if e.stale %} (may be out of date){% endif %}"{% endif %}>{% if e.estimated %}~{% endif %}{% call price::amount(p) %}{% endcall %}</span>{% else %}<span class="price stale" aria-hidden="true">&mdash;</span><span class="sr-only">Unpriced</span>{% endif %}
 {%- endmacro -%}

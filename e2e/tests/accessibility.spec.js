@@ -1,5 +1,6 @@
 // WCAG AA contrast in both themes, labelled fields, and the theme toggle.
 const { test, expect } = require("@playwright/test");
+const { press } = require("../tiles");
 const { stubItemImages } = require("../item-images");
 
 test.describe.configure({ mode: "serial" });
@@ -66,7 +67,10 @@ const unlabelled = () =>
     .map((el) => el.outerHTML);
 
 async function openEverything() {
-  await page.evaluate(() => document.querySelectorAll("details").forEach((d) => { d.open = true; }));
+  await page.evaluate(() => {
+    document.querySelectorAll("details").forEach((d) => { d.open = true; });
+  });
+
 }
 
 test.beforeAll(async ({ browser }) => {
@@ -88,7 +92,7 @@ test.beforeAll(async ({ browser }) => {
   }
   await page.goto(groupUrl);
   await expect(page.locator("html.js")).toHaveCount(1);
-  await page.locator("#queue-list li.entry").first().getByRole("button", { name: "Purchased" }).click();
+  await press(page.locator("#queue-list li.entry").first(), "Purchased");
   await expect(page.locator("#purchased li.entry")).toHaveCount(1);
 });
 
@@ -98,6 +102,10 @@ for (const colorScheme of /** @type {const} */ (["light", "dark"])) {
     for (const path of ["/dashboard", "/items?q=divine", groupUrl, "/login", "/register", "/no/such/page"]) {
       await page.goto(path);
       await openEverything();
+      // Show every card at once, so their text is checked too.
+      await page.addStyleTag({
+        content: ".tip{width:20rem!important;height:auto!important;overflow:visible!important;clip-path:none!important;white-space:normal!important}",
+      });
       // Shown only at times: an error, and a price that may be out of date.
       await page.evaluate(() => {
         const main = document.querySelector("main");
@@ -121,6 +129,8 @@ test("every field has a label, also with two edit forms open", async () => {
   expect(await page.evaluate(unlabelled)).toEqual([]);
   // Each label leads to its own entry's field.
   for (const list of ["#queue", "#staging"]) {
+    await page.evaluate(() => document.activeElement.blur());
+    await page.locator(`${list} li.entry`).first().hover();
     await page.locator(list).getByText("Notes", { exact: true }).click();
     await expect(page.locator(`${list} textarea[name="notes"]`)).toBeFocused();
   }

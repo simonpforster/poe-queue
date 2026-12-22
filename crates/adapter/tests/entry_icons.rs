@@ -25,7 +25,7 @@ const CDN: &str = "https://web.poecdn.com/gen/image";
 /// CDN, or `#category`.
 #[track_caller]
 fn assert_picture(board: &str, name: &str, want: &str) {
-    let title = format!(r#"<strong class="entry-name">{name}</strong>"#);
+    let title = format!(r#"">{name}</strong>"#);
     let at = board
         .find(&title)
         .unwrap_or_else(|| panic!("no entry {name:?}"));

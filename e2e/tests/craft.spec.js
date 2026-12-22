@@ -2,6 +2,7 @@
 // and without JavaScript, and the note a queue entry gets once its trade
 // price arrives. Trade listings come from the stub (stub-pricing.js).
 const { test, expect } = require("@playwright/test");
+const { press } = require("../tiles");
 const { stubItemImages } = require("../item-images");
 
 const PASSWORD = "password123";
@@ -130,7 +131,7 @@ test("a 21/20 gem in the queue shows craft versus buy once priced", async ({ pag
   // Once bought, the entry keeps its image and price, without the advice.
   const sparkPrice = (await spark.locator(".price").first().textContent()).trim();
   expect(sparkPrice).toMatch(/\d/);
-  await spark.getByRole("button", { name: "Purchased" }).click();
+  await press(spark, "Purchased");
   const bought = page.locator("#purchased-list li").filter({ hasText: "Spark 21/20" });
   await expect(bought.locator("img.item-icon")).toHaveAttribute(
     "src",
@@ -139,6 +140,7 @@ test("a 21/20 gem in the queue shows craft versus buy once priced", async ({ pag
   await expect(bought.locator(".price").first()).toHaveText(sparkPrice);
   await expect(bought.locator(".gem-craft")).toHaveCount(0);
 
+  await arc.hover();
   await note.first().getByRole("link", { name: "details" }).click();
   await expect(page).toHaveURL(/\/items\?gem=Arc&league=E2E%20League#craft$/);
   await expect(page.locator("#gem-craft .verdict")).toContainText("Buy it");

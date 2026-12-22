@@ -149,13 +149,16 @@
       holdToDrag(h);
     });
     drake = window.dragula(lists, {
+      // Tiles wrap into rows; dragula then places by the left or right half of the tile under the pointer.
+      direction: "horizontal",
       moves: function(el, source, handle){ return !!(handle && handle.closest(".drag-handle")); },
       accepts: function(el, target, source){
         return (moves[source.dataset.list] || []).indexOf(target.dataset.list) >= 0;
       }
     });
     drake.on("drop", function(el, target){
-      var index = Array.prototype.indexOf.call(target.children, el);
+      // The list ends in an empty cell: a drop after it still means "last".
+      var index = Math.min(Array.prototype.indexOf.call(target.children, el), target.querySelectorAll(":scope > li.entry").length - 1);
       var board = document.getElementById("board");
       fetch(el.dataset.moveUrl, {
         method: "POST",

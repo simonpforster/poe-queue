@@ -4,8 +4,8 @@
 <form method="post" action="{{ url }}/{{ default }}" class="inline" fx-action="{{ url }}/{{ default }}" fx-method="post" fx-target="#board" fx-swap="innerHTML">
 {%- endmacro -%}
 
-{%- macro act(url, action, label) -%}
-<button formaction="{{ url }}/{{ action }}" class="btn {% if action == "remove" %}btn-danger{% else %}btn-secondary{% endif %} btn-sm"{% if action == "remove" %} data-confirm="Remove this item?"{% endif %}>{{ label }}</button>
+{%- macro act(url, action, label, name) -%}
+<button formaction="{{ url }}/{{ action }}" aria-label="{{ label }} {{ name }}" class="btn {% if action == "remove" %}btn-danger{% else %}btn-secondary{% endif %} btn-sm"{% if action == "remove" %} data-confirm="Remove this item?"{% endif %}>{{ label }}</button>
 {%- endmacro -%}
 
 {%- import "partials/entry.html" as entry -%}
@@ -22,14 +22,14 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
 
 {%- macro edit_form(e) -%}
 <details class="edit" data-keep="{{ e.url }}" data-edit="{{ e.url }}/edit">
-  <summary class="small">Edit</summary>
+  <summary class="small">Edit<span class="sr-only"> {{ e.display_name }}</span></summary>
   <p class="small"><a href="{{ e.url }}/edit">Open the edit form</a></p>
 </details>
 {%- endmacro -%}
 
 {% if let Some(msg) = board.error %}<p class="error" role="alert">{{ msg }}</p>{% endif %}
 
-<section class="card" id="queue">
+<section class="card" id="queue" tabindex="-1">
   <div class="row">
     <h2 class="flush">Queue ({{ board.queued.len() }})</h2>
     {% if let Some(t) = board.total %}<span class="push small dim">Total <span class="price">{% call price::amount(t) %}{% endcall %}</span>{% if board.unpriced > 0 %} + {{ board.unpriced }} unpriced{% endif %}</span>{% endif %}
@@ -38,71 +38,89 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
     <p class="dim">Nothing queued yet.{% if board.can_modify %} Search below to add items.{% endif %}</p>
   {% endif %}
   {% if !board.queued.is_empty() || board.can_modify %}
-  <ol class="list" id="queue-list" {% call list_attrs(board.can_modify, "queued") %}{% endcall %}>
+  <ol class="tiles" id="queue-list" {% call list_attrs(board.can_modify, "queued") %}{% endcall %}>
     {% for e in board.queued %}
-    <li class="entry"{% call drag(board.can_modify, e) %}{% endcall %}>
-      <span class="pos">{{ loop.index }}</span>
-      {% call entry::main(e, board.can_modify) %}{% endcall %}
-      {% if board.can_modify %}
-      <div class="entry-actions">
-        {% call actions_open(e.url, "purchase") %}{% endcall %}
-        {%- if let Some(to) = e.up_to %}<button formaction="{{ e.url }}/move" name="to" value="{{ to }}" class="btn btn-secondary btn-sm" aria-label="Move up">&#8593;</button>{% endif %}
-        {%- if let Some(to) = e.down_to %}<button formaction="{{ e.url }}/move" name="to" value="{{ to }}" class="btn btn-secondary btn-sm" aria-label="Move down">&#8595;</button>{% endif %}
-        {%- call act(e.url, "purchase", "Purchased") %}{% endcall %}
-        {%- call act(e.url, "demote", "To staging") %}{% endcall %}
-        {%- call act(e.url, "remove", "Remove") %}{% endcall %}</form>
-        {% call edit_form(e) %}{% endcall %}
+    <li class="entry tile" tabindex="0"{% call drag(board.can_modify, e) %}{% endcall %}>
+      <span class="pos">{{ loop.index }}<span class="sr-only">.</span></span>
+      {% call entry::icon(e, board.can_modify) %}{% endcall %}
+      <div class="tip" role="group" aria-labelledby="n{{ e.url }}">
+        {% call entry::details(e) %}{% endcall %}
+        {% if board.can_modify %}
+        <div class="entry-actions">
+          {% call actions_open(e.url, "purchase") %}{% endcall %}
+          {%- if let Some(to) = e.up_to %}<button formaction="{{ e.url }}/move" name="to" value="{{ to }}" class="btn btn-secondary btn-sm" aria-label="Move up {{ e.display_name }}">&#8593;</button>{% endif %}
+          {%- if let Some(to) = e.down_to %}<button formaction="{{ e.url }}/move" name="to" value="{{ to }}" class="btn btn-secondary btn-sm" aria-label="Move down {{ e.display_name }}">&#8595;</button>{% endif %}
+          {%- call act(e.url, "purchase", "Purchased", e.display_name) %}{% endcall %}
+          {%- call act(e.url, "demote", "To staging", e.display_name) %}{% endcall %}
+          {%- call act(e.url, "remove", "Remove", e.display_name) %}{% endcall %}</form>
+          {% call edit_form(e) %}{% endcall %}
+        </div>
+        {% endif %}
+        <a class="tip-close btn btn-secondary btn-sm" href="#queue">Close</a>
       </div>
-      {% endif %}
+      {% call entry::cost(e) %}{% endcall %}
     </li>
     {% endfor %}
+    {% if board.can_modify %}<li class="tile-end" aria-hidden="true"></li>{% endif %}
   </ol>
   {% endif %}
 </section>
 
-<section class="card" id="staging">
+<section class="card" id="staging" tabindex="-1">
   <h2>Staging ({{ board.staged.len() }})</h2>
   {% if board.staged.is_empty() %}
     <p class="dim">Items you're considering but haven't committed to.</p>
   {% endif %}
   {% if !board.staged.is_empty() || board.can_modify %}
-  <ul class="list" id="staging-list" {% call list_attrs(board.can_modify, "staged") %}{% endcall %}>
+  <ul class="tiles" id="staging-list" {% call list_attrs(board.can_modify, "staged") %}{% endcall %}>
     {% for e in board.staged %}
-    <li class="entry"{% call drag(board.can_modify, e) %}{% endcall %}>
-      {% call entry::main(e, board.can_modify) %}{% endcall %}
-      {% if board.can_modify %}
-      <div class="entry-actions">
-        {% call actions_open(e.url, "promote") %}{% endcall %}
-        {%- call act(e.url, "promote", "Add to queue") %}{% endcall %}
-        {%- call act(e.url, "remove", "Remove") %}{% endcall %}</form>
-        {% call edit_form(e) %}{% endcall %}
+    <li class="entry tile" tabindex="0"{% call drag(board.can_modify, e) %}{% endcall %}>
+      {% call entry::icon(e, board.can_modify) %}{% endcall %}
+      <div class="tip" role="group" aria-labelledby="n{{ e.url }}">
+        {% call entry::details(e) %}{% endcall %}
+        {% if board.can_modify %}
+        <div class="entry-actions">
+          {% call actions_open(e.url, "promote") %}{% endcall %}
+          {%- call act(e.url, "promote", "Add to queue", e.display_name) %}{% endcall %}
+          {%- call act(e.url, "remove", "Remove", e.display_name) %}{% endcall %}</form>
+          {% call edit_form(e) %}{% endcall %}
+        </div>
+        {% endif %}
+        <a class="tip-close btn btn-secondary btn-sm" href="#staging">Close</a>
       </div>
-      {% endif %}
+      {% call entry::cost(e) %}{% endcall %}
     </li>
     {% endfor %}
+    {% if board.can_modify %}<li class="tile-end" aria-hidden="true"></li>{% endif %}
   </ul>
   {% endif %}
 </section>
 
 {#- Members always see the section, so there is somewhere to drop. -#}
 {% if board.purchased_count > 0 || board.can_modify %}
-<section class="card" id="purchased">
+<section class="card" id="purchased" tabindex="-1">
   <details data-keep="purchased"{% if board.purchased_count <= 5 %} open{% endif %}>
     <summary><h2>Purchased ({{ board.purchased_count }})</h2></summary>
     {% if board.purchased_count == 0 %}<p class="dim">Nothing purchased yet.</p>{% endif %}
-    <ul class="list" id="purchased-list" {% call list_attrs(board.can_modify, "purchased") %}{% endcall %}>
+    <ul class="tiles" id="purchased-list" {% call list_attrs(board.can_modify, "purchased") %}{% endcall %}>
       {% for e in board.purchased %}
-      <li class="entry purchased"{% call drag(board.can_modify, e) %}{% endcall %}>
-        {% call entry::main(e, board.can_modify) %}{% endcall %}
-        {% if board.can_modify %}
-        <div class="entry-actions">
-          {% call actions_open(e.url, "demote") %}{% endcall %}
-          {%- call act(e.url, "demote", "Undo") %}{% endcall %}
-          {%- call act(e.url, "remove", "Remove") %}{% endcall %}</form>
+      <li class="entry tile purchased" tabindex="0"{% call drag(board.can_modify, e) %}{% endcall %}>
+        {% call entry::icon(e, board.can_modify) %}{% endcall %}
+        <div class="tip" role="group" aria-labelledby="n{{ e.url }}">
+          {% call entry::details(e) %}{% endcall %}
+          {% if board.can_modify %}
+          <div class="entry-actions">
+            {% call actions_open(e.url, "demote") %}{% endcall %}
+            {%- call act(e.url, "demote", "Undo", e.display_name) %}{% endcall %}
+            {%- call act(e.url, "remove", "Remove", e.display_name) %}{% endcall %}</form>
+          </div>
+          {% endif %}
+          <a class="tip-close btn btn-secondary btn-sm" href="#purchased">Close</a>
         </div>
-        {% endif %}
+        {% call entry::cost(e) %}{% endcall %}
       </li>
       {% endfor %}
+      {% if board.can_modify %}<li class="tile-end" aria-hidden="true"></li>{% endif %}
     </ul>
     {% if board.purchased_count > board.purchased.len() %}<p class="small"><a href="{{ board.purchased_url }}">Show all {{ board.purchased_count }} purchased items</a></p>{% endif %}
   </details>
