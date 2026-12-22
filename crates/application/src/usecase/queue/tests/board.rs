@@ -1,4 +1,5 @@
 use super::*;
+use poe_queue_domain::crafting::gem::GemKind;
 
 #[tokio::test]
 async fn board_shows_entries_with_prices_and_totals() {
@@ -84,7 +85,7 @@ impl CompareGemCraft for AskedCraft {
                 let view = GemCraftView {
                     league: league.clone(),
                     target: t.clone(),
-                    kind: Default::default(),
+                    kind: GemKind::default(),
                     recipe: poe_queue_domain::crafting::gem::CorruptionRecipe::LEVEL_21,
                     inputs: vec![],
                     estimate: None,
@@ -179,7 +180,7 @@ impl PricedCraft {
         GemCraftView {
             league: league.clone(),
             target: target.clone(),
-            kind: Default::default(),
+            kind: GemKind::default(),
             recipe: poe_queue_domain::crafting::gem::CorruptionRecipe::LEVEL_21,
             inputs: vec![],
             estimate: (name != "Frost Bomb").then_some(estimate),
@@ -250,7 +251,7 @@ impl PriceTradeLinks for FakeLinks {
         self.0
             .lock()
             .unwrap()
-            .extend(links.iter().map(|l| l.to_string()));
+            .extend(links.iter().map(ToString::to_string));
         Ok(links
             .iter()
             .map(|link| {
@@ -399,17 +400,70 @@ impl crate::port::outbound::trade::TradeSearch for NoTrade {
     }
 }
 
-/// Repository calls to render a board with `n` priced 21/20 gems, `n`
-/// priced trade links and `n` purchased gems.
-async fn board_calls(n: usize) -> usize {
+use crate::testing::{MemGemPrices, MemLinkPrices};
+
+async fn seed_board(
+    uc: &QueueUseCase,
+    gem_prices: &MemGemPrices,
+    link_prices: &MemLinkPrices,
+    owner: &UserId,
+    group_id: &GroupId,
+    league: &League,
+    n: usize,
+) {
     use crate::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
     use crate::port::outbound::trade_link_price_repo::{
         LinkSearchOutcome, TradeLinkPriceRecord, TradeLinkPriceRepository,
     };
+    use poe_queue_domain::trade::TradeSearchLink;
+
+    for i in 0..n {
+        let name = format!("Gem{i}");
+        let target = GemTarget::new(&name).unwrap();
+        gem_prices
+            .save(&GemPriceRecord {
+                league: league.clone(),
+                target: target.clone(),
+                known: true,
+                kind: None,
+                price_exalted: Some(100.0),
+                listings: 3,
+                search_url: String::new(),
+                icon: None,
+                fetched_at: poe_queue_domain::time::now(),
+            })
+            .await
+            .unwrap();
+        let link = format!("https://www.pathofexile.com/trade2/search/poe2/Standard/id{i}");
+        link_prices
+            .save(&TradeLinkPriceRecord {
+                link: TradeSearchLink::parse(&link).unwrap(),
+                outcome: LinkSearchOutcome::Priced,
+                price_exalted: Some(50.0),
+                listings: 5,
+                icon: None,
+                unique_name: None,
+                fetched_at: poe_queue_domain::time::now(),
+            })
+            .await
+            .unwrap();
+        let gem = new_entry(None, Some(&format!("{name} 21/20")), Destination::Queue);
+        uc.add(owner, group_id, gem).await.unwrap();
+        let mut linked = new_entry(None, Some(&format!("Linked{i}")), Destination::Queue);
+        linked.trade_link = Some(link);
+        uc.add(owner, group_id, linked).await.unwrap();
+        let bought = new_entry(None, Some(&format!("Gem{i} 21/20")), Destination::Queue);
+        let id = uc.add(owner, group_id, bought).await.unwrap();
+        uc.mark_purchased(owner, group_id, &id).await.unwrap();
+    }
+}
+
+/// Repository calls to render a board with `n` priced 21/20 gems, `n`
+/// priced trade links and `n` purchased gems.
+async fn board_calls(n: usize) -> usize {
     use crate::testing::{MemGemPrices, MemLinkPrices};
     use crate::usecase::crafting::GemCraftUseCase;
     use crate::usecase::trade_link::TradeLinkPriceUseCase;
-    use poe_queue_domain::trade::TradeSearchLink;
 
     let league = League::standard();
     let owner = UserId::new();
@@ -464,45 +518,16 @@ async fn board_calls(n: usize) -> usize {
     .with_gem_craft(Arc::new(craft))
     .with_trade_links(Arc::new(links));
 
-    for i in 0..n {
-        let name = format!("Gem{i}");
-        let target = GemTarget::new(&name).unwrap();
-        gem_prices
-            .save(&GemPriceRecord {
-                league: league.clone(),
-                target: target.clone(),
-                known: true,
-                kind: None,
-                price_exalted: Some(100.0),
-                listings: 3,
-                search_url: String::new(),
-                icon: None,
-                fetched_at: poe_queue_domain::time::now(),
-            })
-            .await
-            .unwrap();
-        let link = format!("https://www.pathofexile.com/trade2/search/poe2/Standard/id{i}");
-        link_prices
-            .save(&TradeLinkPriceRecord {
-                link: TradeSearchLink::parse(&link).unwrap(),
-                outcome: LinkSearchOutcome::Priced,
-                price_exalted: Some(50.0),
-                listings: 5,
-                icon: None,
-                unique_name: None,
-                fetched_at: poe_queue_domain::time::now(),
-            })
-            .await
-            .unwrap();
-        let gem = new_entry(None, Some(&format!("{name} 21/20")), Destination::Queue);
-        uc.add(&owner, group.id(), gem).await.unwrap();
-        let mut linked = new_entry(None, Some(&format!("Linked{i}")), Destination::Queue);
-        linked.trade_link = Some(link);
-        uc.add(&owner, group.id(), linked).await.unwrap();
-        let bought = new_entry(None, Some(&format!("Gem{i} 21/20")), Destination::Queue);
-        let id = uc.add(&owner, group.id(), bought).await.unwrap();
-        uc.mark_purchased(&owner, group.id(), &id).await.unwrap();
-    }
+    seed_board(
+        &uc,
+        &gem_prices,
+        &link_prices,
+        &owner,
+        group.id(),
+        &league,
+        n,
+    )
+    .await;
     let before = [
         &groups.calls,
         &items.calls,

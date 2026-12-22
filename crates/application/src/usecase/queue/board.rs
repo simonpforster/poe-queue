@@ -179,7 +179,9 @@ impl QueueUseCase {
             trade_price,
             id: entry.id().clone(),
             status: *entry.status(),
-            position: entry.position().map(|p| p.as_i32()),
+            position: entry
+                .position()
+                .map(poe_queue_domain::queue::value::Position::as_i32),
             display_name,
             custom_name: entry.custom_name().map(str::to_string),
             item,

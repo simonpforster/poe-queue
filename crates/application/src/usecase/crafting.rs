@@ -217,8 +217,7 @@ impl GemCraftUseCase {
             league: league.clone(),
             target: record
                 .filter(|r| r.known)
-                .map(|r| r.target.clone())
-                .unwrap_or_else(|| target.clone()),
+                .map_or_else(|| target.clone(), |r| r.target.clone()),
             kind: record.and_then(|r| r.kind).unwrap_or_default(),
             recipe: self.recipe,
             inputs,
@@ -277,10 +276,10 @@ impl CompareGemCraft for GemCraftUseCase {
                     }
                     // The cache keeps the last image when a search has none.
                     r.icon = r.icon.or(record.and_then(|old| old.icon));
-                    record = Some(r)
+                    record = Some(r);
                 }
                 Err(TradeError::RateLimited { retry_after_secs }) => {
-                    problem = Some(TradeProblem::RateLimited { retry_after_secs })
+                    problem = Some(TradeProblem::RateLimited { retry_after_secs });
                 }
                 Err(e) => {
                     warn!(%league, gem = %target, error = %e, "trade search failed");
@@ -443,7 +442,7 @@ mod tests {
         GemListings {
             name: name.into(),
             kind: Some(kind),
-            total: prices.len() as u32,
+            total: u32::try_from(prices.len()).unwrap(),
             listings: prices
                 .iter()
                 .map(|(amount, currency)| TradeListing {
@@ -728,7 +727,7 @@ mod tests {
         assert_eq!(f.uc.refresh_queued().await.unwrap(), 2);
         assert_eq!(f.events.take(), [DomainEvent::PricesRefreshed]);
         assert_eq!(f.uc.refresh_queued().await.unwrap(), 0, "now fresh");
-        assert!(f.events.take().is_empty());
+        assert_eq!(f.events.take(), Vec::new());
         let v =
             f.uc.compare(&l(), &gem("Spark"), TradeLookup::CachedOnly)
                 .await
@@ -769,7 +768,7 @@ mod tests {
         let f = fixture(true, open).await;
         assert_eq!(f.uc.refresh_queued().await.unwrap(), 0);
         assert_eq!(f.searches(), 1);
-        assert!(f.events.take().is_empty());
+        assert_eq!(f.events.take(), Vec::new());
     }
 
     #[tokio::test]
@@ -778,6 +777,6 @@ mod tests {
         assert!(f.uc.refresh_one(&l(), &gem("Spark")).await.unwrap());
         assert_eq!(f.events.take(), [DomainEvent::PricesRefreshed]);
         assert!(!f.uc.refresh_one(&l(), &gem("Spark")).await.unwrap());
-        assert!(f.events.take().is_empty());
+        assert_eq!(f.events.take(), Vec::new());
     }
 }

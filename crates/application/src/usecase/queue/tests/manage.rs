@@ -34,7 +34,7 @@ async fn lifecycle_and_reorder_audit() {
         .await
         .unwrap();
     assert_eq!(f.audit.entries().len(), before);
-    assert!(f.events.take().is_empty());
+    assert_eq!(f.events.take(), Vec::new());
 
     f.uc.mark_purchased(&f.owner, &f.group, &b).await.unwrap();
     f.uc.demote(&f.owner, &f.group, &a).await.unwrap();
@@ -215,5 +215,5 @@ async fn moves_between_lists_are_audited_like_the_buttons() {
         .await
         .unwrap();
     assert_eq!(f.audit.entries().len(), before);
-    assert!(f.events.take().is_empty());
+    assert_eq!(f.events.take(), Vec::new());
 }

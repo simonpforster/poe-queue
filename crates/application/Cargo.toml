@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 poe-queue-domain = { path = "../domain" }
 async-trait = { workspace = true }

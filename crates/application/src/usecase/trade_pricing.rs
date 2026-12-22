@@ -46,9 +46,10 @@ pub(crate) async fn asking_exalted(
                 .and_then(|i| i.current_price().map(|p| p.amount))
                 .filter(|r| *r > 0.0)
         };
-        match rate {
-            Some(rate) => asking.push(l.amount * rate),
-            None => warn!(currency = %l.currency, "skipping a listing in an unpriced currency"),
+        if let Some(rate) = rate {
+            asking.push(l.amount * rate);
+        } else {
+            warn!(currency = %l.currency, "skipping a listing in an unpriced currency");
         }
     }
     Ok(asking)

@@ -735,7 +735,7 @@ mod tests {
         let member = UserId::new();
         let id = uc.create(&owner, "G", None).await.unwrap();
         // Nobody can be watching a group that didn't exist.
-        assert!(events.take().is_empty());
+        assert_eq!(events.take(), Vec::new());
 
         let members = DomainEvent::MembersChanged {
             group_id: id.clone(),
@@ -768,7 +768,7 @@ mod tests {
 
         // A rejected change publishes nothing.
         assert!(uc.delete(&member, &id).await.is_err());
-        assert!(events.take().is_empty());
+        assert_eq!(events.take(), Vec::new());
 
         uc.delete(&owner, &id).await.unwrap();
         assert_eq!(events.take(), [DomainEvent::GroupDeleted { group_id: id }]);

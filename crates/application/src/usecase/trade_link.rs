@@ -303,7 +303,7 @@ mod tests {
                 _ => return Err(TradeError::Unavailable("down".into())),
             };
             Ok(SearchListings {
-                total: prices.len() as u32 + 10,
+                total: u32::try_from(prices.len()).unwrap() + 10,
                 listings: prices
                     .iter()
                     .map(|(amount, currency)| TradeListing {
@@ -493,7 +493,7 @@ mod tests {
     async fn failed_searches_are_retried_later() {
         let f = fixture(true, &[]).await;
         assert!(!f.uc.refresh_one(PRICED).await.unwrap());
-        assert!(f.events.take().is_empty());
+        assert_eq!(f.events.take(), Vec::new());
         assert_eq!(
             cached(&f.uc, PRICED).await.unwrap().problem,
             Some(TradeLinkProblem::NotSearched),
@@ -515,7 +515,7 @@ mod tests {
         assert_eq!(f.uc.refresh_queued().await.unwrap(), 2);
         assert_eq!(f.events.take(), [DomainEvent::PricesRefreshed]);
         assert_eq!(f.uc.refresh_queued().await.unwrap(), 0, "now fresh");
-        assert!(f.events.take().is_empty());
+        assert_eq!(f.events.take(), Vec::new());
         assert_eq!(f.searches(), 2);
     }
 
@@ -525,6 +525,6 @@ mod tests {
         let f = fixture(true, &[PRICED, empty.as_str()]).await;
         assert_eq!(f.uc.refresh_queued().await.unwrap(), 0);
         assert_eq!(f.searches(), 1);
-        assert!(f.events.take().is_empty());
+        assert_eq!(f.events.take(), Vec::new());
     }
 }

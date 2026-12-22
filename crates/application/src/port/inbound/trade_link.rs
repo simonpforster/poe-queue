@@ -15,7 +15,7 @@ pub enum TradeLinkServiceError {
 /// Why a trade link has no price.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TradeLinkProblem {
-    /// The link isn't a PoE2 trade site search, so nothing can be searched.
+    /// The link isn't a `PoE2` trade site search, so nothing can be searched.
     NotASearch,
     /// Not searched yet (or the last attempt failed and will be retried).
     NotSearched,

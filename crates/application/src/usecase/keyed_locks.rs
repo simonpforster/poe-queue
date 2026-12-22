@@ -22,13 +22,12 @@ impl<K: Eq + Hash + Clone> KeyedLocks<K> {
         let lock = {
             let mut locks = self.locks.lock().expect("lock map poisoned");
             locks.retain(|_, lock| lock.strong_count() > 0);
-            match locks.get(key).and_then(Weak::upgrade) {
-                Some(lock) => lock,
-                None => {
-                    let lock = Arc::new(tokio::sync::Mutex::new(()));
-                    locks.insert(key.clone(), Arc::downgrade(&lock));
-                    lock
-                }
+            if let Some(lock) = locks.get(key).and_then(Weak::upgrade) {
+                lock
+            } else {
+                let lock = Arc::new(tokio::sync::Mutex::new(()));
+                locks.insert(key.clone(), Arc::downgrade(&lock));
+                lock
             }
         };
         lock.lock_owned().await
