@@ -83,9 +83,14 @@ test("a folded rail opens while dragging so there is somewhere to drop", async (
   await page.mouse.move(icon.x + icon.width / 2 + 40, icon.y + icon.height / 2 + 5, { steps: 5 });
   await expect(page.locator("html.dragging")).toHaveCount(1);
   await expect(page.locator("#staging-body")).toBeVisible();
+  // The rail opens over the queue; the queue doesn't move.
+  const queueBefore = await page.locator("#queue").boundingBox();
+  await page.mouse.move(icon.x + icon.width / 2 + 60, icon.y + icon.height / 2 + 5, { steps: 3 });
+  expect((await page.locator("#queue").boundingBox()).x).toBe(queueBefore.x);
   await page.mouse.up();
   await expect(page.locator("html.dragging")).toHaveCount(0);
   await expect(page.locator("#staging-body")).toBeHidden();
+  await expect(page.getByRole("button", { name: "Staging list" })).toHaveAttribute("aria-expanded", "false");
   await page.context().close();
 });
 
@@ -130,7 +135,7 @@ test("without JavaScript every list shows and there are no tabs or fold buttons"
 });
 
 test("a card near the bottom of the window opens upward", async () => {
-  const page = await open({ width: 1000, height: 400 });
+  const page = await open({ width: 1000, height: 460 });
   const tile = page.locator("#queue-list li.entry").first();
   await page.evaluate(() => { document.body.style.paddingBottom = "2000px"; });
   // Put the tile a little above the bottom edge: the card won't fit below it.
@@ -149,4 +154,70 @@ test("a card near the bottom of the window opens upward", async () => {
   await tile.locator(".tile-icon").hover();
   await expect(tile).not.toHaveClass(/up/);
   await page.context().close();
+});
+
+test("a drop on a tile in the middle of the queue lands after it, every time", async () => {
+  const page = await open({ width: 1400, height: 900 });
+  const names = () => page.locator("#queue-list li.entry .entry-name").allTextContents();
+  for (let round = 0; round < 3; round++) {
+    const before = await names();
+    const from = page.locator("#staging-list li.entry").first();
+    const moved = (await from.locator(".entry-name").textContent()).trim();
+    const target = page.locator("#queue-list li.entry", { hasText: before[1] });
+    const a = await from.locator(".tile-icon").boundingBox();
+    const b = await target.boundingBox();
+    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+    await page.mouse.down();
+    const to = { x: b.x + b.width * 0.75, y: b.y + b.height * 0.5 };
+    for (let i = 1; i <= 14; i++) {
+      await page.mouse.move(a.x + a.width / 2 + ((to.x - a.x - a.width / 2) * i) / 14, a.y + a.height / 2 + ((to.y - a.y - a.height / 2) * i) / 14);
+    }
+    // The shadow has shifted the tiles; aim at the target where it is now.
+    const now = await target.boundingBox();
+    await page.mouse.move(now.x + now.width * 0.75, now.y + now.height * 0.5, { steps: 4 });
+    await page.mouse.up();
+    await expect(page.locator("#queue-list")).toContainText(moved);
+    expect(await names()).toEqual([before[0], before[1], moved, ...before.slice(2)]);
+    // Something new to drop in the next round.
+    await page.mouse.move(0, 0); // live updates wait while the pointer is on a tile
+    await page.request.post(`${url}/entries`, { form: { custom_name: `T${round}`, destination: "staging" } });
+    await expect(page.locator("#staging-list")).toContainText(`T${round}`, { timeout: 15_000 });
+  }
+  await page.context().close();
+});
+
+test("a tab whose list has gone falls back to the queue", async () => {
+  const page = await open({ width: 420, height: 860 }, { isMobile: true, hasTouch: true });
+  await page.locator(".tab[data-tab=purchased]").tap();
+  await expect(page.locator("#purchased")).toBeVisible();
+  await page.evaluate(() => {
+    document.getElementById("purchased").remove();
+    document.dispatchEvent(new Event("live:swapped"));
+  });
+  await expect(page.locator("#queue")).toBeVisible();
+  await page.context().close();
+});
+
+test("a long purchased list starts folded until the user chooses", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+  await stubItemImages(context);
+  await context.addCookies(cookies);
+  const page = await context.newPage();
+  await page.goto(url);
+  const names = [1, 2, 3, 4, 5, 6].map((i) => `P${i}`);
+  for (const name of names) await page.request.post(`${url}/entries`, { form: { custom_name: name, destination: "queue" } });
+  const html = await (await page.request.get(url)).text();
+  for (const name of names) {
+    const at = html.indexOf(`>${name}<`);
+    const moveUrl = html.slice(0, at).match(/data-move-url="([^"]+)\/move"/g).pop().match(/"([^"]+)\/move"/)[1];
+    await page.request.post(`${moveUrl}/purchase`);
+  }
+  await page.goto(url);
+  await page.waitForFunction(() => !!window.dragula);
+  await expect(page.locator("#purchased-body")).toBeHidden();
+  await page.getByRole("button", { name: "Purchased list" }).click();
+  await expect(page.locator("#purchased-body")).toBeVisible();
+  await page.reload();
+  await expect(page.locator("#purchased-body")).toBeVisible();
+  await context.close();
 });

@@ -40,11 +40,11 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
     <span class="total">{% if let Some(t) = board.total %}Total <span class="price">{% call price::amount(t) %}{% endcall %}</span>{% if board.unpriced > 0 %} + {{ board.unpriced }} unpriced{% endif %}{% else %}<span class="dim">No total yet</span>{% endif %}</span>
     <span class="push small dim counts">Staged {{ board.staged.len() }} &middot; Bought {{ board.purchased_count }}</span>
   </div>
-  <nav class="tabs" aria-label="Lists">
+  <div class="tabs" role="group" aria-label="Lists">
     {%- call tab("queue", "Queue", board.queued.len()) %}{% endcall %}
     {%- call tab("staging", "Staging", board.staged.len()) %}{% endcall %}
     {%- if board.purchased_count > 0 || board.can_modify %}{% call tab("purchased", "Purchased", board.purchased_count) %}{% endcall %}{% endif %}
-  </nav>
+  </div>
 </div>
 
 {% if let Some(msg) = board.error %}<p class="error" role="alert">{{ msg }}</p>{% endif %}

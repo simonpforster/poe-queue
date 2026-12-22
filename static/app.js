@@ -151,8 +151,10 @@
     }
     // Set here, not in the HTML: without JS there is nothing to drag.
     document.querySelectorAll(".drag-handle").forEach(function(h){
-      if (h.title) return; // still here from an earlier call
-      h.title = "Drag to move";
+      if (h.dataset.hold) return; // still here from an earlier call
+      h.dataset.hold = "1";
+      // The hint is for a mouse; a phone shows one list, so there is nowhere to drag to.
+      if (!matchMedia("(max-width:800px)").matches) h.title = "Drag to move";
       holdToDrag(h);
     });
     drake = window.dragula(lists, {
@@ -187,6 +189,7 @@
               if (d.dataset.keep in kept) d.open = kept[d.dataset.keep];
             });
             initSortable();
+            syncBoard();
           });
         })
         .catch(function(){ location.reload(); });
@@ -292,6 +295,7 @@
   // <html>, so a live update that replaces the board keeps them; the loader
   // restores the rails before first paint.
   function syncBoard(){
+    if (root.dataset.tab && !document.getElementById(root.dataset.tab)) delete root.dataset.tab;
     document.querySelectorAll(".rail-toggle").forEach(function(b){
       b.setAttribute("aria-expanded", root.dataset[b.dataset.rail] !== "closed");
     });
@@ -306,9 +310,9 @@
       root.dataset.tab = t.dataset.tab;
     } else {
       var name = t.dataset.rail;
-      if (root.dataset[name] === "closed") delete root.dataset[name]; else root.dataset[name] = "closed";
+      root.dataset[name] = root.dataset[name] === "closed" ? "open" : "closed";
       try {
-        localStorage.setItem("rails", ["staging", "purchased"].filter(function(k){ return root.dataset[k] === "closed"; }).join(" "));
+        localStorage.setItem("rails", ["staging", "purchased"].filter(function(k){ return root.dataset[k]; }).map(function(k){ return k + "=" + root.dataset[k]; }).join(" "));
       } catch (_) { /* storage blocked: the state lasts until reload */ }
     }
     syncBoard();
@@ -316,7 +320,13 @@
   // Links like /groups/ID#purchased land on the list they name, whatever tab was showing.
   function tabFromHash(){
     var name = location.hash.slice(1);
-    if (["queue", "staging", "purchased"].indexOf(name) >= 0 && document.getElementById(name)) root.dataset.tab = name;
+    var section = document.getElementById(name);
+    if (["queue", "staging", "purchased"].indexOf(name) >= 0 && section) {
+      root.dataset.tab = name;
+      syncBoard();
+      if (matchMedia("(max-width:800px)").matches) section.scrollIntoView();
+      return;
+    }
     syncBoard();
   }
   window.addEventListener("hashchange", tabFromHash);
@@ -333,7 +343,10 @@
       var card = tile.querySelector(".tip");
       if (!card) return;
       var tip = card.getBoundingClientRect();
-      if (tip.bottom > innerHeight && tile.getBoundingClientRect().top > tip.height) tile.classList.add("up");
+      var bar = document.querySelector(".board-bar");
+      var stuck = bar && bar.getBoundingClientRect().top <= 0;
+      var top = stuck ? bar.getBoundingClientRect().bottom : 0;
+      if (tip.bottom > innerHeight && tile.getBoundingClientRect().top - top > tip.height) tile.classList.add("up");
     });
   }
   document.addEventListener("mouseover", flip);

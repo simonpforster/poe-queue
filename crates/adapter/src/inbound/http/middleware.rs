@@ -16,7 +16,7 @@ const DISPLAY_NAME_KEY: &str = "display_name";
 
 /// The hash of the one inline script in `templates/base.html`. A test fails
 /// and prints the new hash when that script changes.
-const INLINE_SCRIPTS: &str = "'sha256-OSVxtiDWxfLD8VVjNuOc3lnAfgBe5VcpcS42nr1SrC0='";
+const INLINE_SCRIPTS: &str = "'sha256-U9JXHMfDzSTl977P9RH9VPLNPxm5MhUGjvUb1UXxYeQ='";
 
 /// Item images come from the game's image server.
 static CONTENT_SECURITY_POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {

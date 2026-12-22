@@ -51,12 +51,21 @@ async function dragTo(page, handle, target, { touch = false, hold = true, straig
   const hb = await handle.boundingBox();
   const tb = await target.boundingBox();
   const from = { x: hb.x + hb.width / 2, y: hb.y + hb.height / 2 };
-  const to = { x: straight ? from.x : tb.x + tb.width * 0.75, y: tb.y + tb.height * 0.8 };
+  let to = { x: straight ? from.x : tb.x + tb.width * 0.75, y: tb.y + tb.height * 0.8 };
   const at = (i) => ({ x: from.x + (to.x - from.x) * (i / 12), y: from.y + (to.y - from.y) * (i / 12) });
+  // The drag's shadow moves the tiles as it goes: aim again at where the target is now.
+  const aimAgain = async () => {
+    if (straight) return;
+    const nb = await target.boundingBox();
+    to = { x: nb.x + nb.width * 0.75, y: nb.y + nb.height * 0.8 };
+    return to;
+  };
   if (!touch) {
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
     for (let i = 1; i <= 12; i++) await page.mouse.move(at(i).x, at(i).y);
+    const again = await aimAgain();
+    if (again) await page.mouse.move(again.x, again.y, { steps: 4 });
     await page.mouse.up();
     return;
   }
@@ -84,7 +93,7 @@ test.beforeAll(async ({ browser, request }) => {
     .poll(async () => (await request.get("/items?q=divine")).text(), { timeout: 30_000 })
     .toContain("Divine Orb");
 
-  const alice = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+  const alice = await browser.newContext({ viewport: { width: 1400, height: 900 } });
   await stubItemImages(alice);
   await alice.grantPermissions(["clipboard-read", "clipboard-write"]);
   a = await alice.newPage();
@@ -302,13 +311,14 @@ test("drag between lists: staging into the queue, then the queue to purchased", 
     document.querySelectorAll("#board details.edit[open]").forEach((d) => { d.open = false; });
   });
   await settle(a);
-  // Seven purchases collapse the list; open it to drop there.
+  // Seven purchases fold the rail by default, and a folded rail opens over the queue's far edge while dragging: open it first.
+  await a.getByRole("button", { name: "Purchased list" }).click();
 
-  // Staging → queue, dropped in the space after the last entry (the shadow shifts the tiles under the pointer, so a drop on a tile isn't stable).
+  // Staging → queue, dropped on the right half of the last entry, so it goes after it.
   await a.evaluate(() => window.scrollTo(0, document.querySelector("#queue").offsetTop - 20));
   const boots = a.locator("#staging-list li.entry", { hasText: "Bob's boots" });
   const queued = await a.locator("#queue-list li.entry").count();
-  await dragTo(a, boots.locator("svg.item-icon"), a.locator("#queue-list .tile-end"));
+  await dragTo(a, boots.locator("svg.item-icon"), a.locator("#queue-list li.entry", { hasText: "Bob's chest" }));
   await expect(queueEntry(a, queued)).toContainText("Bob's boots");
   await expect(a.locator("#staging-list")).not.toContainText("Bob's boots");
   await settle(a);
@@ -378,6 +388,7 @@ test("hold and drag by touch: purchased back to staging undoes the purchase", as
   const t = await tablet.newPage();
   await t.goto(groupUrl);
   await jsReady(t);
+  await t.getByRole("button", { name: "Purchased list" }).tap(); // folded: it has more than 5
   await t.waitForFunction(() => !!window.dragula);
   await settle(t);
   const chest = t.locator("#purchased-list li.entry", { hasText: "Bob's chest" });
@@ -411,8 +422,8 @@ test("league: new groups start in the current softcore league; the owner switche
   await a.mouse.move(0, 0); // the page reloaded under the pointer; live updates wait while it is on a tile
   // The stub prices Standard at a quarter of the challenge league.
   await expect.poll(() => total(a)).not.toBe(before);
-  // The bar's total follows the league's prices too.
-  await expect.poll(async () => (await queueTotal(a)).trim()).not.toBe(beforeTotal);
+  // The bar's total scales with the league's prices (a quarter in Standard).
+  await expect.poll(async () => Number((await queueTotal(a)).trim())).toBeCloseTo(Number(beforeTotal) * 0.25, 1);
   // Bob's open page reloads for the new league.
   await expect(badge(b)).toHaveText("Standard");
   await jsReady(b);
