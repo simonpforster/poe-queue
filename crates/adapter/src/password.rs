@@ -1,10 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use argon2::password_hash::SaltString;
-use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use argon2::password_hash::phc::PasswordHash;
+use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 use async_trait::async_trait;
-use rand_core::OsRng;
 use tokio::sync::Semaphore;
 
 use poe_queue_application::port::outbound::password_hasher::{
@@ -69,8 +68,7 @@ impl PasswordHasherTrait for Argon2PasswordHasher {
     async fn hash_password(&self, password: &str) -> Result<String, HashError> {
         let password = password.to_string();
         self.run(move || {
-            let salt = SaltString::generate(&mut OsRng);
-            let hash = Argon2::default().hash_password(password.as_bytes(), &salt)?;
+            let hash = Argon2::default().hash_password(password.as_bytes())?;
             Ok(hash.to_string())
         })
         .await
@@ -95,6 +93,9 @@ impl PasswordHasherTrait for Argon2PasswordHasher {
 mod tests {
     use super::*;
 
+    const PASSWORD_0_5: &str = "correct horse battery staple";
+    const HASH_FROM_ARGON2_0_5: &str = "$argon2id$v=19$m=19456,t=2,p=1$8Hbd9354BFI5ms98VRHiNg$5rVBS8SP1bhkslgnOgWZaLdXmzxunaPMWaay8l/fVSk";
+
     #[tokio::test]
     async fn verifies_only_the_right_password_of_a_known_account() {
         let hasher = Argon2PasswordHasher::new();
@@ -103,6 +104,35 @@ mod tests {
         assert!(verify("password123", Some(&hash)).await.unwrap());
         assert!(!verify("password124", Some(&hash)).await.unwrap());
         assert!(!verify("password123", None).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn every_hash_gets_its_own_salt() {
+        let hasher = Argon2PasswordHasher::new();
+        let first = hasher.hash_password("password123").await.unwrap();
+        let second = hasher.hash_password("password123").await.unwrap();
+        assert_ne!(first, second);
+        for hash in [&first, &second] {
+            assert!(
+                hasher
+                    .verify_password("password123", Some(hash))
+                    .await
+                    .unwrap()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn verifies_a_hash_stored_by_argon2_0_5() {
+        let hasher = Argon2PasswordHasher::new();
+        let stored = Some(HASH_FROM_ARGON2_0_5);
+        assert!(hasher.verify_password(PASSWORD_0_5, stored).await.unwrap());
+        assert!(
+            !hasher
+                .verify_password("wrong password", stored)
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
