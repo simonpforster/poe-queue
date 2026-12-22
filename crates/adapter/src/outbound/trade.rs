@@ -49,6 +49,9 @@ const DEFAULT_RETRY: Duration = Duration::from_secs(60);
 const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// A decoded search id larger than this is refused rather than inflated.
 const MAX_QUERY_BYTES: u64 = 64 * 1024;
+/// Decoded search ids kept for `link_category`. Ids come from users, so the
+/// cache is emptied when full rather than grown.
+const MAX_CATEGORIES: usize = 2048;
 
 /// Each endpoint has its own rate-limit policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -66,6 +69,9 @@ pub struct PoeTradeClient {
     /// The current load of the gem names, shared by every lookup that needs
     /// it. Replaced once its outcome expires.
     gem_names: std::sync::Mutex<Arc<OnceCell<GemNames>>>,
+    /// What each search id looks for: boards ask on every render, and decoding
+    /// an id unzips it.
+    categories: std::sync::Mutex<HashMap<String, Option<ItemCategory>>>,
 }
 
 /// The outcome of loading the gem names, kept until `expires`.
@@ -93,6 +99,7 @@ impl PoeTradeClient {
             last_request: Mutex::new(None),
             blocked_until: Mutex::new(HashMap::new()),
             gem_names: std::sync::Mutex::default(),
+            categories: std::sync::Mutex::default(),
         })
     }
 
@@ -279,7 +286,17 @@ impl TradeSearch for PoeTradeClient {
     }
 
     fn link_category(&self, link: &TradeSearchLink) -> Option<ItemCategory> {
-        query_category(&decode_search_id(link.search_id())?)
+        let id = link.search_id();
+        let mut cache = self.categories.lock().expect("category cache poisoned");
+        if let Some(found) = cache.get(id) {
+            return *found;
+        }
+        let category = decode_search_id(id).and_then(|q| query_category(&q));
+        if cache.len() >= MAX_CATEGORIES {
+            cache.clear();
+        }
+        cache.insert(id.to_string(), category);
+        category
     }
 }
 
@@ -739,6 +756,22 @@ mod tests {
         for unreadable in ["Ab3LSL5Fq", "", "H4sI", "!!"] {
             assert_eq!(decode_search_id(unreadable), None, "{unreadable}");
         }
+    }
+
+    #[test]
+    fn link_categories_are_decoded_once_and_the_cache_stays_small() {
+        let client = PoeTradeClient::new("http://trade.test".into(), None).unwrap();
+        let url =
+            format!("https://www.pathofexile.com/trade2/search/poe2/Standard/{DIVINE_ORB_SEARCH}");
+        let link = TradeSearchLink::parse(&url).unwrap();
+        let first = client.link_category(&link);
+        assert_eq!(client.link_category(&link), first);
+        assert_eq!(client.categories.lock().unwrap().len(), 1);
+        for n in 0..MAX_CATEGORIES + 10 {
+            let url = format!("https://www.pathofexile.com/trade2/search/poe2/Standard/id{n}");
+            client.link_category(&TradeSearchLink::parse(&url).unwrap());
+        }
+        assert!(client.categories.lock().unwrap().len() <= MAX_CATEGORIES);
     }
 
     #[test]
