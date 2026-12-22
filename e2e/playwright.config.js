@@ -56,6 +56,8 @@ module.exports = defineConfig({
         // the default 1s gap would put a later test's search behind earlier ones.
         TRADE_MIN_INTERVAL: "0ms",
         TRUSTED_PROXY_HOPS: "0",
+        // Every spec registers its users from this one address; the default 10 an hour would 429 a retry.
+        REGISTER_LIMIT: "1000",
         // Set here so a developer's .env can't change them (the app loads it,
         // but variables already set win).
         PUBLIC_URL: "",

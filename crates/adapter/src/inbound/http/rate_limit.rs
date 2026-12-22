@@ -139,12 +139,12 @@ pub struct AuthLimits {
 
 impl AuthLimits {
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(register_per_hour: usize) -> Self {
         const MINUTE: Duration = Duration::from_secs(60);
         Self {
             login_per_ip: RateLimiter::new(20, 15 * MINUTE),
             login_per_email: RateLimiter::new(10, 15 * MINUTE),
-            register_per_ip: RateLimiter::new(10, 60 * MINUTE),
+            register_per_ip: RateLimiter::new(register_per_hour, 60 * MINUTE),
         }
     }
 
@@ -209,12 +209,6 @@ impl LoginAttempt<'_> {
         self.limits
             .login_per_email
             .release(&self.email_key, self.email_hit);
-    }
-}
-
-impl Default for AuthLimits {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -310,7 +304,7 @@ mod tests {
 
     #[test]
     fn only_failed_logins_stay_counted() {
-        let limits = AuthLimits::new();
+        let limits = AuthLimits::new(10);
         let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
         for _ in 0..9 {
             drop(limits.reserve_login(ip, "a@example.test").unwrap());
@@ -337,7 +331,7 @@ mod tests {
 
     #[test]
     fn email_keys_are_bounded() {
-        let limits = AuthLimits::new();
+        let limits = AuthLimits::new(10);
         let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
         drop(limits.reserve_login(ip, &"a".repeat(1_000_000)).unwrap());
         let hits = limits.login_per_email.hits.lock().unwrap();

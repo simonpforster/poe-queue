@@ -9,6 +9,9 @@ const MAX_RATE_MARGIN_PERCENT: u8 = 50;
 /// The longest a duration setting can be: far past any useful value, and well
 /// short of where a timer's deadline arithmetic overflows.
 const MAX_DURATION: Duration = Duration::from_hours(24 * 365);
+/// The most registrations per hour `REGISTER_LIMIT` can allow: far past any
+/// real use, and low enough that the limiter's memory stays bounded.
+const MAX_REGISTER_LIMIT: usize = 100_000;
 
 /// A setting read from the environment, for the reference in the README and
 /// `.env.example`, which tests keep in step with this table.
@@ -32,6 +35,7 @@ pub const SETTINGS: &[Setting] = &[
     setting("PORT", Some("8080")),
     setting("COOKIE_SECURE", Some("true")),
     setting("TRUSTED_PROXY_HOPS", Some("0")),
+    setting("REGISTER_LIMIT", Some("10")),
     setting("PUBLIC_URL", None),
     setting("POE_LEAGUE", None),
     setting("POE2SCOUT_URL", Some("https://api.poe2scout.com")),
@@ -59,6 +63,7 @@ pub struct AppConfig {
     pub session: Session,
     pub pricing: Pricing,
     pub trade: Trade,
+    pub limits: Limits,
 }
 
 #[derive(Debug, Clone)]
@@ -71,6 +76,12 @@ pub struct Server {
     /// Address people use to reach the site, e.g. `https://queue.example.com`,
     /// used to build invite links. `None` uses the address in the browser.
     pub public_url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Limits {
+    /// Registration attempts allowed per client address in any hour (ADR 0009).
+    pub register_per_hour: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -130,6 +141,14 @@ impl Default for Server {
             port: 8080,
             trusted_proxy_hops: 0,
             public_url: None,
+        }
+    }
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            register_per_hour: 10,
         }
     }
 }
@@ -251,6 +270,7 @@ impl AppConfig {
                 "PUBLIC_URL={}",
                 server.public_url.as_deref().unwrap_or("unset")
             ),
+            format!("REGISTER_LIMIT={}", self.limits.register_per_hour),
             format!("DATABASE_PATH={}", self.database.path),
             format!("COOKIE_SECURE={}", self.session.cookie_secure),
             format!("POE2SCOUT_URL={}", pricing.poe2scout_url),
@@ -316,6 +336,14 @@ impl AppConfig {
             ),
             public_url: env.url("PUBLIC_URL"),
         };
+        let limits = Limits {
+            register_per_hour: env.number(
+                "REGISTER_LIMIT",
+                Limits::default().register_per_hour,
+                "a whole number from 1 to 100000",
+                |n| (1..=MAX_REGISTER_LIMIT).contains(n),
+            ),
+        };
         let database = Database {
             path: env.database_path(Database::default().path),
         };
@@ -370,6 +398,7 @@ impl AppConfig {
                 session,
                 pricing,
                 trade,
+                limits,
             })
         } else {
             Err(ConfigError(env.problems))
@@ -752,6 +781,7 @@ mod tests {
         assert_eq!(trade.page_wait, Duration::from_secs(120));
         assert_eq!(trade.cache_ttl, Duration::from_mins(15));
         assert_eq!(trade.refresh_limit, 100);
+        assert_eq!(c.limits.register_per_hour, 10);
     }
 
     #[test]
@@ -823,6 +853,10 @@ mod tests {
             ("TRADE_PAGE_WAIT_SECS", "0"),
             ("TRADE_CACHE_MINUTES", "often"),
             ("TRADE_REFRESH_LIMIT", "-1"),
+            ("REGISTER_LIMIT", "0"),
+            ("REGISTER_LIMIT", "-1"),
+            ("REGISTER_LIMIT", "100001"),
+            ("REGISTER_LIMIT", "many"),
         ] {
             let err = error(&[(key, bad)]);
             assert!(err.contains(key), "{key}={bad}: {err}");
@@ -1069,6 +1103,7 @@ mod tests {
             ("TRADE_MIN_INTERVAL", "0ms"),
             ("TRADE_PAGE_WAIT", "90s"),
             ("TRADE_CACHE_TTL", "3h"),
+            ("REGISTER_LIMIT", "250"),
         ])
         .unwrap();
         let summary = c.summary();
@@ -1077,6 +1112,7 @@ mod tests {
             "TRADE_MIN_INTERVAL=0ms",
             "TRADE_PAGE_WAIT=90s",
             "TRADE_CACHE_TTL=3h",
+            "REGISTER_LIMIT=250",
         ] {
             assert!(summary.contains(expected), "{expected} in {summary}");
         }
@@ -1176,9 +1212,11 @@ mod tests {
             ("TRADE_PAGE_WAIT_SECS", "30"),
             ("TRADE_CACHE_MINUTES", "45"),
             ("TRADE_REFRESH_LIMIT", "20"),
+            ("REGISTER_LIMIT", "1000"),
             ("POE_LEAGUE", " Standard "),
         ])
         .unwrap();
+        assert_eq!(c.limits.register_per_hour, 1000);
         assert_eq!(c.pricing.refresh_interval, Duration::from_secs(300));
         assert_eq!(c.pricing.league.unwrap().to_string(), "Standard");
         let trade = c.trade;
