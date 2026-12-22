@@ -1,4 +1,4 @@
-//! Links to searches on the official PoE2 trade site (ADR 0012), e.g.
+//! Links to searches on the official `PoE2` trade site (ADR 0012), e.g.
 //! `https://www.pathofexile.com/trade2/search/poe2/Standard/<id>`.
 
 use crate::league::League;
@@ -22,6 +22,10 @@ impl TradeSearchLink {
     /// Parse `http(s)://[*.]pathofexile.com/trade2/search/poe2/{league}/{id}`,
     /// with an optional `/live` suffix, query string or fragment. The league
     /// is percent-decoded.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotATradeSearch`] for any other URL.
     pub fn parse(url: &str) -> Result<Self, NotATradeSearch> {
         let url = url.trim();
         let rest = strip_prefix_ignore_case(url, "https://")
@@ -36,8 +40,8 @@ impl TradeSearchLink {
         let mut segments = path.split('/');
         let mut expect = |want: &str| segments.next().filter(|s| *s == want).map(|_| ());
         expect("trade2")
-            .and_then(|_| expect("search"))
-            .and_then(|_| expect("poe2"))
+            .and_then(|()| expect("search"))
+            .and_then(|()| expect("poe2"))
             .ok_or(NotATradeSearch)?;
         let league = segments
             .next()
@@ -56,8 +60,7 @@ impl TradeSearchLink {
             return Err(NotATradeSearch);
         }
         match (segments.next(), segments.next()) {
-            (None, _) | (Some(""), None) | (Some("live"), None) => {}
-            (Some("live"), Some("")) => {}
+            (None, _) | (Some("" | "live"), None) | (Some("live"), Some("")) => {}
             _ => return Err(NotATradeSearch),
         }
         Ok(Self {
@@ -66,10 +69,12 @@ impl TradeSearchLink {
         })
     }
 
+    #[must_use]
     pub fn league(&self) -> &League {
         &self.league
     }
 
+    #[must_use]
     pub fn search_id(&self) -> &str {
         &self.search_id
     }

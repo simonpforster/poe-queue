@@ -21,6 +21,7 @@ pub enum DomainEvent {
 
 impl DomainEvent {
     /// The group the event belongs to; `None` for events that affect all groups.
+    #[must_use]
     pub fn group_id(&self) -> Option<&GroupId> {
         match self {
             Self::QueueChanged { group_id }

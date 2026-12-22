@@ -1,6 +1,8 @@
 //! Properties of the parsers that take untrusted text. Run longer with
 //! `PROPTEST_CASES=1000000 cargo test -p poe-queue-domain --release --test fuzz_parsers`.
 
+use std::fmt::Write as _;
+
 use poe_queue_domain::audit::value::AuditAction;
 use poe_queue_domain::crafting::gem::{
     CorruptionRecipe, CraftInputPrices, GemTarget, Verdict, attempts_for_confidence,
@@ -63,7 +65,10 @@ fn item(name: String, base: Option<String>) -> PoeItem {
 
 /// Escape as a URL path segment, the inverse of the parser's decoding.
 fn encode(s: &str) -> String {
-    s.bytes().map(|b| format!("%{b:02X}")).collect()
+    s.bytes().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "%{b:02X}");
+        out
+    })
 }
 
 proptest! {
@@ -172,7 +177,7 @@ proptest! {
     #[test]
     fn confidence_needs_the_fewest_attempts(chance in 0.001f64..1.0, confidence in 0.01f64..0.999) {
         let n = attempts_for_confidence(chance, confidence);
-        let reached = |n: u32| 1.0 - (1.0 - chance).powi(n as i32);
+        let reached = |n: u32| 1.0 - (1.0 - chance).powf(f64::from(n));
         prop_assert!(reached(n) >= confidence - 1e-9);
         prop_assert!(n == 1 || reached(n - 1) < confidence + 1e-9);
     }

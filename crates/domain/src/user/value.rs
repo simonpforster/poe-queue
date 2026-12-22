@@ -12,11 +12,16 @@ pub const MAX_EMAIL_LEN: usize = 254;
 
 /// Emails are stored and looked up trimmed and lowercased, so one address
 /// can't hold two accounts and logging in doesn't depend on case.
+#[must_use]
 pub fn normalize_email(email: &str) -> String {
     email.trim().to_lowercase()
 }
 
 /// A normalised email for a new account. Only its shape is checked.
+/// # Errors
+///
+/// Returns [`UserError::InvalidEmail`] when it lacks a local part or a single
+/// `@` domain, is too long, or has invisible characters.
 pub fn parse_email(email: &str) -> Result<String, UserError> {
     let email = normalize_email(email);
     let (local, domain) = email.split_once('@').ok_or(UserError::InvalidEmail)?;
@@ -33,6 +38,10 @@ pub fn parse_email(email: &str) -> Result<String, UserError> {
 }
 
 /// Lengths count characters, not bytes.
+///
+/// # Errors
+///
+/// Returns [`UserError::WeakPassword`] when the length is out of range.
 pub fn parse_password(password: &str) -> Result<&str, UserError> {
     if (MIN_PASSWORD_LEN..=MAX_PASSWORD_LEN).contains(&password.chars().count()) {
         Ok(password)
@@ -41,6 +50,9 @@ pub fn parse_password(password: &str) -> Result<&str, UserError> {
     }
 }
 
+/// # Errors
+///
+/// Returns [`UserError::InvalidDisplayName`] when the cleaned name is empty or too long.
 pub fn parse_display_name(name: &str) -> Result<String, UserError> {
     let name = clean_name(name);
     if name.is_empty() || name.chars().count() > MAX_DISPLAY_NAME_LEN {

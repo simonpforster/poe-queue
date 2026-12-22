@@ -15,6 +15,7 @@ pub struct ItemIcon(String);
 
 impl ItemIcon {
     /// `https://web.poecdn.com/<path>`, or `None` for anything else.
+    #[must_use]
     pub fn parse(url: &str) -> Option<Self> {
         let scheme = url.get(..ICON_SCHEME.len())?;
         let rest = &url[ICON_SCHEME.len()..];
@@ -29,6 +30,7 @@ impl ItemIcon {
         valid.then(|| Self(url.to_string()))
     }
 
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }

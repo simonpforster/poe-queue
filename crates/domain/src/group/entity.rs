@@ -22,6 +22,11 @@ pub struct Group {
 }
 
 impl Group {
+    /// Creates a group with `owner_id` as its owner.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GroupError::InvalidGroupName`] when the cleaned name is empty or too long.
     pub fn create(name: &str, owner_id: UserId, league: League) -> Result<Self, GroupError> {
         let name = Self::validate_name(name)?;
         let owner = Membership::new(owner_id, Role::Owner);
@@ -36,6 +41,7 @@ impl Group {
         })
     }
 
+    #[must_use]
     pub fn reconstitute(
         id: GroupId,
         name: String,
@@ -65,6 +71,7 @@ impl Group {
     }
 
     /// Resolve what a (possibly anonymous) viewer may do with this group.
+    #[must_use]
     pub fn access_for(&self, user_id: Option<&UserId>) -> Access {
         match user_id
             .and_then(|id| self.find_member(id))
@@ -77,6 +84,11 @@ impl Group {
         }
     }
 
+    /// Adds `user_id` as a member.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GroupError::AlreadyMember`] when they already belong.
     pub fn join(&mut self, user_id: UserId) -> Result<(), GroupError> {
         if self.is_member(&user_id) {
             return Err(GroupError::AlreadyMember);
@@ -85,6 +97,12 @@ impl Group {
         Ok(())
     }
 
+    /// Removes `user_id` from the group.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GroupError::NotAMember`] when they don't belong, or
+    /// [`GroupError::OwnerCannotLeaveWithMembers`] for the owner while others remain.
     pub fn leave(&mut self, user_id: &UserId) -> Result<(), GroupError> {
         let pos = self
             .members
@@ -98,6 +116,13 @@ impl Group {
         Ok(())
     }
 
+    /// Removes `target` from the group on `actor`'s authority.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GroupError::NotAMember`] when `actor` or `target` isn't a member,
+    /// [`GroupError::InsufficientPermission`] when `actor` may not kick, or
+    /// [`GroupError::CannotKickSelf`].
     pub fn kick(&mut self, actor: &UserId, target: &UserId) -> Result<(), GroupError> {
         self.require_role(actor, Role::can_kick)?;
         if actor == target {
@@ -113,6 +138,11 @@ impl Group {
     }
 
     /// Returns `true` if the visibility actually changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GroupError::NotAMember`] or [`GroupError::InsufficientPermission`]
+    /// when `actor` isn't an owner.
     pub fn set_visibility(
         &mut self,
         actor: &UserId,
@@ -125,6 +155,11 @@ impl Group {
     }
 
     /// Returns the previous league if it actually changed. Owner only.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GroupError::NotAMember`] or [`GroupError::InsufficientPermission`]
+    /// when `actor` isn't an owner.
     pub fn set_league(
         &mut self,
         actor: &UserId,
@@ -137,12 +172,24 @@ impl Group {
         Ok(Some(std::mem::replace(&mut self.league, league)))
     }
 
+    /// Replaces the invite code.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GroupError::NotAMember`] or [`GroupError::InsufficientPermission`]
+    /// when `actor` may not invite.
     pub fn regenerate_invite_code(&mut self, actor: &UserId) -> Result<(), GroupError> {
         self.require_role(actor, Role::can_invite)?;
         self.invite_code = Self::generate_invite_code();
         Ok(())
     }
 
+    /// Checks that `actor` may delete the group.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GroupError::NotAMember`] or [`GroupError::InsufficientPermission`]
+    /// when `actor` may not delete it.
     pub fn authorize_delete(&self, actor: &UserId) -> Result<(), GroupError> {
         self.require_role(actor, Role::can_delete_group)
     }
@@ -156,18 +203,22 @@ impl Group {
         }
     }
 
+    #[must_use]
     pub fn is_public(&self) -> bool {
         self.visibility == Visibility::Public
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.members.is_empty()
     }
 
+    #[must_use]
     pub fn is_member(&self, user_id: &UserId) -> bool {
         self.members.iter().any(|m| m.user_id() == user_id)
     }
 
+    #[must_use]
     pub fn find_member(&self, user_id: &UserId) -> Option<&Membership> {
         self.members.iter().find(|m| m.user_id() == user_id)
     }
@@ -176,30 +227,37 @@ impl Group {
         Uuid::new_v4().simple().to_string()[..8].to_string()
     }
 
+    #[must_use]
     pub fn id(&self) -> &GroupId {
         &self.id
     }
 
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
+    #[must_use]
     pub fn invite_code(&self) -> &str {
         &self.invite_code
     }
 
+    #[must_use]
     pub fn league(&self) -> &League {
         &self.league
     }
 
+    #[must_use]
     pub fn visibility(&self) -> &Visibility {
         &self.visibility
     }
 
+    #[must_use]
     pub fn members(&self) -> &[Membership] {
         &self.members
     }
 
+    #[must_use]
     pub fn created_at(&self) -> &Timestamp {
         &self.created_at
     }

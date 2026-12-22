@@ -101,26 +101,43 @@ fn check(q: &GroupQueue, m: &Model) {
         m.queued.len() + m.staged.len() + m.purchased.len()
     );
     for (i, e) in q.queued().iter().enumerate() {
-        assert_eq!(e.position().unwrap().as_i32() as usize, i);
+        assert_eq!(usize::try_from(e.position().unwrap().as_i32()), Ok(i));
     }
     for e in q.staged().iter().chain(&q.purchased()) {
         assert!(e.position().is_none());
     }
 }
 
-fn run(ops: Vec<Op>, edit_purchased: bool) {
-    let group = GroupId::new();
-    let mut q = GroupQueue::load(group.clone(), vec![]);
-    let mut m = Model::default();
-    let mut removed = vec![];
-    for op in ops {
-        // Picks among every entry ever added, so removed ones are tried too.
-        let pick = |i: usize| {
-            m.added
-                .get(i % m.added.len().max(1))
-                .cloned()
-                .unwrap_or_else(QueueItemId::new)
-        };
+struct Harness {
+    group: GroupId,
+    q: GroupQueue,
+    m: Model,
+    removed: Vec<QueueItemId>,
+    edit_purchased: bool,
+}
+
+impl Harness {
+    fn new(edit_purchased: bool) -> Self {
+        let group = GroupId::new();
+        Self {
+            q: GroupQueue::load(group.clone(), vec![]),
+            group,
+            m: Model::default(),
+            removed: vec![],
+            edit_purchased,
+        }
+    }
+
+    /// Picks among every entry ever added, so removed ones are tried too.
+    fn pick(&self, i: usize) -> QueueItemId {
+        self.m
+            .added
+            .get(i % self.m.added.len().max(1))
+            .cloned()
+            .unwrap_or_else(QueueItemId::new)
+    }
+
+    fn apply(&mut self, op: Op) {
         match op {
             Op::Add(staging) => {
                 let to = if staging {
@@ -128,109 +145,125 @@ fn run(ops: Vec<Op>, edit_purchased: bool) {
                 } else {
                     Destination::Queue
                 };
-                let id = q.add(None, UserId::new(), details(Some("x")), to).unwrap();
-                m.added.push(id.clone());
+                let id = self
+                    .q
+                    .add(None, UserId::new(), details(Some("x")), to)
+                    .unwrap();
+                self.m.added.push(id.clone());
                 if staging {
-                    m.stage(&id)
+                    self.m.stage(&id);
                 } else {
-                    m.enqueue(&id, usize::MAX)
+                    self.m.enqueue(&id, usize::MAX);
                 }
             }
             Op::Promote(i) => {
-                let id = pick(i);
-                let ok = m.status(&id) == Some(QueueStatus::Staged);
-                assert_eq!(q.promote(&id).is_ok(), ok);
+                let id = self.pick(i);
+                let ok = self.m.status(&id) == Some(QueueStatus::Staged);
+                assert_eq!(self.q.promote(&id).is_ok(), ok);
                 if ok {
-                    m.enqueue(&id, usize::MAX);
+                    self.m.enqueue(&id, usize::MAX);
                 }
             }
             Op::Demote(i) => {
-                let id = pick(i);
+                let id = self.pick(i);
                 let ok = matches!(
-                    m.status(&id),
+                    self.m.status(&id),
                     Some(QueueStatus::Queued | QueueStatus::Purchased)
                 );
-                assert_eq!(q.demote(&id).is_ok(), ok);
+                assert_eq!(self.q.demote(&id).is_ok(), ok);
                 if ok {
-                    m.stage(&id);
+                    self.m.stage(&id);
                 }
             }
             Op::Purchase(i) => {
-                let id = pick(i);
-                let ok = m.status(&id) == Some(QueueStatus::Queued);
-                assert_eq!(q.mark_purchased(&id).is_ok(), ok);
+                let id = self.pick(i);
+                let ok = self.m.status(&id) == Some(QueueStatus::Queued);
+                assert_eq!(self.q.mark_purchased(&id).is_ok(), ok);
                 if ok {
-                    m.purchase(&id);
+                    self.m.purchase(&id);
                 }
             }
             Op::Remove(i) => {
-                let id = pick(i);
-                let ok = m.status(&id).is_some();
-                assert_eq!(q.remove(&id).is_ok(), ok);
+                let id = self.pick(i);
+                let ok = self.m.status(&id).is_some();
+                assert_eq!(self.q.remove(&id).is_ok(), ok);
                 if ok {
-                    m.take(&id);
-                    removed.push(id);
+                    self.m.take(&id);
+                    self.removed.push(id);
                 }
             }
             Op::Edit(i, blank) => {
-                let id = pick(i);
-                let status = m.status(&id);
-                if status == Some(QueueStatus::Purchased) && !edit_purchased {
-                    continue;
+                let id = self.pick(i);
+                let status = self.m.status(&id);
+                if status == Some(QueueStatus::Purchased) && !self.edit_purchased {
+                    return;
                 }
                 let name = (!blank).then_some("y");
                 assert_eq!(
-                    q.update_details(&id, details(name)).is_ok(),
+                    self.q.update_details(&id, details(name)).is_ok(),
                     matches!(status, Some(QueueStatus::Queued | QueueStatus::Staged)) && !blank
                 );
             }
-            Op::Move(i, target, to) => {
-                let id = pick(i);
-                let from = m.status(&id);
-                let result = q.move_entry(&id, target, to);
-                use QueueStatus::*;
-                match (from, target) {
-                    (None, _) | (Some(Purchased), Queued) | (Some(Staged), Purchased) => {
-                        assert!(result.is_err())
-                    }
-                    (Some(Queued), Queued) => {
-                        let before = m.queued.iter().position(|e| *e == id).unwrap();
-                        let after = to.min(m.queued.len() - 1);
-                        assert_eq!(result.unwrap() == MoveOutcome::Unchanged, before == after);
-                        m.enqueue(&id, to);
-                    }
-                    (Some(Staged), Staged) | (Some(Purchased), Purchased) => {
-                        assert_eq!(result.unwrap(), MoveOutcome::Unchanged)
-                    }
-                    (Some(Staged), Queued) => {
-                        assert_eq!(result.unwrap(), MoveOutcome::Promoted);
-                        m.enqueue(&id, to);
-                    }
-                    (Some(_), Staged) => {
-                        assert_eq!(result.unwrap(), MoveOutcome::Demoted);
-                        m.stage(&id);
-                    }
-                    (Some(Queued), Purchased) => {
-                        assert_eq!(result.unwrap(), MoveOutcome::Purchased);
-                        m.purchase(&id);
-                    }
-                }
+            Op::Move(i, target, to) => self.apply_move(i, target, to),
+            Op::Reload(seeds) => self.reload(&seeds),
+        }
+    }
+
+    fn apply_move(&mut self, i: usize, target: QueueStatus, to: usize) {
+        let id = self.pick(i);
+        let from = self.m.status(&id);
+        let result = self.q.move_entry(&id, target, to);
+        match (from, target) {
+            (None, _)
+            | (Some(QueueStatus::Purchased), QueueStatus::Queued)
+            | (Some(QueueStatus::Staged), QueueStatus::Purchased) => {
+                assert!(result.is_err());
             }
-            Op::Reload(seeds) => {
-                assert_eq!(q.removed(), removed);
-                removed.clear();
-                // Storage returns rows in no particular order.
-                let mut rows = q.entries().to_vec();
-                for (i, s) in seeds.iter().enumerate() {
-                    if !rows.is_empty() {
-                        let n = rows.len();
-                        rows.swap(i % n, s % n);
-                    }
-                }
-                q = GroupQueue::load(group.clone(), rows);
+            (Some(QueueStatus::Queued), QueueStatus::Queued) => {
+                let before = self.m.queued.iter().position(|e| *e == id).unwrap();
+                let after = to.min(self.m.queued.len() - 1);
+                assert_eq!(result.unwrap() == MoveOutcome::Unchanged, before == after);
+                self.m.enqueue(&id, to);
+            }
+            (Some(QueueStatus::Staged), QueueStatus::Staged)
+            | (Some(QueueStatus::Purchased), QueueStatus::Purchased) => {
+                assert_eq!(result.unwrap(), MoveOutcome::Unchanged);
+            }
+            (Some(QueueStatus::Staged), QueueStatus::Queued) => {
+                assert_eq!(result.unwrap(), MoveOutcome::Promoted);
+                self.m.enqueue(&id, to);
+            }
+            (Some(_), QueueStatus::Staged) => {
+                assert_eq!(result.unwrap(), MoveOutcome::Demoted);
+                self.m.stage(&id);
+            }
+            (Some(QueueStatus::Queued), QueueStatus::Purchased) => {
+                assert_eq!(result.unwrap(), MoveOutcome::Purchased);
+                self.m.purchase(&id);
             }
         }
-        check(&q, &m);
+    }
+
+    fn reload(&mut self, seeds: &[usize]) {
+        assert_eq!(self.q.removed(), self.removed);
+        self.removed.clear();
+        // Storage returns rows in no particular order.
+        let mut rows = self.q.entries().to_vec();
+        for (i, s) in seeds.iter().enumerate() {
+            if !rows.is_empty() {
+                let n = rows.len();
+                rows.swap(i % n, s % n);
+            }
+        }
+        self.q = GroupQueue::load(self.group.clone(), rows);
+    }
+}
+
+fn run(ops: Vec<Op>, edit_purchased: bool) {
+    let mut h = Harness::new(edit_purchased);
+    for op in ops {
+        h.apply(op);
+        check(&h.q, &h.m);
     }
 }
 

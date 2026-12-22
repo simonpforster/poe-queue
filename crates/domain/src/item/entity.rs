@@ -17,6 +17,7 @@ pub struct PoeItem {
 }
 
 impl PoeItem {
+    #[must_use]
     pub fn new(
         api_id: String,
         name: String,
@@ -40,6 +41,7 @@ impl PoeItem {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[must_use]
     pub fn reconstitute(
         id: PoeItemId,
         api_id: String,
@@ -71,6 +73,7 @@ impl PoeItem {
         self.last_price_update = Some(now());
     }
 
+    #[must_use]
     pub fn is_price_stale(&self, max_age: crate::time::Duration) -> bool {
         match self.last_price_update {
             Some(updated) => now() - updated > max_age,
@@ -78,42 +81,52 @@ impl PoeItem {
         }
     }
 
+    #[must_use]
     pub fn id(&self) -> &PoeItemId {
         &self.id
     }
 
+    #[must_use]
     pub fn api_id(&self) -> &str {
         &self.api_id
     }
 
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
+    #[must_use]
     pub fn base_type(&self) -> Option<&str> {
         self.base_type.as_deref()
     }
 
+    #[must_use]
     pub fn category(&self) -> &str {
         &self.category
     }
 
+    #[must_use]
     pub fn icon_url(&self) -> &str {
         &self.icon_url
     }
 
+    #[must_use]
     pub fn current_price(&self) -> Option<&Price> {
         self.current_price.as_ref()
     }
 
+    #[must_use]
     pub fn last_price_update(&self) -> Option<&Timestamp> {
         self.last_price_update.as_ref()
     }
 
+    #[must_use]
     pub fn is_currency(&self) -> bool {
         self.is_currency
     }
 
+    #[must_use]
     pub fn cached_at(&self) -> &Timestamp {
         &self.cached_at
     }

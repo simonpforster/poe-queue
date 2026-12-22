@@ -19,17 +19,15 @@ pub type Duration = time::Duration;
 #[error("{0}")]
 pub struct ParseTimestampError(String);
 
+#[must_use]
 pub fn now() -> Timestamp {
     OffsetDateTime::now_utc()
 }
 
+#[must_use]
 pub fn to_db_string(ts: Timestamp) -> String {
     let ts = ts.to_offset(UtcOffset::UTC);
-    let mut out = ts
-        .format(format_description!(
-            "[year]-[month]-[day]T[hour]:[minute]:[second]"
-        ))
-        .expect("a UTC timestamp always formats");
+    let mut out = date_and_time(ts, 'T', true);
     let nanos = ts.nanosecond();
     let _ = match nanos {
         0 => Ok(()),
@@ -42,16 +40,37 @@ pub fn to_db_string(ts: Timestamp) -> String {
 }
 
 /// The audit log's human-readable form, in UTC.
+#[must_use]
 pub fn to_display_string(ts: Timestamp) -> String {
-    ts.to_offset(UtcOffset::UTC)
-        .format(format_description!(
-            "[year]-[month]-[day] [hour]:[minute] UTC"
-        ))
-        .expect("a UTC timestamp always formats")
+    let mut out = date_and_time(ts.to_offset(UtcOffset::UTC), ' ', false);
+    out.push_str(" UTC");
+    out
+}
+
+/// Formatted by hand: writing to a `String` can't fail, so there is no error to handle.
+fn date_and_time(ts: Timestamp, separator: char, with_seconds: bool) -> String {
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "{:04}-{:02}-{:02}{separator}{:02}:{:02}",
+        ts.year(),
+        u8::from(ts.month()),
+        ts.day(),
+        ts.hour(),
+        ts.minute(),
+    );
+    if with_seconds {
+        let _ = write!(out, ":{:02}", ts.second());
+    }
+    out
 }
 
 /// Accepts RFC 3339 with any offset, and SQLite's `datetime('now')` default
 /// (`YYYY-MM-DD HH:MM:SS`, UTC).
+///
+/// # Errors
+///
+/// Returns [`ParseTimestampError`] when `s` matches neither form.
 pub fn parse_db_string(s: &str) -> Result<Timestamp, ParseTimestampError> {
     OffsetDateTime::parse(s, &Rfc3339)
         .map(|d| d.to_offset(UtcOffset::UTC))

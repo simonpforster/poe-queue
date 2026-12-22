@@ -15,6 +15,7 @@ pub struct AuditEntry {
 }
 
 impl AuditEntry {
+    #[must_use]
     pub fn new(
         group_id: GroupId,
         actor_id: UserId,
@@ -31,6 +32,7 @@ impl AuditEntry {
         }
     }
 
+    #[must_use]
     pub fn reconstitute(
         id: AuditEntryId,
         group_id: GroupId,
@@ -49,26 +51,32 @@ impl AuditEntry {
         }
     }
 
+    #[must_use]
     pub fn id(&self) -> &AuditEntryId {
         &self.id
     }
 
+    #[must_use]
     pub fn group_id(&self) -> &GroupId {
         &self.group_id
     }
 
+    #[must_use]
     pub fn actor_id(&self) -> &UserId {
         &self.actor_id
     }
 
+    #[must_use]
     pub fn action(&self) -> &AuditAction {
         &self.action
     }
 
+    #[must_use]
     pub fn details(&self) -> Option<&str> {
         self.details.as_deref()
     }
 
+    #[must_use]
     pub fn created_at(&self) -> &Timestamp {
         &self.created_at
     }

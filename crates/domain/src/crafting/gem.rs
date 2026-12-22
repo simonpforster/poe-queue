@@ -18,10 +18,12 @@ pub enum GemKind {
 
 impl GemKind {
     /// The catalogue key of the uncut gem of this kind at `level`.
+    #[must_use]
     pub fn uncut_api_id(self, level: u8) -> String {
         format!("uncut-{}-gem-{level}", self.as_str())
     }
 
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             GemKind::Skill => "skill",
@@ -29,6 +31,7 @@ impl GemKind {
         }
     }
 
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "skill" => Some(GemKind::Skill),
@@ -62,6 +65,11 @@ pub struct InvalidGemName;
 impl GemTarget {
     /// A gem by name, e.g. `Spark`. Spacing is tidied; case is kept (the trade
     /// site spells names one way, and the lookup matches them ignoring case).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidGemName`] when the name is empty, too long or has a
+    /// character other than letters, digits, spaces, apostrophes and hyphens.
     pub fn new(name: &str) -> Result<Self, InvalidGemName> {
         let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
         let allowed = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '\'' | '-');
@@ -83,11 +91,13 @@ impl GemTarget {
         Self::new(gem).ok()
     }
 
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
     /// The key a gem is stored under: names differ only in case at most.
+    #[must_use]
     pub fn key(&self) -> String {
         self.name.to_lowercase()
     }
@@ -140,6 +150,7 @@ impl CorruptionRecipe {
 
     /// What one attempt uses up: the base gem, its quality, its sockets and
     /// the Vaal Orb. A failure loses all of it.
+    #[must_use]
     pub fn attempt_cost(&self, p: &CraftInputPrices) -> f64 {
         p.base_gem
             + f64::from(self.prisms) * p.gemcutters_prism
@@ -147,6 +158,7 @@ impl CorruptionRecipe {
             + p.vaal_orb
     }
 
+    #[must_use]
     pub fn estimate(&self, p: &CraftInputPrices) -> CraftEstimate {
         let attempt_cost = self.attempt_cost(p);
         let expected_attempts = 1.0 / self.success_chance;
@@ -174,12 +186,27 @@ pub struct CraftEstimate {
 }
 
 /// Fewest attempts `n` with `1 - (1 - chance)^n >= confidence`.
+#[must_use]
 pub fn attempts_for_confidence(chance: f64, confidence: f64) -> u32 {
     if chance >= 1.0 {
         return 1;
     }
     let n = ((1.0 - confidence).ln() / (1.0 - chance).ln()).ceil();
-    n.max(1.0) as u32
+    ceil_to_u32(n.max(1.0))
+}
+
+/// Smallest `u32` that is at least `x`, saturating at `u32::MAX`.
+fn ceil_to_u32(x: f64) -> u32 {
+    let (mut low, mut high) = (0, u32::MAX);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if f64::from(mid) >= x {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    low
 }
 
 /// Listings averaged into the buy price.
@@ -220,6 +247,7 @@ pub enum Verdict {
 }
 
 impl Verdict {
+    #[must_use]
     pub fn compare(expected_craft_cost: f64, buy_price: f64) -> Self {
         if expected_craft_cost < buy_price {
             Verdict::Craft {
