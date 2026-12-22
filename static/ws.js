@@ -43,6 +43,8 @@
   function busy(targets){
     if (inflight.size) return true;
     if (document.querySelector(".gu-mirror,.drag-armed")) return true;
+    // Touch screens leave :hover on the last tile tapped, which would hold updates back for good.
+    if (matchMedia("(hover:hover)").matches && document.querySelector(".tile:hover")) return true;
     var active = document.activeElement;
     return targets.some(function(t){
       if (active && t.contains(active) && active.matches("input,textarea,select")) return true;
@@ -94,6 +96,7 @@
     setTimeout(function(){ settled(cfg); }, 2000);
   });
   document.addEventListener("focusout", function(){ setTimeout(flush, 0); });
+  document.addEventListener("mouseout", function(){ setTimeout(flush, 0); });
   // Reconnect at once when the network or a page from the back/forward cache returns.
   window.addEventListener("online", function(){ attempt = 0; connect(); });
   window.addEventListener("pageshow", function(e){ if (e.persisted) { attempt = 0; connect(); } });

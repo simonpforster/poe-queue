@@ -1,12 +1,12 @@
 {% extends "base.html" %}
 {% block title %}{{ title }} - poe-queue{% endblock %}
 {% block content %}
-<div class="narrow">
+<div class="narrow wide">
   <div class="card">
     <p class="dim small">Error {{ status }}</p>
     <h1>{{ title }}</h1>
     {% if let Some(msg) = message %}<p>{{ msg }}</p>{% endif %}
-    <p class="row gap-top">
+    <p class="row gap-top-lg">
       <a href="/dashboard" class="btn btn-sm">Go to dashboard</a>
     </p>
   </div>

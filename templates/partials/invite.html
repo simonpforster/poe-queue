@@ -8,7 +8,7 @@
     <input type="text" readonly value="{{ invite_base }}/invite/{{ code }}" data-invite-link aria-label="Invite link" class="grow mono">
     <button type="button" class="btn btn-sm" data-copy-invite hidden>Copy</button>
   </div>
-  <div class="row small dim gap-top">
+  <div class="row small dim gap-top-sm">
     <span>Or join from the dashboard with code <code class="code">{{ code }}</code></span>
     {% if is_owner %}
     <form method="post" action="/groups/{{ id }}/invite/regenerate" class="inline push" data-confirm="Regenerate the invite link? The old link and code will stop working.">

@@ -163,7 +163,7 @@ async fn entries_show_the_listed_items_image_and_unique_name() {
     let board = add_linked(&app, &alice, &group, "Headhunter", &link("belt")).await;
     assert_eq!(
         board.matches(">Headhunter<").count(),
-        2,
+        3, // the first entry's unique name, and the second's name and its phone label
         "not repeated when the custom name says it: {board}"
     );
 
@@ -193,7 +193,9 @@ async fn purchased_entries_keep_their_trade_link_image_and_price() {
         .page(&format!("/groups/{group}/purchased"), Some(&alice))
         .await;
     for (place, html) in [("board", board.as_str()), ("purchased page", page.as_str())] {
-        let purchased = &html[html.find(r#"<li class="entry purchased""#).expect(place)..];
+        let purchased = &html[html
+            .find(r#"<li class="entry tile purchased""#)
+            .expect(place)..];
         assert!(
             purchased.contains(&format!(r#"src="{BELT_ICON}""#)),
             "{place}: {purchased}"

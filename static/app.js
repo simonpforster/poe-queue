@@ -149,6 +149,8 @@
       holdToDrag(h);
     });
     drake = window.dragula(lists, {
+      // Tiles wrap into rows; dragula then places by the left or right half of the tile under the pointer.
+      direction: "horizontal",
       moves: function(el, source, handle){ return !!(handle && handle.closest(".drag-handle")); },
       accepts: function(el, target, source){
         return (moves[source.dataset.list] || []).indexOf(target.dataset.list) >= 0;

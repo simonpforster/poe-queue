@@ -11,6 +11,16 @@
       --s1:.25rem;--s2:.5rem;--s3:.75rem;--s4:1rem;--s5:1.5rem;--s6:2rem;
       --r:6px;--r-lg:10px;
       --t-sm:.8125rem;--t-base:.875rem;--t-md:1rem;--t-lg:1.25rem;--t-xl:1.5rem;
+      --bg:#f4f1ea;--bg-card:#fff;--bg-raised:#faf7f0;
+      --fg:#1c1812;--fg-dim:#5e5648;
+      --border:#d9d2c3;--shadow:rgba(0,0,0,.08);
+      --accent:#7a5200;--on-accent:#fff;--link:#7a5200;
+      --danger:#b3261e;
+      --price:#0d6b5c;--purchased:#6e665a;
+      --input-bg:#fff;--input-border:#8c8372;
+      --theme-icon:"🌙";
+    }
+    @supports(color:light-dark(red,red)){:root{
       --bg:light-dark(#f4f1ea,#0e0c0a);--bg-card:light-dark(#fff,#191613);--bg-raised:light-dark(#faf7f0,#221e19);
       --fg:light-dark(#1c1812,#e8e0d0);--fg-dim:light-dark(#5e5648,#a89c88);
       --border:light-dark(#d9d2c3,#3a3128);--shadow:light-dark(rgba(0,0,0,.08),rgba(0,0,0,.4));
@@ -18,8 +28,7 @@
       --danger:light-dark(#b3261e,#f0766b);
       --price:light-dark(#0d6b5c,#7fd6c4);--purchased:light-dark(#6e665a,#8f8676);
       --input-bg:light-dark(#fff,#0e0c0a);--input-border:light-dark(#8c8372,#7d725f);
-      --theme-icon:"🌙";
-    }
+    }}
     @media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--theme-icon:"☀️"}}
     [data-theme="light"]{color-scheme:light}
     [data-theme="dark"]{color-scheme:dark;--theme-icon:"☀️"}
@@ -61,8 +70,12 @@
     .push{margin-left:auto}
     .dim{color:var(--fg-dim)}
     .small{font-size:var(--t-sm)}
-    .center{text-align:center}
+    .center{text-align:center;font-size:var(--t-base)}
     .gap-top{margin-top:var(--s3)}
+    .gap-top-sm{margin-top:var(--s2)}
+    .gap-top-lg{margin-top:var(--s4)}
+    .tight{margin:var(--s1) 0}
+    .narrow.wide{max-width:480px}
     .gap-bottom{margin-bottom:var(--s4)}
     .plain,.plain:hover{text-decoration:none;color:var(--fg)}
     .stamp{float:right}
@@ -77,14 +90,33 @@
     .price{color:var(--price);font-weight:600;white-space:nowrap}
     .price.stale{color:var(--fg-dim);font-weight:400}
     .cur{width:1.25em;height:1.25em;vertical-align:-0.3em}
-    .entry{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap}
-    .entry-main{flex:1;min-width:10rem}
-    .entry-actions{display:flex;gap:var(--s1);flex-wrap:wrap;align-items:center;width:100%;padding-left:2rem}
+    .tiles{list-style:none;padding:0;display:grid;grid-template-columns:repeat(6,1fr);margin-top:var(--s2)}
+    .tile{position:relative;display:flex;flex-direction:column;align-items:center;gap:var(--s1);padding:var(--s2);border-radius:var(--r-lg)}
+    .tile-icon{display:grid;place-items:center;width:96px;height:96px;border:2px solid var(--border);border-radius:12px;background:var(--bg-raised);overflow:hidden}
+    .tile .item-icon{width:100%;height:100%}
+    .tile:hover .tile-icon,.tile:focus-within .tile-icon{border-color:var(--accent)}
+    .tile .price{font-size:var(--t-md)}
+    .tile.purchased .tile-icon{opacity:.55}
+    .tname{display:none}
+    .pos{position:absolute;left:var(--s2);top:var(--s2);z-index:1;padding:0 var(--s2);border-radius:999px;background:var(--bg);color:var(--accent);font-size:.75rem;font-weight:700;font-variant-numeric:tabular-nums}
+    {#- The card stays in the page for screen readers: shown on hover or focus, clipped to a pixel otherwise. -#}
+    .tip{position:absolute;top:100%;left:0;z-index:10;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;text-align:left;font-size:var(--t-base)}
+    .tiles>:nth-child(6n+4) .tip,.tiles>:nth-child(6n+5) .tip,.tiles>:nth-child(6n) .tip{left:auto;right:0}
+    .tile:hover .tip,.tile:focus-within .tip,.tile.open .tip{width:20rem;max-width:calc(100vw - 2rem);height:auto;overflow:visible;clip-path:none;white-space:normal;padding:var(--s3);background:var(--bg-card);border:1px solid var(--accent);border-radius:var(--r-lg);box-shadow:0 10px 30px var(--shadow)}
+    .gu-mirror .tip,.gu-unselectable .tip,.drag-armed .tip{display:none!important}
+    .tip .entry-main>*{margin-top:var(--s1)}
+    .entry-actions{display:flex;gap:var(--s1);flex-wrap:wrap;align-items:center;margin-top:var(--s3)}
     .entry-actions>form{display:inline-flex;gap:var(--s1);flex-wrap:wrap}
-    .pos{color:var(--fg-dim);font-variant-numeric:tabular-nums;min-width:1.25rem;text-align:right}
     .purchased .entry-name{text-decoration:line-through;color:var(--purchased)}
-    .drag-handle{flex:none;width:64px;height:64px}
     .js .drag-handle{cursor:grab;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+    @media(max-width:800px){
+      .tiles{grid-template-columns:repeat(3,1fr)}
+      .tile-icon{width:88px;height:88px}
+      .tname{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--t-sm)}
+      .tile:hover .tip,.tile:focus-within .tip,.tile.open .tip{position:fixed;left:0;right:0;top:auto;bottom:0;width:auto;max-width:none;border-radius:var(--r-lg) var(--r-lg) 0 0;padding:var(--s4) var(--s4) var(--s5)}
+      .tiles>:nth-child(n) .tip{left:0;right:0}
+      .entry-actions .btn{padding:var(--s3) var(--s3);font-size:var(--t-base)}
+    }
     {#- Presses land on the handle, so the browser never drags the image itself. #}
     .js .drag-handle>*{pointer-events:none}
     details.edit{width:100%}

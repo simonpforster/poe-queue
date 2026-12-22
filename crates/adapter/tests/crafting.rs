@@ -210,7 +210,9 @@ async fn purchased_gem_entries_keep_their_image_and_price() {
         ("group page", full.as_str()),
         ("purchased page", page.as_str()),
     ] {
-        let purchased = &html[html.find(r#"<li class="entry purchased""#).expect(place)..];
+        let purchased = &html[html
+            .find(r#"<li class="entry tile purchased""#)
+            .expect(place)..];
         assert!(
             purchased.contains(r#"src="https://web.poecdn.com/gen/image/Spark.png""#),
             "{place} shows the gem's image: {purchased}"

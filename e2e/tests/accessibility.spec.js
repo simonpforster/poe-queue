@@ -1,5 +1,6 @@
 // WCAG AA contrast in both themes, labelled fields, and the theme toggle.
 const { test, expect } = require("@playwright/test");
+const { press } = require("../tiles");
 const { stubItemImages } = require("../item-images");
 
 test.describe.configure({ mode: "serial" });
@@ -66,7 +67,10 @@ const unlabelled = () =>
     .map((el) => el.outerHTML);
 
 async function openEverything() {
-  await page.evaluate(() => document.querySelectorAll("details").forEach((d) => { d.open = true; }));
+  await page.evaluate(() => {
+    document.querySelectorAll("details").forEach((d) => { d.open = true; });
+    document.querySelectorAll(".tile").forEach((t) => t.classList.add("open"));
+  });
 }
 
 test.beforeAll(async ({ browser }) => {
@@ -88,7 +92,7 @@ test.beforeAll(async ({ browser }) => {
   }
   await page.goto(groupUrl);
   await expect(page.locator("html.js")).toHaveCount(1);
-  await page.locator("#queue-list li.entry").first().getByRole("button", { name: "Purchased" }).click();
+  await press(page.locator("#queue-list li.entry").first(), "Purchased");
   await expect(page.locator("#purchased li.entry")).toHaveCount(1);
 });
 
@@ -120,7 +124,10 @@ test("every field has a label, also with two edit forms open", async () => {
   await expect(page.locator('#board textarea[name="notes"]')).toHaveCount(2);
   expect(await page.evaluate(unlabelled)).toEqual([]);
   // Each label leads to its own entry's field.
+  await page.evaluate(() => document.querySelectorAll(".tile.open").forEach((t) => t.classList.remove("open")));
   for (const list of ["#queue", "#staging"]) {
+    await page.evaluate(() => document.activeElement.blur());
+    await page.locator(`${list} li.entry`).first().hover();
     await page.locator(list).getByText("Notes", { exact: true }).click();
     await expect(page.locator(`${list} textarea[name="notes"]`)).toBeFocused();
   }

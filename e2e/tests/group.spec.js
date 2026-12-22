@@ -4,6 +4,7 @@
 // without JavaScript.
 // Steps build on each other, so they run in order.
 const { test, expect } = require("@playwright/test");
+const { press, openEdit } = require("../tiles");
 const { stubItemImages } = require("../item-images");
 
 test.describe.configure({ mode: "serial" });
@@ -45,12 +46,12 @@ const queueEntry = (page, i) => page.locator("#queue-list li.entry").nth(i);
 
 /** Drag `handle` by mouse, or by touch (press and hold first, or swipe with
  * `hold: false`), and drop it on
- * the lower part of `target` (so it lands after that entry). */
-async function dragTo(page, handle, target, { touch = false, hold = true } = {}) {
+ * the right half of `target` (so it lands after that entry). */
+async function dragTo(page, handle, target, { touch = false, hold = true, straight = false } = {}) {
   const hb = await handle.boundingBox();
   const tb = await target.boundingBox();
   const from = { x: hb.x + hb.width / 2, y: hb.y + hb.height / 2 };
-  const to = { x: tb.x + Math.min(tb.width / 2, 60), y: tb.y + tb.height * 0.8 };
+  const to = { x: straight ? from.x : tb.x + tb.width * 0.75, y: tb.y + tb.height * 0.8 };
   const at = (i) => ({ x: from.x + (to.x - from.x) * (i / 12), y: from.y + (to.y - from.y) * (i / 12) });
   if (!touch) {
     await page.mouse.move(from.x, from.y);
@@ -144,9 +145,9 @@ test("queueing from search updates the board in place", async () => {
 
 test("move down and move up reorder in place", async () => {
   const before = await queueNames(a);
-  await queueEntry(a, 0).getByRole("button", { name: "Move down" }).click();
+  await press(queueEntry(a, 0), "Move down");
   await expect(a.locator("#queue-list .entry-name").first()).toHaveText(before[1]);
-  await queueEntry(a, 1).getByRole("button", { name: "Move up" }).click();
+  await press(queueEntry(a, 1), "Move up");
   await expect(a.locator("#queue-list .entry-name")).toHaveText(before);
 });
 
@@ -168,7 +169,10 @@ test("drag-and-drop by the image reorders and saves", async () => {
   await a.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
   await a.mouse.down();
   for (let i = 1; i <= 12; i++) {
-    await a.mouse.move(hb.x + hb.width / 2, hb.y + (tb.y + tb.height * 0.8 - hb.y) * (i / 12));
+    await a.mouse.move(
+      hb.x + hb.width / 2 + (tb.x + 60 - hb.x - hb.width / 2) * (i / 12),
+      hb.y + (tb.y + tb.height * 0.8 - hb.y) * (i / 12),
+    );
   }
   await expect(a.locator(".gu-mirror")).toHaveCSS("cursor", "grabbing");
   await a.mouse.up();
@@ -185,7 +189,7 @@ test("drag-and-drop by the image reorders and saves", async () => {
 
 test("edit form loads when opened and saves in place", async () => {
   const entry = queueEntry(a, 0);
-  await entry.locator("details.edit summary").click();
+  await openEdit(entry);
   const notes = entry.locator('textarea[name="notes"]');
   await expect(notes).toBeVisible();
   await expect(entry.locator('input[name="custom_name"]')).toBeFocused();
@@ -197,24 +201,24 @@ test("edit form loads when opened and saves in place", async () => {
 
 test("purchase, to staging, add to queue and undo", async () => {
   const [first, second] = await queueNames(a);
-  await queueEntry(a, 0).getByRole("button", { name: "Purchased" }).click();
+  await press(queueEntry(a, 0), "Purchased");
   await expect(a.locator("#purchased")).toContainText(first);
-  await queueEntry(a, 0).getByRole("button", { name: "To staging" }).click();
+  await press(queueEntry(a, 0), "To staging");
   await expect(a.locator("#staging")).toContainText(second);
-  await a.locator("#staging li.entry").first().getByRole("button", { name: "Add to queue" }).click();
+  await press(a.locator("#staging li.entry").first(), "Add to queue");
   await expect(a.locator("#queue-list")).toContainText(second);
-  await a.locator("#purchased li.entry").first().getByRole("button", { name: "Undo" }).click();
+  await press(a.locator("#purchased li.entry").first(), "Undo");
   await expect(a.locator("#staging")).toContainText(first);
 });
 
 test("remove asks first: dismiss keeps the entry, accept removes it", async () => {
   const count = (await queueNames(a)).length;
   a.once("dialog", (d) => d.dismiss());
-  await queueEntry(a, 0).getByRole("button", { name: "Remove" }).click();
+  await press(queueEntry(a, 0), "Remove");
   await settle(a);
   await expect(a.locator("#queue-list li.entry")).toHaveCount(count);
   a.once("dialog", (d) => d.accept());
-  await queueEntry(a, 0).getByRole("button", { name: "Remove" }).click();
+  await press(queueEntry(a, 0), "Remove");
   await expect(a.locator("#queue-list li.entry")).toHaveCount(count - 1);
 });
 
@@ -222,7 +226,7 @@ test("only the 5 newest purchases are shown; Show all opens the history", async 
   for (let i = 1; i <= 7; i++) {
     await addCustom(a, `Rare ring ${i}`, "Add to queue");
     const row = a.locator("#queue-list li.entry", { hasText: `Rare ring ${i}` });
-    await row.getByRole("button", { name: "Purchased" }).click();
+    await press(row, "Purchased");
     await expect(a.locator("#purchased summary")).toContainText(`Purchased (${i})`);
   }
   await expect(a.locator("#purchased li.entry")).toHaveCount(5);
@@ -281,11 +285,14 @@ test("live: Alice sees Bob join, his item and the activity without reloading", a
 
 test("live: an open edit form survives an update", async () => {
   const entry = queueEntry(a, 0);
-  await entry.locator("details.edit summary").click();
+  await openEdit(entry);
   await expect(entry.locator('textarea[name="notes"]')).toBeVisible();
+  // The update waits while the pointer is on a tile, so look away first.
   await a.evaluate(() => document.activeElement.blur());
+  await a.mouse.move(0, 0);
   await addCustom(b, "Bob's boots", "Stage");
   await expect(a.locator("#staging")).toContainText("Bob's boots");
+  await queueEntry(a, 0).hover();
   await expect(queueEntry(a, 0).locator('textarea[name="notes"]')).toBeVisible();
 });
 
@@ -329,10 +336,12 @@ test("touch: a swipe on an image scrolls, and a hold without moving changes noth
   await b.waitForFunction(() => !!window.dragula);
   await settle(b);
   const before = await queueNames(b);
+  // The tile grids are short: make sure the page has room to scroll.
+  await b.evaluate(() => { document.body.style.paddingBottom = "2000px"; });
   await b.evaluate(() => window.scrollTo(0, document.querySelector("#queue").offsetTop - 10));
   const top = await b.evaluate(() => window.scrollY);
   const image = queueEntry(b, 1).locator(".item-icon");
-  await dragTo(b, image, b.locator("#queue h2"), { touch: true, hold: false });
+  await dragTo(b, image, b.locator("#queue h2"), { touch: true, hold: false, straight: true });
   await expect.poll(() => b.evaluate(() => window.scrollY)).toBeGreaterThan(top + 30);
   await b.waitForTimeout(600); // longer than the hold: it must not arm later
   await expect(b.locator(".drag-armed, .gu-mirror")).toHaveCount(0);
@@ -359,6 +368,8 @@ test("touch: a swipe on an image scrolls, and a hold without moving changes noth
 });
 
 test("hold and drag by touch: purchased back to staging undoes the purchase", async () => {
+  // Alice only watches: live updates wait while her pointer rests on a tile.
+  await a.mouse.move(0, 0);
   await jsReady(b);
   await b.waitForFunction(() => !!window.dragula);
   await settle(b);
@@ -378,7 +389,8 @@ test("hold and drag by touch: purchased back to staging undoes the purchase", as
 
 test("league: new groups start in the current softcore league; the owner switches it", async () => {
   const badge = (page) => page.locator('.badge[title="Prices are from this league"]');
-  const total = (page) => page.locator("#queue .row .price").first().textContent();
+  // An entry's price: the total is in divine orbs, which scale with the league too, so it can stay put.
+  const total = (page) => page.locator("#queue-list .price").first().textContent();
   await expect(badge(a)).toHaveText("E2E League");
   await expect(badge(b)).toHaveText("E2E League");
   const before = await total(a);
@@ -387,12 +399,22 @@ test("league: new groups start in the current softcore league; the owner switche
   await a.locator('form[action$="/league"]').getByRole("button", { name: "Save" }).click();
   await expect(badge(a)).toHaveText("Standard");
   await jsReady(a);
+  await a.mouse.move(0, 0); // the page reloaded under the pointer; live updates wait while it is on a tile
   // The stub prices Standard at a quarter of the challenge league.
-  expect(await total(a)).not.toBe(before);
+  await expect.poll(() => total(a)).not.toBe(before);
   // Bob's open page reloads for the new league.
   await expect(badge(b)).toHaveText("Standard");
   await jsReady(b);
   await expect(a.locator("#activity")).toContainText("changed the league");
+});
+
+test("live: an update waits while the pointer is on a tile", async () => {
+  await queueEntry(a, 0).hover();
+  await addCustom(b, "Bob's hat", "Stage");
+  await a.waitForTimeout(1500);
+  await expect(a.locator("#staging")).not.toContainText("Bob's hat");
+  await a.mouse.move(0, 0);
+  await expect(a.locator("#staging")).toContainText("Bob's hat");
 });
 
 test("phone layout has no horizontal overflow", async () => {
@@ -437,7 +459,7 @@ test.describe("without JavaScript", () => {
     await expect(n.locator("#queue-list .item-icon").first()).toHaveCSS("cursor", "auto");
     await expect(n.locator("[title='Drag to move']")).toHaveCount(0);
     const before = await queueNames(n);
-    await Promise.all([n.waitForURL(/#queue$/), queueEntry(n, 0).getByRole("button", { name: "Move down" }).click()]);
+    await Promise.all([n.waitForURL(/#queue$/), press(queueEntry(n, 0), "Move down")]);
     expect((await queueNames(n)).slice(0, 2)).toEqual([before[1], before[0]]);
   });
 
@@ -447,7 +469,7 @@ test.describe("without JavaScript", () => {
     await expect(n.locator("#activity")).toContainText("Bob");
     await n.goto(groupUrl);
     const entry = queueEntry(n, 0);
-    await entry.locator("details.edit summary").click();
+    await openEdit(entry);
     await Promise.all([n.waitForURL(/\/edit$/), entry.getByRole("link", { name: "Open the edit form" }).click()]);
     await n.fill('textarea[name="notes"]', "Edited without JS");
     await Promise.all([n.waitForURL(/#queue$/), n.getByRole("button", { name: "Save" }).click()]);

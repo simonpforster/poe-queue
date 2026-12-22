@@ -10,9 +10,13 @@
   {% if purchased.is_empty() %}
     <p class="dim">Nothing purchased yet.</p>
   {% else %}
-  <ul class="list">
+  <ul class="tiles">
     {% for e in purchased %}
-    <li class="entry purchased">{% call entry::main(e, false) %}{% endcall %}</li>
+    <li class="entry tile purchased" tabindex="0">
+      {% call entry::icon(e, false) %}{% endcall %}
+      <div class="tip">{% call entry::details(e) %}{% endcall %}</div>
+      {% call entry::cost(e) %}{% endcall %}
+    </li>
     {% endfor %}
   </ul>
   {% endif %}

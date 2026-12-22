@@ -393,7 +393,7 @@ async fn private_groups_are_hidden_and_public_ones_read_only() {
     }
 
     let board = app.add_entry(&alice, &group, "Alpha", false).await;
-    let handle = r#"<span class="drag-handle" aria-hidden="true"><svg class="item-icon""#;
+    let handle = r#"<span class="tile-icon drag-handle" aria-hidden="true"><svg class="item-icon""#;
     assert!(board.contains(handle), "members drag an entry by its icon");
 
     app.post(

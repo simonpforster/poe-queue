@@ -7,14 +7,14 @@
   <div class="card">
   {% if let Some(g) = group %}
     <p class="dim small flush">You've been invited to join</p>
-    <h1 class="flush">{{ g.name }}</h1>
+    <h1 class="tight">{{ g.name }}</h1>
     <p class="dim small">{{ g.member_count }} member{% if g.member_count != 1 %}s{% endif %}</p>
     {% include "partials/error.html" %}
     {% if user.is_some() %}
     <form method="post" action="{{ path }}">
       <button type="submit" class="btn btn-block" autofocus>Join group</button>
     </form>
-    <p class="center small gap-top"><a href="/dashboard">Not now</a></p>
+    <p class="center gap-top"><a href="/dashboard">Not now</a></p>
     {% else %}
     <p>Log in or create an account to join. You'll come straight back here.</p>
     <div class="row">
