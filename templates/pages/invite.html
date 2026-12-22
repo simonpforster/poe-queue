@@ -3,23 +3,23 @@
 {% import "partials/nav_user.html" as nav %}
 {% block nav_user %}{% if let Some(u) = user %}{% call nav::signed_in(u.display_name) %}{% endcall %}{% endif %}{% endblock %}
 {% block content %}
-<div style="max-width:400px;margin:2rem auto">
+<div class="narrow">
   <div class="card">
   {% if let Some(g) = group %}
-    <p class="dim small" style="margin:0">You've been invited to join</p>
-    <h1 style="margin:0.25rem 0">{{ g.name }}</h1>
+    <p class="dim small flush">You've been invited to join</p>
+    <h1 class="flush">{{ g.name }}</h1>
     <p class="dim small">{{ g.member_count }} member{% if g.member_count != 1 %}s{% endif %}</p>
     {% include "partials/error.html" %}
     {% if user.is_some() %}
     <form method="post" action="{{ path }}">
-      <button type="submit" class="btn" style="width:100%;justify-content:center" autofocus>Join group</button>
+      <button type="submit" class="btn btn-block" autofocus>Join group</button>
     </form>
-    <p style="margin-top:0.75rem;text-align:center;font-size:0.875rem"><a href="/dashboard">Not now</a></p>
+    <p class="center small gap-top"><a href="/dashboard">Not now</a></p>
     {% else %}
     <p>Log in or create an account to join. You'll come straight back here.</p>
     <div class="row">
-      <a href="/login?next={{ path }}" class="btn" style="flex:1;justify-content:center">Log in</a>
-      <a href="/register?next={{ path }}" class="btn btn-secondary" style="flex:1;justify-content:center">Register</a>
+      <a href="/login?next={{ path }}" class="btn grow">Log in</a>
+      <a href="/register?next={{ path }}" class="btn btn-secondary grow">Register</a>
     </div>
     {% endif %}
   {% else %}

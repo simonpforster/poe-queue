@@ -4,8 +4,8 @@
 {% block nav_user %}{% call nav::or_login(user) %}{% endcall %}{% endblock %}
 {% import "partials/leagues.html" as leagues %}
 {% block content %}
-<div class="row" style="margin-bottom:1rem" data-live="/groups/{{ id }}/ws">
-  <h1 style="margin:0">{{ name }}</h1>
+<div class="row gap-bottom" data-live="/groups/{{ id }}/ws">
+  <h1 class="flush">{{ name }}</h1>
   <span class="badge">{% if is_public %}public{% else %}private{% endif %}</span>
   <span class="badge" title="Prices are from this league">{{ league }}</span>
   <span class="badge" id="live-status" hidden>offline</span>
@@ -26,7 +26,7 @@
   <h2>Add item</h2>
   <form method="get" action="/groups/{{ id }}#add" class="row" role="search">
     <input type="search" name="q" value="{{ add_query }}" placeholder="Search items, e.g. Headhunter" aria-label="Search items to add"
-      autocomplete="off" style="flex:1"
+      autocomplete="off" class="grow"
       fx-action="/groups/{{ id }}" fx-trigger="input" fx-target="#add-results" fx-swap="innerHTML" fx-latest>
     <button type="submit" class="btn">Search</button>
   </form>
@@ -52,26 +52,26 @@
 <div class="card">
   <h2>Settings</h2>
   <form method="post" action="/groups/{{ id }}/visibility" class="row form-group">
-    <label for="visibility" style="margin:0">Visibility</label>
-    <select id="visibility" name="visibility" style="width:auto">
+    <label for="visibility">Visibility</label>
+    <select id="visibility" name="visibility" class="auto">
       <option value="private"{% if !is_public %} selected{% endif %}>Private &mdash; members only</option>
       <option value="public"{% if is_public %} selected{% endif %}>Public &mdash; anyone can view</option>
     </select>
     <button type="submit" class="btn btn-sm">Save</button>
   </form>
   <form method="post" action="/groups/{{ id }}/league" class="row form-group">
-    <label for="league" style="margin:0">League</label>
+    <label for="league">League</label>
     {% call leagues::select(leagues, league, "", "") %}{% endcall %}
     <button type="submit" class="btn btn-sm">Save</button>
   </form>
   <form method="post" action="/groups/{{ id }}/delete" data-confirm="Delete this group and all its data? This cannot be undone.">
-    <button type="submit" class="btn btn-sm">Delete group</button>
+    <button type="submit" class="btn btn-danger btn-sm">Delete group</button>
   </form>
 </div>
 {% endif %}
 
 {% if can_modify %}
-<form method="post" action="/groups/{{ id }}/leave" style="margin-bottom:1rem" data-confirm="Leave this group?">
+<form method="post" action="/groups/{{ id }}/leave" class="gap-bottom" data-confirm="Leave this group?">
   <button type="submit" class="btn btn-secondary btn-sm">Leave group</button>
 </form>
 {% endif %}

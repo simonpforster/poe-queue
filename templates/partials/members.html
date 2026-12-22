@@ -7,7 +7,7 @@
       {% if m.is_owner %}<span class="badge">owner</span>{% endif %}
       {% if is_owner && !m.is_self %}
       <form method="post" action="/groups/{{ id }}/members/{{ m.user_id }}/kick" class="inline push" data-confirm="Remove this member from the group?">
-        <button type="submit" class="btn btn-secondary btn-sm">Kick</button>
+        <button type="submit" class="btn btn-danger btn-sm">Kick</button>
       </form>
       {% endif %}
     </li>

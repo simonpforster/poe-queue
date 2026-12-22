@@ -1,7 +1,7 @@
 {%- macro row(a) -%}
 <li>
   <strong>{{ a.actor_name }}</strong> {{ a.label }}{% if let Some(d) = a.details %} <span class="dim">&middot; {{ d }}</span>{% endif %}
-  <time class="dim small" datetime="{{ a.timestamp }}" style="float:right">{{ a.display_time }}</time>
+  <time class="dim small stamp" datetime="{{ a.timestamp }}">{{ a.display_time }}</time>
 </li>
 {%- endmacro -%}
 <div class="card" id="activity">

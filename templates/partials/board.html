@@ -5,7 +5,7 @@
 {%- endmacro -%}
 
 {%- macro act(url, action, label) -%}
-<button formaction="{{ url }}/{{ action }}" class="btn btn-secondary btn-sm"{% if action == "remove" %} data-confirm="Remove this item?"{% endif %}>{{ label }}</button>
+<button formaction="{{ url }}/{{ action }}" class="btn {% if action == "remove" %}btn-danger{% else %}btn-secondary{% endif %} btn-sm"{% if action == "remove" %} data-confirm="Remove this item?"{% endif %}>{{ label }}</button>
 {%- endmacro -%}
 
 {%- import "partials/entry.html" as entry -%}
@@ -31,7 +31,7 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
 
 <section class="card" id="queue">
   <div class="row">
-    <h2 style="margin:0">Queue ({{ board.queued.len() }})</h2>
+    <h2 class="flush">Queue ({{ board.queued.len() }})</h2>
     {% if let Some(t) = board.total %}<span class="push small dim">Total <span class="price">{% call price::amount(t) %}{% endcall %}</span>{% if board.unpriced > 0 %} + {{ board.unpriced }} unpriced{% endif %}</span>{% endif %}
   </div>
   {% if board.queued.is_empty() %}
@@ -88,7 +88,7 @@ data-list="{{ status }}"{% if can_modify %} data-sortable{% endif %}
 {% if board.purchased_count > 0 || board.can_modify %}
 <section class="card" id="purchased">
   <details data-keep="purchased"{% if board.purchased_count <= 5 %} open{% endif %}>
-    <summary><h2 style="display:inline">Purchased ({{ board.purchased_count }})</h2></summary>
+    <summary><h2>Purchased ({{ board.purchased_count }})</h2></summary>
     {% if board.purchased_count == 0 %}<p class="dim">Nothing purchased yet.</p>{% endif %}
     <ul class="list" id="purchased-list" {% call list_attrs(board.can_modify, "purchased") %}{% endcall %}>
       {% for e in board.purchased %}

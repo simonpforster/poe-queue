@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Register - poe-queue{% endblock %}
 {% block content %}
-<div style="max-width:400px;margin:2rem auto">
+<div class="narrow">
   <div class="card">
     <h1>Register</h1>
     {% if next.is_some() %}<p class="dim small">Log in or register to accept your group invite.</p>{% endif %}
@@ -20,9 +20,9 @@
         <label for="password">Password</label>
         <input type="password" id="password" name="password" required minlength="8" autocomplete="new-password">
       </div>
-      <button type="submit" class="btn" style="width:100%;justify-content:center">Register</button>
+      <button type="submit" class="btn btn-block">Register</button>
     </form>
-    <p style="margin-top:0.75rem;text-align:center;font-size:0.875rem">
+    <p class="center small gap-top">
       Already have an account? <a href="/login{% if let Some(n) = next %}?next={{ n }}{% endif %}">Login</a>
     </p>
   </div>
