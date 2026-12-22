@@ -59,6 +59,7 @@ pub fn config(database_url: &str) -> AppConfig {
         trade_url: "http://127.0.0.1:1".into(),
         trade_contact: None,
         trade_min_interval: Duration::from_secs(1),
+        trade_rate_margin: 10,
     }
 }
 

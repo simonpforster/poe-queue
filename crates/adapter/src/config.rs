@@ -1,8 +1,10 @@
 use std::time::Duration;
 
-use crate::outbound::trade::DEFAULT_MIN_REQUEST_INTERVAL;
+use crate::outbound::trade::{DEFAULT_MIN_REQUEST_INTERVAL, DEFAULT_RATE_MARGIN_PERCENT};
 
 const DEFAULT_REFRESH_MINUTES: u64 = 30;
+/// The most of a trade rate-limit window `TRADE_RATE_MARGIN` can keep free.
+const MAX_RATE_MARGIN_PERCENT: u8 = 50;
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -30,6 +32,9 @@ pub struct AppConfig {
     /// Shortest pause between two requests to the trade site, which locks out
     /// clients that go faster. Only lowered against a stand-in site.
     pub trade_min_interval: Duration,
+    /// Percentage of each trade rate-limit window kept free, and never fewer
+    /// than one request (ADR 0015).
+    pub trade_rate_margin: u8,
 }
 
 impl AppConfig {
@@ -118,6 +123,18 @@ impl AppConfig {
                     )
                 })?),
                 None => DEFAULT_MIN_REQUEST_INTERVAL,
+            },
+            trade_rate_margin: match set("TRADE_RATE_MARGIN") {
+                Some(p) => p
+                    .parse()
+                    .ok()
+                    .filter(|p| *p <= MAX_RATE_MARGIN_PERCENT)
+                    .ok_or_else(|| {
+                        format!(
+                            "TRADE_RATE_MARGIN must be a whole percentage up to {MAX_RATE_MARGIN_PERCENT}, got {p:?}"
+                        )
+                    })?,
+                None => DEFAULT_RATE_MARGIN_PERCENT,
             },
         })
     }
@@ -291,6 +308,17 @@ mod tests {
             config(&[]).unwrap().trade_min_interval,
             Duration::from_secs(1)
         );
+    }
+
+    #[test]
+    fn trade_rate_margin_is_a_percentage_with_a_default() {
+        let margin = |v| config(&[("TRADE_RATE_MARGIN", v)]).map(|c| c.trade_rate_margin);
+        assert_eq!(margin("0"), Ok(0));
+        assert_eq!(margin("25"), Ok(25));
+        for bad in ["-1", "51", "half", "2.5"] {
+            assert!(margin(bad).is_err(), "{bad}");
+        }
+        assert_eq!(config(&[]).unwrap().trade_rate_margin, 10);
     }
 
     #[test]

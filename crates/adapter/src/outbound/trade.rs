@@ -2,8 +2,9 @@
 //! finds listings, `GET /api/trade2/fetch` reads the cheapest ones.
 //!
 //! The site's rate limits are strict and it locks out clients that exceed
-//! them, so every response's `X-Rate-Limit-*` headers are read and, once a
-//! window is full, further requests are refused here without being sent.
+//! them, so every response's `X-Rate-Limit-*` headers are read and requests
+//! are spaced to stay inside every window (ADR 0015), or refused here without
+//! being sent when the wait is long.
 //! Gem names are case-sensitive on the site; the list of gem names
 //! (`/api/trade2/data/items`) is loaded once a day to match names ignoring case.
 //!
@@ -14,11 +15,12 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use reqwest::StatusCode;
 use tokio::sync::{Mutex, OnceCell};
+use tokio::time::Instant;
 
 use poe_queue_application::port::outbound::trade::{
     GemListings, SearchListings, TradeError, TradeSearch,
@@ -35,7 +37,7 @@ mod limits;
 mod listings;
 
 use codec::{decode_search_id, instant_buyout_query, query_category, search_query};
-use limits::{retry_after, wait_for_limits};
+use limits::{DEFAULT_RETRY, RateLimiter};
 use listings::{FetchResult, ItemData, SearchResult};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -46,8 +48,11 @@ const GEM_NAMES_FOR: Duration = Duration::from_hours(24);
 const GEM_NAMES_RETRY: Duration = Duration::from_secs(30);
 /// The fetch endpoint takes at most 10 ids.
 const FETCH_LISTINGS: usize = 10;
-/// Default wait after a 429 without `Retry-After`.
-const DEFAULT_RETRY: Duration = Duration::from_secs(60);
+/// The longest a request waits for a rate-limit window to clear; past that it
+/// is refused with the wait, rather than holding its caller.
+const MAX_INLINE_WAIT: Duration = Duration::from_secs(15);
+/// The default share of every rate-limit window kept free (ADR 0015).
+pub const DEFAULT_RATE_MARGIN_PERCENT: u8 = 10;
 /// Decoded search ids kept for `link_category`. Ids come from users, so the
 /// cache is emptied when full rather than grown.
 const MAX_CATEGORIES: usize = 2048;
@@ -66,7 +71,7 @@ pub struct PoeTradeClient {
     /// Every request goes through one queue: at least this long between any two.
     min_interval: Duration,
     last_request: Mutex<Option<Instant>>,
-    blocked_until: Mutex<HashMap<Endpoint, Instant>>,
+    limiter: std::sync::Mutex<RateLimiter>,
     /// The current load of the gem names, shared by every lookup that needs
     /// it. Replaced once its outcome expires.
     gem_names: std::sync::Mutex<Arc<OnceCell<GemNames>>>,
@@ -92,6 +97,7 @@ impl PoeTradeClient {
         base_url: &str,
         contact: Option<&str>,
         min_interval: Duration,
+        rate_margin_percent: u8,
     ) -> Result<Self, TradeError> {
         let mut agent = concat!("poe-queue/", env!("CARGO_PKG_VERSION")).to_string();
         if let Some(c) = contact {
@@ -107,28 +113,30 @@ impl PoeTradeClient {
             base_url: base_url.trim_end_matches('/').to_string(),
             min_interval,
             last_request: Mutex::new(None),
-            blocked_until: Mutex::new(HashMap::new()),
+            limiter: std::sync::Mutex::new(RateLimiter::new(rate_margin_percent)),
             gem_names: std::sync::Mutex::default(),
             categories: std::sync::Mutex::default(),
         })
     }
 
-    /// Send a request unless its endpoint is at the limit; record the limits
+    /// Send a request once the advertised limits leave room for it, or refuse
+    /// it when that is further off than `MAX_INLINE_WAIT`; record the limits
     /// the response reports.
     async fn send(
         &self,
         endpoint: Endpoint,
         request: reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, TradeError> {
-        if let Some(until) = self.blocked_until.lock().await.get(&endpoint) {
-            let left = until.saturating_duration_since(Instant::now());
-            if !left.is_zero() {
-                return Err(TradeError::RateLimited {
-                    retry_after_secs: left.as_secs().max(1),
-                });
-            }
+        let limiter = || self.limiter.lock().unwrap_or_else(PoisonError::into_inner);
+        let refused = |wait: Duration| TradeError::RateLimited {
+            retry_after_secs: wait.as_secs().max(1),
+        };
+        let wait = limiter().delay(endpoint, Instant::now());
+        if wait > MAX_INLINE_WAIT {
+            return Err(refused(wait));
         }
-        {
+        let sent_at = {
+            // One at a time, so requests start in the order they arrived.
             let mut last = self.last_request.lock().await;
             if let Some(at) = *last {
                 let wait = self.min_interval.saturating_sub(at.elapsed());
@@ -136,31 +144,35 @@ impl PoeTradeClient {
                     tokio::time::sleep(wait).await;
                 }
             }
-            *last = Some(Instant::now());
-        }
+            let start = limiter()
+                .reserve(endpoint, Instant::now(), MAX_INLINE_WAIT)
+                .map_err(refused)?;
+            tokio::time::sleep_until(start).await;
+            let sent_at = Instant::now();
+            *last = Some(sent_at);
+            sent_at
+        };
         let response = request
             .send()
             .await
             .map_err(|e| TradeError::Unavailable(e.to_string()))?;
-        let wait = if response.status() == StatusCode::TOO_MANY_REQUESTS {
-            Some(retry_after(response.headers()).unwrap_or(DEFAULT_RETRY))
-        } else {
-            wait_for_limits(response.headers())
-        };
-        if let Some(wait) = wait {
+        let too_many = response.status() == StatusCode::TOO_MANY_REQUESTS;
+        let pause = limiter().observe(
+            endpoint,
+            sent_at,
+            Instant::now(),
+            too_many,
+            response.headers(),
+        );
+        if let Some(pause) = pause {
             tracing::info!(
                 ?endpoint,
-                secs = wait.as_secs(),
+                secs = pause.as_secs(),
                 "trade rate limit reached; pausing"
             );
-            if let Some(until) = Instant::now().checked_add(wait) {
-                self.blocked_until.lock().await.insert(endpoint, until);
-            }
         }
-        if response.status() == StatusCode::TOO_MANY_REQUESTS {
-            return Err(TradeError::RateLimited {
-                retry_after_secs: wait.unwrap_or(DEFAULT_RETRY).as_secs(),
-            });
+        if too_many {
+            return Err(refused(pause.unwrap_or(DEFAULT_RETRY)));
         }
         Ok(response)
     }
@@ -326,6 +338,8 @@ async fn json_body<T: serde::de::DeserializeOwned>(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::codec::DIVINE_ORB_SEARCH;
     use super::*;
 
@@ -343,7 +357,7 @@ mod tests {
             }
         });
         let gap = Duration::from_millis(300);
-        let client = PoeTradeClient::new(&base, None, gap).unwrap();
+        let client = PoeTradeClient::new(&base, None, gap, DEFAULT_RATE_MARGIN_PERCENT).unwrap();
         let started = Instant::now();
         for _ in 0..3 {
             client
@@ -354,10 +368,81 @@ mod tests {
         assert!(started.elapsed() >= gap * 2, "{:?}", started.elapsed());
     }
 
+    /// A site that answers 200 with these rate-limit headers and counts the
+    /// requests it gets.
+    async fn limited_site(limit: &'static str, state: &'static str) -> (String, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let seen = hits.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                seen.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0; 1024];
+                let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\
+                     x-rate-limit-policy: test\r\nx-rate-limit-rules: Ip\r\n\
+                     x-rate-limit-ip: {limit}\r\nx-rate-limit-ip-state: {state}\r\n\r\n"
+                );
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, reply.as_bytes()).await;
+            }
+        });
+        (base, hits)
+    }
+
+    #[tokio::test]
+    async fn requests_wait_for_the_window_to_have_room() {
+        let (base, hits) = limited_site("2:1:60", "1:1:0").await;
+        let client =
+            PoeTradeClient::new(&base, None, Duration::ZERO, DEFAULT_RATE_MARGIN_PERCENT).unwrap();
+        let started = Instant::now();
+        for _ in 0..3 {
+            client
+                .send(Endpoint::Search, client.http.get(&base))
+                .await
+                .unwrap();
+        }
+        // Two per second with one kept free: each request waits for the last
+        // one's window to pass.
+        assert!(
+            started.elapsed() >= Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_long_wait_is_refused_without_sending() {
+        let (base, hits) = limited_site("2:60:60", "2:60:0").await;
+        let client =
+            PoeTradeClient::new(&base, None, Duration::ZERO, DEFAULT_RATE_MARGIN_PERCENT).unwrap();
+        client
+            .send(Endpoint::Search, client.http.get(&base))
+            .await
+            .unwrap();
+        let refused = client
+            .send(Endpoint::Search, client.http.get(&base))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(refused, TradeError::RateLimited { retry_after_secs } if (58..=60).contains(&retry_after_secs)),
+            "{refused:?}"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn link_categories_are_decoded_once_and_the_cache_stays_small() {
-        let client =
-            PoeTradeClient::new("http://trade.test", None, DEFAULT_MIN_REQUEST_INTERVAL).unwrap();
+        let client = PoeTradeClient::new(
+            "http://trade.test",
+            None,
+            DEFAULT_MIN_REQUEST_INTERVAL,
+            DEFAULT_RATE_MARGIN_PERCENT,
+        )
+        .unwrap();
         let url =
             format!("https://www.pathofexile.com/trade2/search/poe2/Standard/{DIVINE_ORB_SEARCH}");
         let link = TradeSearchLink::parse(&url).unwrap();
