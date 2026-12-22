@@ -10,6 +10,10 @@
   var status = document.getElementById("live-status");
   var socket = null, attempt = 0, retryTimer = null, offlineTimer = null;
   var pending = null, flushTimer = null;
+  // fixi requests between sending and swapping in their response. A response
+  // is rendered before any push that follows it but can land after it, and
+  // would swap the older board over the newer one.
+  var inflight = new Set();
 
   function connect(){
     clearTimeout(retryTimer);
@@ -37,6 +41,7 @@
   // Swapping now would lose what the user is doing: typing, an unsaved edit,
   // or a drag in progress. Wait and apply the latest update afterwards.
   function busy(targets){
+    if (inflight.size) return true;
     if (document.querySelector(".gu-mirror,.drag-armed")) return true;
     var active = document.activeElement;
     return targets.some(function(t){
@@ -77,6 +82,17 @@
     document.dispatchEvent(new Event("live:swapped"));
   }
 
+  function settled(cfg){
+    if (inflight.delete(cfg)) flush();
+  }
+  document.addEventListener("fx:before", function(e){ inflight.add(e.detail.cfg); });
+  document.addEventListener("fx:swapped", function(e){ settled(e.detail.cfg); });
+  // No swap follows a failed or cancelled request; a swap that does follow
+  // is a microtask away, or a view transition.
+  document.addEventListener("fx:finally", function(e){
+    var cfg = e.detail.cfg;
+    setTimeout(function(){ settled(cfg); }, 2000);
+  });
   document.addEventListener("focusout", function(){ setTimeout(flush, 0); });
   // Reconnect at once when the network or a page from the back/forward cache returns.
   window.addEventListener("online", function(){ attempt = 0; connect(); });
