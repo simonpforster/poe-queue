@@ -22,7 +22,9 @@ async fn main() {
     // Colours only on a terminal: log collectors such as Cloud Logging would
     // show the escape codes.
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::from_default_env())
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
         .with_ansi(std::io::stdout().is_terminal())
         .init();
 
@@ -34,8 +36,11 @@ async fn main() {
         }
     };
 
-    // Ensure data directory exists for SQLite
-    std::fs::create_dir_all("data").ok();
+    if let Some(dir) = config.database_dir() {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            tracing::warn!("could not create {}: {e}", dir.display());
+        }
+    }
 
     let pool = connect_database(&config.database_url)
         .await

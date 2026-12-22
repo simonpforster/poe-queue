@@ -72,6 +72,7 @@ fn assert_security_headers(headers: &HeaderMap, what: &str) {
     };
     assert_eq!(get("x-content-type-options"), "nosniff", "{what}");
     assert_eq!(get("x-frame-options"), "DENY", "{what}");
+    assert!(get("permissions-policy").contains("camera=()"), "{what}");
     assert_eq!(
         get("referrer-policy"),
         "strict-origin-when-cross-origin",
@@ -102,6 +103,20 @@ async fn every_response_has_security_headers() {
         assert_eq!(res.status(), status, "{path}");
         assert_security_headers(res.headers(), path);
     }
+}
+
+#[tokio::test]
+async fn hsts_is_sent_only_when_cookies_are_secure() {
+    let plain = spawn().await;
+    let res = plain.get("/login", None).await;
+    assert!(!res.headers().contains_key("strict-transport-security"));
+
+    let secure = support::spawn_with(|c| c.cookie_secure = true).await;
+    let res = secure.get("/login", None).await;
+    assert_eq!(
+        res.headers()["strict-transport-security"],
+        "max-age=31536000; includeSubDomains"
+    );
 }
 
 #[tokio::test]
