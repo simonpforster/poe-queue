@@ -8,6 +8,7 @@ test.describe.configure({ mode: "serial" });
 /** @type {import('@playwright/test').Page} */ let phone;
 /** @type {import('@playwright/test').Page} */ let other;
 let url;
+let desk;
 
 test.beforeAll(async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 420, height: 860 }, isMobile: true, hasTouch: true });
@@ -33,10 +34,12 @@ test.beforeAll(async ({ browser }) => {
 
   // A second member's session adds items while the sheet is open.
   const cookies = await context.cookies();
-  const desk = await browser.newContext();
+  desk = await browser.newContext();
   await desk.addCookies(cookies);
   other = await desk.newPage();
 });
+
+test.afterAll(() => desk.close());
 
 const tile = (name) => phone.locator("#queue-list li.entry").filter({ hasText: name });
 const sheet = (name) => tile(name).getByRole("button", { name: "Purchased" });

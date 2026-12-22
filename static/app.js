@@ -73,7 +73,11 @@
     function release(){
       clearTimeout(timer);
       timer = null;
-      if (armed) armed.classList.remove("drag-armed");
+      if (armed) {
+        armed.classList.remove("drag-armed");
+        // The click after the hold, if any, comes at once; a drag has none.
+        setTimeout(function(){ holdFired = false; }, 600);
+      }
       armed = null;
     }
     function mouse(type){
@@ -193,12 +197,16 @@
   function closeCards(except){
     document.querySelectorAll(".tile.open").forEach(function(t){ if (t !== except) t.classList.remove("open"); });
   }
+  // iOS Safari sends no click for a tap on a plain element, so closing by a tap elsewhere uses pointerdown.
+  document.addEventListener("pointerdown", function(e){
+    if (!e.target.closest(".tile")) closeCards();
+  });
   document.addEventListener("click", function(e){
     if (holdFired) { holdFired = false; return; }
     var tile = e.target.closest(".tile");
     if (e.target.closest(".tip-close")) { closeCards(); e.preventDefault(); return; }
     if (!tile) { closeCards(); return; }
-    if (e.target.closest(".tip") || !matchMedia("(hover:none)").matches) return;
+    if (e.target.closest(".tip") || !(e.pointerType === "touch" || matchMedia("(hover:none)").matches)) return;
     closeCards(tile);
     tile.classList.toggle("open");
   });
