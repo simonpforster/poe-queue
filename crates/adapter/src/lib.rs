@@ -124,6 +124,7 @@ impl Outbound {
                 &config.trade_url,
                 config.trade_contact.as_deref(),
                 config.trade_min_interval,
+                config.trade_rate_margin,
             )?),
         })
     }

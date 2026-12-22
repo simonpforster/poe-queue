@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use poe_queue_domain::item::icon::ItemIcon;
 
+use super::limits::retry_after;
 use super::*;
 
 fn gzip_id(bytes: &[u8]) -> String {
@@ -133,7 +134,10 @@ proptest! {
         ] {
             h.insert(k, v.parse().unwrap());
         }
-        let _ = (wait_for_limits(&h), retry_after(&h));
+        let now = Instant::now();
+        let mut limiter = RateLimiter::new(10);
+        let _ = (limiter.observe(Endpoint::Search, now, now, false, &h), retry_after(&h));
+        let _ = limiter.delay(Endpoint::Search, now);
     }
 
     #[test]

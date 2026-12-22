@@ -67,7 +67,7 @@ const listingIcon = (type) => `https://web.poecdn.com/gen/image/${encodeURICompo
 const linkSearches = new Map();
 const RATE_LIMIT = {
   "x-rate-limit-rules": "Ip",
-  "x-rate-limit-ip": "5:10:60",
+  "x-rate-limit-ip": "100:10:60",
   "x-rate-limit-ip-state": "1:10:0",
 };
 const items = [
