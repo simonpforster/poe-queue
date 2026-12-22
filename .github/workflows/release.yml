@@ -17,6 +17,12 @@ permissions:
   pull-requests: write
   packages: write
 
+# Two quick merges mustn't run release-please at once: it could race on the
+# release PR or the tag.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   release:
     name: Release Please
