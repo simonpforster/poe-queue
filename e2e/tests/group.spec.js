@@ -124,7 +124,10 @@ test.afterAll(() => {
 
 test.afterEach(async () => {
   // A drawer left open would cover the rails for the next test.
-  if (await a.locator("html[data-menu=open]").count()) await a.keyboard.press("Escape");
+  if (await a.locator("html[data-menu=open]").count()) {
+    await a.keyboard.press("Escape");
+    await expect(a.locator("#group")).toBeHidden();
+  }
 });
 
 test("activity log is deferred and loads after first paint", async ({ request }) => {

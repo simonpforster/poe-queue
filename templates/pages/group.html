@@ -6,7 +6,7 @@
 <div class="nav-search">
   <form method="get" action="/groups/{{ id }}#add" role="search">
     <input type="search" name="q" value="{{ add_query }}" placeholder="Add item: search, e.g. Headhunter" aria-label="Search items to add"
-      autocomplete="off"
+      autocomplete="off" aria-controls="add"
       fx-action="/groups/{{ id }}" fx-trigger="input" fx-target="#add-results" fx-swap="innerHTML" fx-latest>
   </form>
   <div id="add" class="dropdown">
@@ -49,7 +49,7 @@
 
 
 <aside id="group" tabindex="-1" aria-label="Group">
-<div class="row"><h2 class="flush">Group</h2><button type="button" class="btn btn-secondary btn-sm push menu-close">Close</button></div>
+<div class="row"><h2 class="flush">Group</h2></div>
 {% include "partials/invite.html" %}
 
 {% include "partials/members.html" %}
