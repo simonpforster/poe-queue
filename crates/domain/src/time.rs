@@ -5,30 +5,63 @@
 //! fraction having 0, 3, 6 or 9 digits (the shortest that is exact).
 //! A `Z` suffix would sort differently from `+00:00`.
 
-use chrono::{DateTime, NaiveDateTime, Utc};
-use thiserror::Error;
+use std::fmt::Write as _;
 
-pub type Timestamp = DateTime<Utc>;
-pub type Duration = chrono::Duration;
+use thiserror::Error;
+use time::format_description::well_known::Rfc3339;
+use time::macros::format_description;
+use time::{OffsetDateTime, PrimitiveDateTime, UtcOffset};
+
+pub type Timestamp = OffsetDateTime;
+pub type Duration = time::Duration;
 
 #[derive(Debug, Error)]
 #[error("{0}")]
 pub struct ParseTimestampError(String);
 
 pub fn now() -> Timestamp {
-    Utc::now()
+    OffsetDateTime::now_utc()
 }
 
 pub fn to_db_string(ts: Timestamp) -> String {
-    ts.to_rfc3339()
+    let ts = ts.to_offset(UtcOffset::UTC);
+    let mut out = ts
+        .format(format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second]"
+        ))
+        .expect("a UTC timestamp always formats");
+    let nanos = ts.nanosecond();
+    let _ = match nanos {
+        0 => Ok(()),
+        n if n % 1_000_000 == 0 => write!(out, ".{:03}", n / 1_000_000),
+        n if n % 1_000 == 0 => write!(out, ".{:06}", n / 1_000),
+        n => write!(out, ".{n:09}"),
+    };
+    out.push_str("+00:00");
+    out
+}
+
+/// The audit log's human-readable form, in UTC.
+pub fn to_display_string(ts: Timestamp) -> String {
+    ts.to_offset(UtcOffset::UTC)
+        .format(format_description!(
+            "[year]-[month]-[day] [hour]:[minute] UTC"
+        ))
+        .expect("a UTC timestamp always formats")
 }
 
 /// Accepts RFC 3339 with any offset, and SQLite's `datetime('now')` default
 /// (`YYYY-MM-DD HH:MM:SS`, UTC).
 pub fn parse_db_string(s: &str) -> Result<Timestamp, ParseTimestampError> {
-    DateTime::parse_from_rfc3339(s)
-        .map(|d| d.with_timezone(&Utc))
-        .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").map(|n| n.and_utc()))
+    OffsetDateTime::parse(s, &Rfc3339)
+        .map(|d| d.to_offset(UtcOffset::UTC))
+        .or_else(|_| {
+            PrimitiveDateTime::parse(
+                s,
+                format_description!("[year]-[month]-[day] [hour]:[minute]:[second]"),
+            )
+            .map(PrimitiveDateTime::assume_utc)
+        })
         .map_err(|e| ParseTimestampError(e.to_string()))
 }
 
@@ -37,7 +70,10 @@ mod tests {
     use super::*;
 
     fn at(secs: i64, nanos: u32) -> Timestamp {
-        DateTime::from_timestamp(secs, nanos).unwrap()
+        OffsetDateTime::from_unix_timestamp(secs)
+            .unwrap()
+            .replace_nanosecond(nanos)
+            .unwrap()
     }
 
     // 2026-01-02T03:04:05Z
@@ -121,5 +157,10 @@ mod tests {
         assert_eq!(ts - Duration::minutes(15), at(T - 900, 0));
         assert_eq!(ts + Duration::days(1), at(T + 86_400, 0));
         assert_eq!(ts - (ts - Duration::minutes(5)), Duration::minutes(5));
+    }
+
+    #[test]
+    fn displays_minutes_in_utc() {
+        assert_eq!(to_display_string(at(T, 999)), "2026-01-02 03:04 UTC");
     }
 }

@@ -9,7 +9,7 @@ use poe_queue_application::port::inbound::league::QueryLeagues;
 use poe_queue_domain::audit::value::AuditAction;
 use poe_queue_domain::group::value::{Role, Visibility};
 use poe_queue_domain::league::League;
-use poe_queue_domain::time::to_db_string;
+use poe_queue_domain::time::{to_db_string, to_display_string};
 use poe_queue_domain::user::value::UserId;
 
 use super::error::AppError;
@@ -282,7 +282,7 @@ pub(crate) fn audit_rows(audit: Vec<AuditView>) -> Vec<AuditRow> {
             label: audit_label(a.action),
             details: a.details,
             timestamp: to_db_string(a.created_at),
-            display_time: a.created_at.format("%Y-%m-%d %H:%M UTC").to_string(),
+            display_time: to_display_string(a.created_at),
         })
         .collect()
 }

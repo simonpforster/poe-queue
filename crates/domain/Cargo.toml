@@ -8,7 +8,7 @@ publish.workspace = true
 [dependencies]
 uuid = { workspace = true }
 thiserror = { workspace = true }
-chrono = { workspace = true }
+time = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
