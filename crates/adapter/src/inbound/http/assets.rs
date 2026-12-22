@@ -1,13 +1,14 @@
 //! Files in `static/`, compiled into the binary. `url` gives an
 //! address that changes with the content, so browsers can keep it for good.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::fmt::Write;
 use std::sync::LazyLock;
 
 use axum::extract::{Path, RawQuery};
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use sha2::{Digest, Sha256};
 
 const JS: &str = "text/javascript; charset=utf-8";
 const SVG: &str = "image/svg+xml";
@@ -42,9 +43,7 @@ static ASSETS: LazyLock<Vec<Asset>> = LazyLock::new(|| {
     SOURCES
         .iter()
         .map(|&(name, content_type, body)| {
-            let mut hasher = DefaultHasher::new();
-            body.hash(&mut hasher);
-            let version = format!("{:08x}", hasher.finish() as u32);
+            let version = version_of(body);
             Asset {
                 name,
                 content_type,
@@ -55,6 +54,18 @@ static ASSETS: LazyLock<Vec<Asset>> = LazyLock::new(|| {
         })
         .collect()
 });
+
+/// The first 4 bytes of the content's SHA-256, in hex. Unlike `DefaultHasher`
+/// it doesn't change with the Rust release, so a toolchain bump keeps URLs.
+fn version_of(body: &str) -> String {
+    Sha256::digest(body)
+        .iter()
+        .take(4)
+        .fold(String::new(), |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        })
+}
 
 /// The versioned URL of a file in `static/`. Panics if it isn't in `SOURCES`.
 pub fn url(name: &str) -> &'static str {
@@ -91,6 +102,11 @@ pub async fn serve(Path(name): Path<String>, RawQuery(query): RawQuery) -> Respo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_are_a_sha256_prefix() {
+        assert_eq!(version_of("abc"), "ba7816bf");
+    }
 
     #[test]
     fn every_static_file_is_served() {

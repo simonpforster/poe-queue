@@ -55,10 +55,11 @@ reqwest = { version = "0.13.5", default-features = false, features = ["json", "r
 # Trade search ids are gzipped, base64url-encoded queries (ADR 0012)
 base64 = "0.22"
 flate2 = "1"
+# Stable asset URLs: DefaultHasher output can change between Rust releases
+sha2 = "0.11"
 
 [dev-dependencies]
 tempfile = "3"
-sha2 = "0.11"
 tokio-tungstenite = "0.29"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["form"] }
