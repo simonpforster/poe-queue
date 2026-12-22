@@ -18,7 +18,7 @@ async function open(viewport, extra = {}) {
   await page.goto(url);
   await expect(page.locator("html.js")).toHaveCount(1);
   await page.waitForFunction(() => !!window.dragula);
-  await expect(page.locator("#activity > ul.list")).toBeVisible();
+  await expect(page.locator("#activity > ul.list")).toBeAttached();
   await page.waitForFunction(() => document.getAnimations().length === 0);
   return page;
 }
@@ -224,8 +224,18 @@ test("a long purchased list starts folded until the user chooses", async ({ brow
 
 test("the bar stays in view while the page scrolls on a wide screen", async () => {
   const page = await open({ width: 1400, height: 700 });
-  await page.evaluate(() => { document.body.style.paddingBottom = "2000px"; window.scrollTo(0, 500); });
-  await expect.poll(() => page.locator(".board-bar").evaluate((el) => el.getBoundingClientRect().top)).toBe(0);
+  // Real content below, not padding: a sticky bar only moves within its container's content box.
+  await page.evaluate(() => {
+    const spacer = document.createElement("div");
+    spacer.style.height = "2000px";
+    document.querySelector("main").append(spacer);
+    window.scrollTo(0, 500);
+  });
+  // Stuck just under the top bar.
+  await expect.poll(() => page.evaluate(() => {
+    const top = document.querySelector(".board-bar").getBoundingClientRect().top;
+    return top > 0 && top <= document.querySelector("nav").getBoundingClientRect().bottom;
+  })).toBe(true);
   await page.context().close();
 });
 

@@ -29,7 +29,7 @@ test.beforeAll(async ({ browser }) => {
   await expect(phone.locator("html.js")).toHaveCount(1);
   await phone.waitForFunction(() => !!window.dragula);
   // The activity log's view transition takes pointer input until it ends.
-  await expect(phone.locator("#activity > ul.list")).toBeVisible();
+  await expect(phone.locator("#activity > ul.list")).toBeAttached();
   await phone.waitForFunction(() => document.getAnimations().length === 0);
 
   // A second member's session adds items while the sheet is open.
@@ -77,6 +77,7 @@ test("a live update waits for an open sheet and keeps it open", async () => {
   await tile("First").locator(".tile-icon").tap();
   await opened("First");
   await other.goto(url);
+  await other.focus('input[name="q"]');
   await other.locator("#add details.edit").evaluate((d) => { d.open = true; });
   await other.fill("#custom_name", "Third");
   await other.locator("#add").getByRole("button", { name: "Add to queue" }).click();
@@ -151,7 +152,7 @@ test("a sheet reopens on the same entry when a late update replaces the board", 
   const page = await context.newPage();
   await page.goto(url);
   await page.waitForFunction(() => !!window.dragula);
-  await expect(page.locator("#activity > ul.list")).toBeVisible();
+  await expect(page.locator("#activity > ul.list")).toBeAttached();
   await page.waitForFunction(() => document.getAnimations().length === 0);
   const t = (name) => page.locator("#queue-list li.entry").filter({ hasText: name });
   await t("Second").locator(".tile-icon").tap();
@@ -159,6 +160,7 @@ test("a sheet reopens on the same entry when a late update replaces the board", 
   // Installed once the page has settled and the tap is done: from here on its timers and Date.now are the fake ones.
   await page.clock.install();
   await other.goto(url);
+  await other.focus('input[name="q"]');
   await other.locator("#add details.edit").evaluate((d) => { d.open = true; });
   await other.fill("#custom_name", "Latecomer");
   await other.locator("#add").getByRole("button", { name: "Add to queue" }).click();
@@ -177,7 +179,7 @@ test("on a touch laptop a tap opens a sheet and a mouse click on another tile cl
   const page = await context.newPage();
   await page.goto(url);
   await page.waitForFunction(() => !!window.dragula);
-  await expect(page.locator("#activity > ul.list")).toBeVisible();
+  await expect(page.locator("#activity > ul.list")).toBeAttached();
   await page.waitForFunction(() => document.getAnimations().length === 0);
   const t = (name) => page.locator("#queue-list li.entry").filter({ hasText: name });
   await t("Second").locator(".tile-icon").tap();

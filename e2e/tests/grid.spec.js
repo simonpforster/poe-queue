@@ -23,7 +23,7 @@ test("dropping in the space after the last tile moves the entry to the end", asy
   await page.waitForFunction(() => !!window.dragula);
   await expect(page.locator("#queue-list .drag-handle").first()).toHaveAttribute("title", "Drag to move");
   // The activity log loads after first paint with a view transition, whose overlay takes pointer input until it ends.
-  await expect(page.locator("#activity > ul.list")).toBeVisible();
+  await expect(page.locator("#activity > ul.list")).toBeAttached();
   await page.waitForFunction(() => document.getAnimations().length === 0);
 
   const list = page.locator("#queue-list");

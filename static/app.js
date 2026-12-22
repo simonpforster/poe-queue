@@ -211,15 +211,21 @@
   }
   // Closed by the user while focus or the pointer stays on the tile: it stays
   // closed until both have left (see .dismissed in base.html).
-  function undismiss(e){
-    var t = e.target.closest && e.target.closest(".tile.dismissed");
-    if (!t || (e.relatedTarget && t.contains(e.relatedTarget))) return;
-    if (e.type === "mouseout" && t.contains(document.activeElement)) return;
-    if (e.type === "focusout" && t.matches(":hover")) return;
-    t.classList.remove("dismissed");
+  // The pointer's tile comes from mouseover events and not :hover, which touch emulation and
+  // synthetic input leave stale: a dismissed card returns once neither pointer nor focus is on it.
+  var pointerTile = null;
+  function settleDismissed(){
+    document.querySelectorAll(".tile.dismissed").forEach(function(t){
+      if (t !== pointerTile && !t.contains(document.activeElement)) t.classList.remove("dismissed");
+    });
   }
-  document.addEventListener("focusout", undismiss);
-  document.addEventListener("mouseout", undismiss);
+  document.addEventListener("mouseover", function(e){
+    pointerTile = (e.target.closest && e.target.closest(".tile")) || null;
+    settleDismissed();
+  });
+  ["focusin", "focusout"].forEach(function(type){
+    document.addEventListener(type, function(){ setTimeout(settleDismissed, 0); });
+  });
   // iOS Safari sends no click for a tap on a plain element, so closing by a tap elsewhere uses pointerdown.
   document.addEventListener("pointerdown", function(e){
     if (!e.target.closest(".tile")) closeCards();
@@ -338,6 +344,83 @@
   document.addEventListener("live:swapped", syncBoard);
   tabFromHash();
 
+  // The group menu: a drawer for invite, members, activity, settings and leave.
+  var menu = document.querySelector("a[data-menu]"), drawer = document.getElementById("group");
+  if (menu && drawer) {
+    menu.setAttribute("role", "button");
+    menu.setAttribute("aria-expanded", "false");
+    var head = drawer.querySelector(".row");
+    var close = document.createElement("button");
+    close.type = "button";
+    close.className = "btn btn-secondary btn-sm push";
+    close.textContent = "Close";
+    head.appendChild(close);
+    // On a phone the drawer fills the screen: treat it as a dialog, shut the page behind it away and stop it scrolling.
+    var modal = function(open){
+      var phone = open && matchMedia("(max-width:800px)").matches;
+      if (open) drawer.setAttribute("role", "dialog"); else drawer.removeAttribute("role");
+      if (phone) drawer.setAttribute("aria-modal", "true"); else drawer.removeAttribute("aria-modal");
+      document.querySelectorAll("nav, main > *").forEach(function(el){ if (el !== drawer) el.inert = phone; });
+      root.style.overflow = phone ? "hidden" : "";
+    };
+    // Crossing the phone width with the drawer open changes what it is.
+    matchMedia("(max-width:800px)").addEventListener("change", function(){ modal(root.dataset.menu === "open"); });
+    // refocus: back to the Group link, for the keyboard (Escape, Close); a click elsewhere keeps the focus it just moved.
+    var setMenu = function(open, refocus){
+      if (open) root.dataset.menu = "open"; else delete root.dataset.menu;
+      menu.setAttribute("aria-expanded", open);
+      modal(open);
+      if (open) drawer.focus(); else if (refocus) menu.focus();
+      if (!open && location.hash === "#group") history.replaceState(null, "", location.pathname + location.search);
+    };
+    menu.addEventListener("click", function(e){ e.preventDefault(); setMenu(root.dataset.menu !== "open", true); });
+    menu.addEventListener("keydown", function(e){ if (e.key === " ") { e.preventDefault(); menu.click(); } });
+    close.addEventListener("click", function(){ setMenu(false, true); });
+    // A tap outside the drawer closes it; a link to #group opens it.
+    document.addEventListener("click", function(e){
+      if (root.dataset.menu === "open" && !e.target.closest("#group, a[data-menu]")) setMenu(false, false);
+    });
+    var fromHash = function(){ if (location.hash === "#group" && root.dataset.menu !== "open") setMenu(true); };
+    window.addEventListener("hashchange", fromHash);
+    fromHash();
+    document.addEventListener("keydown", function(e){
+      if (e.key !== "Escape" || root.dataset.menu !== "open") return;
+      setMenu(false, true);
+    });
+  }
+  // A custom item that was added clears its form and closes the dropdown.
+  document.addEventListener("fx:swapped", function(e){
+    var f = e.target.closest && e.target.closest("#add form");
+    if (!f || !f.querySelector("#custom_name")) return;
+    // A refused add keeps what was typed and closes the dropdown, so the error in the board shows.
+    if (document.querySelector("#board .error")) { if (f.contains(document.activeElement)) document.activeElement.blur(); return; }
+    f.reset();
+    f.closest("details").open = false;
+    if (f.contains(document.activeElement)) document.activeElement.blur();
+  });
+  // A press on a result's button would blur the search field in Safari and close the dropdown before the click lands.
+  document.addEventListener("mousedown", function(e){
+    if (e.target.closest(".dropdown") && !e.target.closest("input,textarea,select,summary,label,a")) e.preventDefault();
+  });
+  // The sticky bar sits under the sticky top bar, whatever its height.
+  var topBar = document.querySelector("nav");
+  function navHeight(){ root.style.setProperty("--nav-h", topBar.offsetHeight + "px"); }
+  navHeight();
+  if (window.ResizeObserver) new ResizeObserver(navHeight).observe(topBar); else window.addEventListener("resize", navHeight);
+  // Escape closes the search dropdown but keeps focus in the field; typing or coming back opens it again.
+  var searchBox = document.querySelector(".nav-search");
+  if (searchBox) {
+    searchBox.addEventListener("keydown", function(e){
+      if (e.key !== "Escape") return;
+      searchBox.classList.add("shut");
+      // From a field in the dropdown, the dropdown is about to hide: keep focus in the search.
+      var input = searchBox.querySelector("input[type=search]");
+      if (document.activeElement !== input) input.focus();
+    });
+    ["input", "click"].forEach(function(t){ searchBox.addEventListener(t, function(){ searchBox.classList.remove("shut"); }); });
+    searchBox.addEventListener("focusout", function(e){ if (!searchBox.contains(e.relatedTarget)) searchBox.classList.remove("shut"); });
+  }
+
   // Open the card upward when it would run off the bottom of the window.
   function flip(e){
     var tile = e.target.closest && e.target.closest(".tile");
@@ -347,9 +430,10 @@
       var card = tile.querySelector(".tip");
       if (!card) return;
       var tip = card.getBoundingClientRect();
-      var bar = document.querySelector(".board-bar");
-      var stuck = bar && bar.getBoundingClientRect().top <= 0;
-      var top = stuck ? bar.getBoundingClientRect().bottom : 0;
+      // The bars that stay in view cover the top of the window.
+      var nav = document.querySelector("nav"), bar = document.querySelector(".board-bar");
+      var top = nav && getComputedStyle(nav).position === "sticky" ? nav.getBoundingClientRect().bottom : 0;
+      if (bar && bar.getBoundingClientRect().top <= top + 1) top = bar.getBoundingClientRect().bottom;
       if (tip.bottom > innerHeight && tile.getBoundingClientRect().top - top > tip.height) tile.classList.add("up");
     });
   }

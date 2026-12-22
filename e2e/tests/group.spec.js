@@ -37,6 +37,12 @@ async function jsReady(page) {
   await page.waitForFunction(() => document.readyState === "complete");
 }
 
+/** The group menu is a drawer: invite, members, activity, settings and leave live in it. */
+async function openMenu(page) {
+  if (await page.locator("html[data-menu=open]").count()) return;
+  await page.getByRole("button", { name: "Group", exact: true }).click();
+  await expect(page.locator("#group")).toBeVisible();
+}
 /** fixi animates swaps with a view transition, whose overlay takes pointer
  * input until it ends (~250ms). Wait before pointer gestures like dragging. */
 const settle = (page) => page.waitForTimeout(500);
@@ -82,9 +88,11 @@ async function dragTo(page, handle, target, { touch = false, hold = true, straig
 const listNames = (page, list) => page.locator(`#${list} li.entry .entry-name`).allTextContents();
 
 async function addCustom(page, name, button) {
+  await page.focus('input[name="q"]'); // the add dropdown shows while focus is in it
   await page.evaluate(() => { document.querySelector("#add details.edit").open = true; });
   await page.fill("#custom_name", name);
   await page.locator("#add").getByRole("button", { name: button }).click();
+  await expect(page.locator("#custom_name")).toHaveValue(""); // the form clears once the entry is in
 }
 
 test.beforeAll(async ({ browser, request }) => {
@@ -112,6 +120,14 @@ test.beforeAll(async ({ browser, request }) => {
 
 test.afterAll(() => {
   expect(problems, "browser errors").toEqual([]);
+});
+
+test.afterEach(async () => {
+  // A drawer left open would cover the rails for the next test.
+  if (await a.locator("html[data-menu=open]").count()) {
+    await a.keyboard.press("Escape");
+    await expect(a.locator("#group")).toBeHidden();
+  }
 });
 
 test("activity log is deferred and loads after first paint", async ({ request }) => {
@@ -247,6 +263,7 @@ test("only the 5 newest purchases are shown; Show all opens the history", async 
 
 let inviteUrl;
 test("activity shows the 5 latest; older entries expand on demand", async () => {
+  await openMenu(a);
   // By now the group has well over 5 actions.
   await expect(a.locator("#activity > ul.list > li")).toHaveCount(5);
   const more = a.locator('#activity details[data-keep="activity-more"]');
@@ -258,6 +275,7 @@ test("activity shows the 5 latest; older entries expand on demand", async () => 
 });
 
 test("invite card shows the full link and copies it", async ({ baseURL }) => {
+  await openMenu(a);
   // Collapsed until asked for.
   const card = a.locator('#invite details[data-keep="invite"]');
   await expect(card.locator("[data-invite-link]")).toBeHidden();
@@ -412,6 +430,7 @@ test("league: new groups start in the current softcore league; the owner switche
   const queueTotal = (page) => page.locator(".board-bar .price").first().textContent();
   await expect(badge(a)).toHaveText("E2E League");
   await expect(badge(b)).toHaveText("E2E League");
+  await openMenu(a);
   const before = await total(a);
   const beforeTotal = (await queueTotal(a)).trim();
 

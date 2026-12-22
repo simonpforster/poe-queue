@@ -131,6 +131,13 @@
       .tip,.tiles>:nth-child(n) .tip{position:fixed;left:0;right:auto;top:auto;bottom:0;max-height:80vh;border-radius:var(--r-lg) var(--r-lg) 0 0;padding:var(--s4) var(--s4) var(--s5)}
       .entry-actions .btn{padding:var(--s3) var(--s3);font-size:var(--t-base)}
     }
+    {#- The top bar on a group page: a search that opens a dropdown of results while focus is in it, and a menu drawer for the rest of the group. Without JS both sit in the page. -#}
+    .nav-search{position:relative;flex:1;max-width:30rem;margin:0 var(--s4)}
+    .dropdown{margin-top:var(--s2)}
+    .jsl .dropdown{display:none;position:absolute;left:0;right:0;top:100%;z-index:25;margin:0;padding:var(--s3);max-height:70vh;overflow:auto;background:var(--bg-card);border:1px solid var(--accent);border-radius:var(--r-lg);box-shadow:0 10px 30px var(--shadow)}
+    .jsl .nav-search:focus-within:not(.shut) .dropdown{display:block}
+    .js #group{position:fixed;top:0;right:0;bottom:0;z-index:30;width:min(28rem,100vw);overflow:auto;padding:var(--s4);background:var(--bg);box-shadow:-10px 0 30px var(--shadow);visibility:hidden;transform:translateX(100%)}
+    html[data-menu=open] #group{visibility:visible;transform:none}
     {#- The board: a bar that stays in view, then the lists. From 1280px staging and purchased sit in collapsible rails either side of the queue; phones show one list at a time. .jsl is set by the loader, so these layouts hold before app.js has run. -#}
     html{scroll-padding-top:5rem}
     {#- Not a box of its own, so the bar sticks for the whole page, not just the board. -#}
@@ -145,6 +152,9 @@
     .rail-toggle{min-width:44px;min-height:44px;margin:calc(var(--s3)*-1) 0;border:0;background:none;color:var(--fg-dim);font:inherit;cursor:pointer;align-items:center;justify-content:center}
     {#- A folded rail's body is hidden; while dragging it opens, over the queue on wide screens. -#}
     @media not all and (max-width:800px){
+      .jsl body:has(.nav-search) nav{position:sticky;top:0;z-index:20}
+      .jsl body:has(.nav-search) .board-bar{top:var(--nav-h,3.4rem)}
+      html.jsl{scroll-padding-top:calc(var(--nav-h,3.4rem) + 6rem)}
       .jsl .rail-toggle{display:inline-flex;margin-left:auto}
       html[data-staging=closed]:not(.dragging) #staging .rail-body,html[data-purchased=closed]:not(.dragging) #purchased .rail-body{display:none}
       html[data-staging=closed]:not(.dragging) #staging .rail-head,html[data-purchased=closed]:not(.dragging) #purchased .rail-head{margin-bottom:0}
@@ -168,6 +178,8 @@
       #purchased .tiles>:nth-child(n) .tip{left:auto;right:0}
     }
     @media(max-width:800px){
+      nav{flex-wrap:wrap}
+      .nav-search{order:3;flex:1 0 100%;max-width:none;margin:var(--s2) 0 0}
       html{scroll-padding-top:9rem}
       .counts{display:none}
       .jsl .tabs{display:flex;gap:var(--s2);margin-top:var(--s2)}
@@ -214,6 +226,7 @@
 <body>
   <nav>
     <div class="row"><a href="/dashboard"><strong class="brand">poe-queue</strong></a><a href="/items" class="small">Price check</a></div>
+    {% block nav_mid %}{% endblock %}
     <div class="nav-right">
       <button type="button" class="theme-toggle" aria-label="Toggle theme"></button>
       {% block nav_user %}{% endblock %}
