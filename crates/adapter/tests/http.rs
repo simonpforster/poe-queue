@@ -566,6 +566,18 @@ async fn parallel_logins_share_one_allowance() {
 }
 
 #[tokio::test]
+async fn the_configured_register_limit_is_the_one_enforced() {
+    let app = spawn_with(|c| c.limits.register_per_hour = 3).await;
+    let form = [("display_name", ""), ("email", "x"), ("password", "x")];
+    for _ in 0..3 {
+        let res = app.post("/register", None, Via::Page, &form).await;
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+    let res = app.post("/register", None, Via::Page, &form).await;
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
 async fn a_forged_forwarded_header_does_not_dodge_the_limit() {
     let app = spawn_with(|c| c.server.trusted_proxy_hops = 1).await;
     let form = [("display_name", ""), ("email", "x"), ("password", "x")];

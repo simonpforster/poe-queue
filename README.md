@@ -55,6 +55,7 @@ A blank value counts as unset and takes the default. A value that is set but inv
 | `TRADE_CACHE_TTL` | `15m` | How long a trade price is reused before it is searched again |
 | `TRADE_REFRESH_LIMIT` | `100` | Most trade searches of one scheduled refresh, the longest unsearched first; the rest wait for the next one (about one search per 10s is all the site allows) |
 | `PUBLIC_URL` | (browser's address) | Address people use to reach the site, e.g. `https://queue.example.com`. Invite links are built from it; unset, they use whatever address the inviter's browser is on. Startup fails if it isn't an `http(s)` address without credentials, query or fragment |
+| `REGISTER_LIMIT` | `10` | Registration attempts allowed per client address in any hour (ADR 0009); a whole number from 1 to 100000, startup fails on anything else. Raise it only where many accounts are made from one address, such as the browser tests; a very high value removes the brake on the CPU cost of hashing passwords for registrations |
 | `TRUSTED_PROXY_HOPS` | `0` (`1` on Cloud Run) | Reverse proxies in front of the server that append to `X-Forwarded-For`. Used to find the client address for login rate limits; `0` uses the connection's address. Startup fails if it isn't a whole number |
 
 ### Docker

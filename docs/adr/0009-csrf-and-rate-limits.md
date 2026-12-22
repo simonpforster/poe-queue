@@ -32,7 +32,7 @@ GET handlers never change state, which this relies on. The WebSocket handshake i
 |-------|-----------|--------|
 | Login, per client address | 20 per 15 minutes | failed logins |
 | Login, per email (case-insensitive) | 10 per 15 minutes | failed logins |
-| Register, per client address | 10 per hour | every attempt |
+| Register, per client address | 10 per hour (`REGISTER_LIMIT`) | every attempt |
 
 - An attempt is counted before the password is hashed, in the same step as the check, so parallel guesses can't share one allowance.
 - Only failed logins stay counted: the hit is taken back when the login succeeds or fails on our side. A client that hangs up before the answer still counts. A successful login clears that email's count.

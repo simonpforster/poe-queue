@@ -281,7 +281,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
 
     prepare_leagues(&item_use_case).await;
 
-    let limits = Arc::new(AuthLimits::new());
+    let limits = Arc::new(AuthLimits::new(config.limits.register_per_hour));
 
     let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
 
