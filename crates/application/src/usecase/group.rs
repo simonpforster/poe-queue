@@ -453,119 +453,12 @@ impl ManageGroups for GroupUseCase {
 #[cfg(test)]
 mod tests {
     use poe_queue_domain::group::value::Access;
-    use poe_queue_domain::user::entity::User;
 
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
     use crate::port::outbound::league_repo::KnownLeague;
-    use crate::testing::MemLeagues;
+    use crate::testing::{MemAudit, MemDisplayNames, MemGroups, MemLeagues};
     use crate::usecase::league::LeagueUseCase;
-
-    #[derive(Default)]
-    struct MemGroups(Mutex<HashMap<GroupId, Group>>);
-
-    #[async_trait]
-    impl GroupRepository for MemGroups {
-        async fn create(&self, group: &Group) -> Result<(), RepoError> {
-            self.0
-                .lock()
-                .unwrap()
-                .insert(group.id().clone(), group.clone());
-            Ok(())
-        }
-        async fn save(&self, group: &Group) -> Result<(), RepoError> {
-            let mut groups = self.0.lock().unwrap();
-            let stored = groups.get_mut(group.id()).ok_or(RepoError::NotFound)?;
-            *stored = group.clone();
-            Ok(())
-        }
-        async fn find_by_id(&self, id: &GroupId) -> Result<Option<Group>, RepoError> {
-            let found = self.0.lock().unwrap().get(id).cloned();
-            // Let other tasks run between a load and its save, as a database does.
-            tokio::task::yield_now().await;
-            Ok(found)
-        }
-        async fn find_by_invite_code(&self, code: &str) -> Result<Option<Group>, RepoError> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .values()
-                .find(|g| g.invite_code() == code)
-                .cloned())
-        }
-        async fn list_for_user(&self, user_id: &UserId) -> Result<Vec<Group>, RepoError> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .values()
-                .filter(|g| g.is_member(user_id))
-                .cloned()
-                .collect())
-        }
-        async fn delete(&self, id: &GroupId) -> Result<(), RepoError> {
-            self.0.lock().unwrap().remove(id);
-            Ok(())
-        }
-    }
-
-    #[derive(Default)]
-    struct MemUsers;
-
-    #[async_trait]
-    impl UserRepository for MemUsers {
-        async fn save(&self, _: &User) -> Result<(), RepoError> {
-            Ok(())
-        }
-        async fn find_by_id(&self, _: &UserId) -> Result<Option<User>, RepoError> {
-            Ok(None)
-        }
-        async fn find_by_email(&self, _: &str) -> Result<Option<User>, RepoError> {
-            Ok(None)
-        }
-        async fn display_names(
-            &self,
-            ids: &[UserId],
-        ) -> Result<HashMap<UserId, String>, RepoError> {
-            Ok(ids
-                .iter()
-                .map(|id| {
-                    (
-                        id.clone(),
-                        format!("user-{}", &id.as_uuid().to_string()[..4]),
-                    )
-                })
-                .collect())
-        }
-    }
-
-    #[derive(Default)]
-    struct MemAudit(Mutex<Vec<AuditEntry>>);
-
-    #[async_trait]
-    impl AuditRepository for MemAudit {
-        async fn append(&self, entry: &AuditEntry) -> Result<(), RepoError> {
-            self.0.lock().unwrap().push(entry.clone());
-            Ok(())
-        }
-        async fn list_for_group(
-            &self,
-            group_id: &GroupId,
-            limit: u32,
-        ) -> Result<Vec<AuditEntry>, RepoError> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .iter()
-                .rev()
-                .filter(|e| e.group_id() == group_id)
-                .take(limit as usize)
-                .cloned()
-                .collect())
-        }
-    }
 
     fn setup() -> (GroupUseCase, Arc<MemGroups>, Arc<RecordedEvents>) {
         let groups = Arc::new(MemGroups::default());
@@ -583,7 +476,7 @@ mod tests {
         });
         let uc = GroupUseCase::new(
             groups.clone(),
-            Arc::new(MemUsers),
+            Arc::new(MemDisplayNames::default()),
             Arc::new(MemAudit::default()),
             events.clone(),
             Arc::new(LeagueUseCase::new(leagues, None)),

@@ -369,23 +369,17 @@ impl RefreshGemPrices for GemCraftUseCase {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::sync::Mutex;
 
-    use chrono::DateTime;
     use poe_queue_domain::crafting::gem::GemKind;
-    use poe_queue_domain::group::value::GroupId;
     use poe_queue_domain::item::category::ItemCategory;
     use poe_queue_domain::item::entity::PoeItem;
     use poe_queue_domain::item::value::Price;
-    use poe_queue_domain::queue::aggregate::GroupQueue;
-    use poe_queue_domain::queue::entity::QueueItem;
-    use poe_queue_domain::queue::value::QueueItemId;
 
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
     use crate::port::outbound::trade::{GemListings, TradeListing};
-    use crate::testing::MemItems;
+    use crate::testing::{MemGemPrices, MemItems, MemQueues};
     use poe_queue_domain::item::icon::ItemIcon;
 
     fn l() -> League {
@@ -394,38 +388,6 @@ mod tests {
 
     fn gem(name: &str) -> GemTarget {
         GemTarget::new(name).unwrap()
-    }
-
-    #[derive(Default)]
-    struct MemGemPrices(Mutex<HashMap<(League, String), GemPriceRecord>>);
-    #[async_trait]
-    impl GemPriceRepository for MemGemPrices {
-        async fn find(
-            &self,
-            league: &League,
-            target: &GemTarget,
-        ) -> Result<Option<GemPriceRecord>, RepoError> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .get(&(league.clone(), target.key()))
-                .cloned())
-        }
-        async fn save(&self, r: &GemPriceRecord) -> Result<(), RepoError> {
-            self.0
-                .lock()
-                .unwrap()
-                .insert((r.league.clone(), r.target.key()), r.clone());
-            Ok(())
-        }
-        async fn delete_unknown_before(&self, cutoff: DateTime<Utc>) -> Result<(), RepoError> {
-            self.0
-                .lock()
-                .unwrap()
-                .retain(|_, r| r.known || r.fetched_at >= cutoff);
-            Ok(())
-        }
     }
 
     /// Answers from a fixed table and counts searches. Names match ignoring case.
@@ -464,29 +426,6 @@ mod tests {
             _: &poe_queue_domain::trade::TradeSearchLink,
         ) -> Result<crate::port::outbound::trade::SearchListings, TradeError> {
             unreachable!("gem prices don't search trade links")
-        }
-    }
-
-    struct OpenNames(Vec<(League, String)>);
-    #[async_trait]
-    impl QueueRepository for OpenNames {
-        async fn load(&self, _: &GroupId) -> Result<Vec<QueueItem>, RepoError> {
-            Ok(vec![])
-        }
-        async fn save(&self, _: &GroupQueue) -> Result<(), RepoError> {
-            Ok(())
-        }
-        async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError> {
-            Ok(self.0.clone())
-        }
-        async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError> {
-            Ok(vec![])
-        }
-        async fn remember_icons(&self, _: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError> {
-            Ok(())
-        }
-        async fn open_trade_links(&self) -> Result<Vec<String>, RepoError> {
-            Ok(vec![])
         }
     }
 
@@ -557,12 +496,16 @@ mod tests {
             searches: Mutex::new(0),
         });
         let gem_prices = Arc::new(MemGemPrices::default());
+        let queues = Arc::new(MemQueues::default());
+        for (league, name) in &open {
+            queues.add_open(league, Some(name), None);
+        }
         let events = Arc::new(RecordedEvents::default());
         let uc = GemCraftUseCase::new(
             items,
             gem_prices.clone(),
             trade.clone(),
-            Arc::new(OpenNames(open)),
+            queues,
             events.clone(),
             Duration::minutes(15),
         );
@@ -659,7 +602,7 @@ mod tests {
         // Once stale, it searches again.
         let key = (l(), "spark".to_string());
         f.gem_prices
-            .0
+            .records
             .lock()
             .unwrap()
             .get_mut(&key)
@@ -695,7 +638,7 @@ mod tests {
         assert_eq!(v.problem, Some(TradeProblem::UnknownGem));
         assert_eq!(v.search_url, None);
         assert!(
-            f.gem_prices.0.lock().unwrap().is_empty(),
+            f.gem_prices.records.lock().unwrap().is_empty(),
             "a name anyone can type isn't stored"
         );
 
@@ -772,13 +715,13 @@ mod tests {
         assert_eq!(cached().await, Some(TradeProblem::UnknownGem));
 
         f.uc.refresh_one(&l(), &gem("Spark")).await.unwrap();
-        for r in f.gem_prices.0.lock().unwrap().values_mut() {
+        for r in f.gem_prices.records.lock().unwrap().values_mut() {
             r.fetched_at -= Duration::days(2);
         }
         f.uc.refresh_queued().await.unwrap();
         assert_eq!(cached().await, Some(TradeProblem::NotSearched));
         assert_eq!(
-            f.gem_prices.0.lock().unwrap().len(),
+            f.gem_prices.records.lock().unwrap().len(),
             1,
             "old prices of real gems stay"
         );

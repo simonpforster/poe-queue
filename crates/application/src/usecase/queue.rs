@@ -548,156 +548,18 @@ impl ManageQueue for QueueUseCase {
 mod tests {
     use std::sync::Mutex as StdMutex;
 
-    use chrono::{DateTime, Utc};
     use poe_queue_domain::group::entity::Group;
     use poe_queue_domain::group::value::Visibility;
     use poe_queue_domain::item::value::Price;
     use poe_queue_domain::queue::error::QueueError;
-    use poe_queue_domain::user::entity::User;
 
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
+    use crate::testing::{
+        display_name_of, MemAudit, MemDisplayNames, MemGroups, MemItems, MemQueues,
+    };
     use poe_queue_domain::item::icon::ItemIcon;
     use poe_queue_domain::league::League;
-
-    #[derive(Default)]
-    struct Groups(StdMutex<HashMap<GroupId, Group>>);
-    #[async_trait]
-    impl GroupRepository for Groups {
-        async fn create(&self, g: &Group) -> Result<(), RepoError> {
-            self.save(g).await
-        }
-        async fn save(&self, g: &Group) -> Result<(), RepoError> {
-            self.0.lock().unwrap().insert(g.id().clone(), g.clone());
-            Ok(())
-        }
-        async fn find_by_id(&self, id: &GroupId) -> Result<Option<Group>, RepoError> {
-            Ok(self.0.lock().unwrap().get(id).cloned())
-        }
-        async fn find_by_invite_code(&self, _: &str) -> Result<Option<Group>, RepoError> {
-            Ok(None)
-        }
-        async fn list_for_user(&self, _: &UserId) -> Result<Vec<Group>, RepoError> {
-            Ok(vec![])
-        }
-        async fn delete(&self, _: &GroupId) -> Result<(), RepoError> {
-            Ok(())
-        }
-    }
-
-    #[derive(Default)]
-    struct Queues(StdMutex<HashMap<QueueItemId, QueueItem>>);
-    #[async_trait]
-    impl QueueRepository for Queues {
-        async fn load(&self, group_id: &GroupId) -> Result<Vec<QueueItem>, RepoError> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .values()
-                .filter(|e| e.group_id() == group_id)
-                .cloned()
-                .collect())
-        }
-        async fn save(&self, queue: &GroupQueue) -> Result<(), RepoError> {
-            let mut map = self.0.lock().unwrap();
-            for id in queue.removed() {
-                map.remove(id);
-            }
-            for e in queue.entries() {
-                map.insert(e.id().clone(), e.clone());
-            }
-            Ok(())
-        }
-        async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError> {
-            Ok(vec![])
-        }
-        async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError> {
-            Ok(vec![])
-        }
-        async fn remember_icons(&self, _: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError> {
-            Ok(())
-        }
-        async fn open_trade_links(&self) -> Result<Vec<String>, RepoError> {
-            Ok(vec![])
-        }
-    }
-
-    /// Items with fixed prices, the same in every league.
-    struct Items(Vec<PoeItem>);
-    #[async_trait]
-    impl ItemRepository for Items {
-        async fn upsert_catalogue(&self, _: &League, _: &[PoeItem]) -> Result<usize, RepoError> {
-            Ok(0)
-        }
-        async fn search(&self, _: &League, _: &str, _: u32) -> Result<Vec<PoeItem>, RepoError> {
-            Ok(vec![])
-        }
-        async fn find_by_id(&self, id: &PoeItemId) -> Result<Option<PoeItem>, RepoError> {
-            Ok(self.0.iter().find(|i| i.id() == id).cloned())
-        }
-        async fn all(&self) -> Result<Vec<PoeItem>, RepoError> {
-            Ok(self.0.clone())
-        }
-        async fn find_by_ids(
-            &self,
-            _: &League,
-            ids: &[PoeItemId],
-        ) -> Result<HashMap<PoeItemId, PoeItem>, RepoError> {
-            Ok(self
-                .0
-                .iter()
-                .filter(|i| ids.contains(i.id()))
-                .map(|i| (i.id().clone(), i.clone()))
-                .collect())
-        }
-        async fn find_by_api_id(
-            &self,
-            _: &League,
-            api_id: &str,
-        ) -> Result<Option<PoeItem>, RepoError> {
-            Ok(self.0.iter().find(|i| i.api_id() == api_id).cloned())
-        }
-        async fn last_price_update(&self, _: &League) -> Result<Option<DateTime<Utc>>, RepoError> {
-            Ok(None)
-        }
-    }
-
-    struct Users;
-    #[async_trait]
-    impl UserRepository for Users {
-        async fn save(&self, _: &User) -> Result<(), RepoError> {
-            Ok(())
-        }
-        async fn find_by_id(&self, _: &UserId) -> Result<Option<User>, RepoError> {
-            Ok(None)
-        }
-        async fn find_by_email(&self, _: &str) -> Result<Option<User>, RepoError> {
-            Ok(None)
-        }
-        async fn display_names(
-            &self,
-            ids: &[UserId],
-        ) -> Result<HashMap<UserId, String>, RepoError> {
-            Ok(ids
-                .iter()
-                .map(|id| (id.clone(), "Alice".to_string()))
-                .collect())
-        }
-    }
-
-    #[derive(Default)]
-    struct Audit(StdMutex<Vec<AuditEntry>>);
-    #[async_trait]
-    impl AuditRepository for Audit {
-        async fn append(&self, e: &AuditEntry) -> Result<(), RepoError> {
-            self.0.lock().unwrap().push(e.clone());
-            Ok(())
-        }
-        async fn list_for_group(&self, _: &GroupId, _: u32) -> Result<Vec<AuditEntry>, RepoError> {
-            Ok(self.0.lock().unwrap().clone())
-        }
-    }
 
     fn priced(api_id: &str, name: &str, ex: f64) -> PoeItem {
         let mut i = PoeItem::new(
@@ -714,7 +576,7 @@ mod tests {
 
     struct Fixture {
         uc: QueueUseCase,
-        audit: Arc<Audit>,
+        audit: Arc<MemAudit>,
         events: Arc<RecordedEvents>,
         group: GroupId,
         owner: UserId,
@@ -735,18 +597,23 @@ mod tests {
     ) -> Fixture {
         let owner = UserId::new();
         let group = Group::create("G", owner.clone(), League::standard()).unwrap();
-        let groups = Arc::new(Groups::default());
-        groups.save(&group).await.unwrap();
+        let groups = Arc::new(MemGroups::default());
+        groups.create(&group).await.unwrap();
         let divine = priced("divine", "Divine Orb", 300.0);
         let hh = priced("unique/hh", "Headhunter", 120_000.0);
         let hh_id = hh.id().clone();
-        let audit = Arc::new(Audit::default());
+        let audit = Arc::new(MemAudit::default());
+        let items = Arc::new(MemItems::default());
+        items
+            .upsert_catalogue(&League::standard(), &[divine, hh])
+            .await
+            .unwrap();
         let events = Arc::new(RecordedEvents::default());
         let uc = QueueUseCase::new(
             groups,
-            Arc::new(Queues::default()),
-            Arc::new(Items(vec![divine, hh])),
-            Arc::new(Users),
+            Arc::new(MemQueues::default()),
+            items,
+            Arc::new(MemDisplayNames::default()),
             audit.clone(),
             events.clone(),
             Duration::minutes(60),
@@ -816,20 +683,13 @@ mod tests {
             board.queued[0].item.as_ref().unwrap().price_divine,
             Some(400.0)
         );
-        assert_eq!(board.queued[1].added_by_name, "Alice");
+        assert_eq!(board.queued[1].added_by_name, display_name_of(&f.owner));
         assert_eq!(board.staged[0].display_name, "Maybe");
         assert_eq!(board.queued_total_exalted, 120_000.0);
         assert_eq!(board.queued_total_divine, Some(400.0));
         assert_eq!(board.queued_unpriced, 1);
 
-        let actions: Vec<_> = f
-            .audit
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|a| *a.action())
-            .collect();
+        let actions: Vec<_> = f.audit.entries().iter().map(|a| *a.action()).collect();
         assert_eq!(
             actions,
             [
@@ -863,17 +723,17 @@ mod tests {
         f.uc.move_entry(&f.owner, &f.group, &b, QueueStatus::Queued, 0)
             .await
             .unwrap();
-        let last = f.audit.0.lock().unwrap().last().unwrap().clone();
+        let last = f.audit.entries().last().unwrap().clone();
         assert_eq!(*last.action(), AuditAction::QueueReordered);
         assert_eq!(last.details(), Some("B: #2 \u{2192} #1"));
 
         // A no-op move writes and publishes nothing.
-        let before = f.audit.0.lock().unwrap().len();
+        let before = f.audit.entries().len();
         f.events.take();
         f.uc.move_entry(&f.owner, &f.group, &b, QueueStatus::Queued, 0)
             .await
             .unwrap();
-        assert_eq!(f.audit.0.lock().unwrap().len(), before);
+        assert_eq!(f.audit.entries().len(), before);
         assert!(f.events.take().is_empty());
 
         f.uc.mark_purchased(&f.owner, &f.group, &b).await.unwrap();
@@ -1266,7 +1126,7 @@ mod tests {
         add("B", Destination::Queue).await.unwrap();
         let s = add("S", Destination::Staging).await.unwrap();
         f.events.take();
-        let last = || f.audit.0.lock().unwrap().last().unwrap().clone();
+        let last = || f.audit.entries().last().unwrap().clone();
 
         // Staging → queue at index 0.
         f.uc.move_entry(&f.owner, &f.group, &s, QueueStatus::Queued, 0)
@@ -1294,7 +1154,7 @@ mod tests {
         assert_eq!(f.events.take().len(), 3);
 
         // Rejected and no-op moves write and publish nothing.
-        let before = f.audit.0.lock().unwrap().len();
+        let before = f.audit.entries().len();
         assert!(matches!(
             f.uc.move_entry(&f.owner, &f.group, &a, QueueStatus::Purchased, 0)
                 .await,
@@ -1305,7 +1165,7 @@ mod tests {
         f.uc.move_entry(&f.owner, &f.group, &a, QueueStatus::Staged, 3)
             .await
             .unwrap();
-        assert_eq!(f.audit.0.lock().unwrap().len(), before);
+        assert_eq!(f.audit.entries().len(), before);
         assert!(f.events.take().is_empty());
     }
 }

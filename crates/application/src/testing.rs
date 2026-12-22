@@ -1,20 +1,55 @@
 //! In-memory adapters shared by use-case tests.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use poe_queue_domain::audit::entity::AuditEntry;
+use poe_queue_domain::crafting::gem::GemTarget;
+use poe_queue_domain::group::entity::Group;
+use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::entity::PoeItem;
+use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::item::value::{PoeItemId, Price};
 use poe_queue_domain::league::League;
+use poe_queue_domain::queue::aggregate::GroupQueue;
+use poe_queue_domain::queue::entity::QueueItem;
+use poe_queue_domain::queue::value::{Destination, EntryDetails, QueueItemId, QueueStatus};
+use poe_queue_domain::trade::TradeSearchLink;
+use poe_queue_domain::user::entity::User;
+use poe_queue_domain::user::value::UserId;
 
+use crate::port::outbound::audit_repo::AuditRepository;
+use crate::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
+use crate::port::outbound::group_repo::GroupRepository;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::league_repo::{KnownLeague, LeagueRepository};
 use crate::port::outbound::pricing::{
     ExternalLeague, ExternalPricedItem, PricingError, PricingService,
 };
+use crate::port::outbound::queue_repo::QueueRepository;
+use crate::port::outbound::trade_link_price_repo::{
+    TradeLinkPriceRecord, TradeLinkPriceRepository,
+};
+use crate::port::outbound::user_repo::UserRepository;
 use crate::port::outbound::RepoError;
+
+/// Counts repository calls, one per method call, which is about one query
+/// each on a real database.
+#[derive(Default, Clone)]
+pub struct Calls(Arc<AtomicUsize>);
+
+impl Calls {
+    pub fn hit(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn count(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
 
 /// A price in one league, keyed by league and item `api_id`.
 type Prices = HashMap<(League, String), (Price, DateTime<Utc>)>;
@@ -24,6 +59,7 @@ type Prices = HashMap<(League, String), (Price, DateTime<Utc>)>;
 pub struct MemItems {
     items: Mutex<HashMap<String, PoeItem>>,
     prices: Mutex<Prices>,
+    pub calls: Calls,
 }
 
 impl MemItems {
@@ -56,6 +92,7 @@ impl ItemRepository for MemItems {
         league: &League,
         items: &[PoeItem],
     ) -> Result<usize, RepoError> {
+        self.calls.hit();
         let mut map = self.items.lock().unwrap();
         let mut prices = self.prices.lock().unwrap();
         for item in items {
@@ -92,6 +129,7 @@ impl ItemRepository for MemItems {
         query: &str,
         limit: u32,
     ) -> Result<Vec<PoeItem>, RepoError> {
+        self.calls.hit();
         let q = query.to_lowercase();
         let all: Vec<PoeItem> = self.items.lock().unwrap().values().cloned().collect();
         let mut hits: Vec<PoeItem> = all
@@ -104,6 +142,7 @@ impl ItemRepository for MemItems {
         Ok(hits)
     }
     async fn find_by_id(&self, id: &PoeItemId) -> Result<Option<PoeItem>, RepoError> {
+        self.calls.hit();
         Ok(self
             .items
             .lock()
@@ -113,6 +152,7 @@ impl ItemRepository for MemItems {
             .cloned())
     }
     async fn all(&self) -> Result<Vec<PoeItem>, RepoError> {
+        self.calls.hit();
         Ok(self.items.lock().unwrap().values().cloned().collect())
     }
     async fn find_by_ids(
@@ -120,6 +160,7 @@ impl ItemRepository for MemItems {
         league: &League,
         ids: &[PoeItemId],
     ) -> Result<HashMap<PoeItemId, PoeItem>, RepoError> {
+        self.calls.hit();
         let all: Vec<PoeItem> = self.items.lock().unwrap().values().cloned().collect();
         Ok(all
             .iter()
@@ -132,10 +173,12 @@ impl ItemRepository for MemItems {
         league: &League,
         api_id: &str,
     ) -> Result<Option<PoeItem>, RepoError> {
+        self.calls.hit();
         let item = self.items.lock().unwrap().get(api_id).cloned();
         Ok(item.map(|i| self.priced(league, &i)))
     }
     async fn last_price_update(&self, league: &League) -> Result<Option<DateTime<Utc>>, RepoError> {
+        self.calls.hit();
         Ok(self
             .prices
             .lock()
@@ -211,5 +254,333 @@ pub fn external(api_id: &str, name: &str, price: Option<f64>) -> ExternalPricedI
         icon_url: String::new(),
         price_exalted: price,
         is_currency: true,
+    }
+}
+
+/// Groups by id. Like a database, `save` needs the group to exist and other
+/// tasks may run between a load and its save.
+#[derive(Default)]
+pub struct MemGroups {
+    groups: Mutex<HashMap<GroupId, Group>>,
+    pub calls: Calls,
+}
+
+#[async_trait]
+impl GroupRepository for MemGroups {
+    async fn create(&self, group: &Group) -> Result<(), RepoError> {
+        self.calls.hit();
+        self.groups
+            .lock()
+            .unwrap()
+            .insert(group.id().clone(), group.clone());
+        Ok(())
+    }
+    async fn save(&self, group: &Group) -> Result<(), RepoError> {
+        self.calls.hit();
+        let mut groups = self.groups.lock().unwrap();
+        let stored = groups.get_mut(group.id()).ok_or(RepoError::NotFound)?;
+        *stored = group.clone();
+        Ok(())
+    }
+    async fn find_by_id(&self, id: &GroupId) -> Result<Option<Group>, RepoError> {
+        self.calls.hit();
+        let found = self.groups.lock().unwrap().get(id).cloned();
+        tokio::task::yield_now().await;
+        Ok(found)
+    }
+    async fn find_by_invite_code(&self, code: &str) -> Result<Option<Group>, RepoError> {
+        self.calls.hit();
+        Ok(self
+            .groups
+            .lock()
+            .unwrap()
+            .values()
+            .find(|g| g.invite_code() == code)
+            .cloned())
+    }
+    async fn list_for_user(&self, user_id: &UserId) -> Result<Vec<Group>, RepoError> {
+        self.calls.hit();
+        Ok(self
+            .groups
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|g| g.is_member(user_id))
+            .cloned()
+            .collect())
+    }
+    async fn delete(&self, id: &GroupId) -> Result<(), RepoError> {
+        self.calls.hit();
+        self.groups.lock().unwrap().remove(id);
+        Ok(())
+    }
+}
+
+/// Entries of all groups. `add_open` seeds entries in groups of any league;
+/// groups saved elsewhere count as `Standard`.
+#[derive(Default)]
+pub struct MemQueues {
+    entries: Mutex<HashMap<QueueItemId, QueueItem>>,
+    leagues: Mutex<HashMap<GroupId, League>>,
+    pub calls: Calls,
+}
+
+impl MemQueues {
+    /// A staged entry in a new group of `league`.
+    pub fn add_open(&self, league: &League, custom_name: Option<&str>, trade_link: Option<&str>) {
+        let group = GroupId::new();
+        let mut queue = GroupQueue::load(group.clone(), vec![]);
+        let details = EntryDetails::new(custom_name, trade_link, None).unwrap();
+        queue
+            .add(None, UserId::new(), details, Destination::Staging)
+            .unwrap();
+        self.leagues.lock().unwrap().insert(group, league.clone());
+        let mut entries = self.entries.lock().unwrap();
+        for e in queue.entries() {
+            entries.insert(e.id().clone(), e.clone());
+        }
+    }
+
+    fn league_of(&self, group: &GroupId) -> League {
+        self.leagues
+            .lock()
+            .unwrap()
+            .get(group)
+            .cloned()
+            .unwrap_or_else(League::standard)
+    }
+
+    fn open(e: &QueueItem) -> bool {
+        matches!(e.status(), QueueStatus::Queued | QueueStatus::Staged)
+    }
+}
+
+#[async_trait]
+impl QueueRepository for MemQueues {
+    async fn load(&self, group_id: &GroupId) -> Result<Vec<QueueItem>, RepoError> {
+        self.calls.hit();
+        Ok(self
+            .entries
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|e| e.group_id() == group_id)
+            .cloned()
+            .collect())
+    }
+    async fn save(&self, queue: &GroupQueue) -> Result<(), RepoError> {
+        self.calls.hit();
+        let mut map = self.entries.lock().unwrap();
+        for id in queue.removed() {
+            map.remove(id);
+        }
+        for e in queue.entries() {
+            map.insert(e.id().clone(), e.clone());
+        }
+        Ok(())
+    }
+    async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError> {
+        self.calls.hit();
+        let mut names: Vec<_> = self
+            .entries
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|e| Self::open(e))
+            .filter_map(|e| Some((self.league_of(e.group_id()), e.custom_name()?.to_string())))
+            .collect();
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+    async fn open_trade_links(&self) -> Result<Vec<String>, RepoError> {
+        self.calls.hit();
+        let mut links: Vec<_> = self
+            .entries
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|e| Self::open(e))
+            .filter_map(|e| e.trade_link().map(str::to_string))
+            .collect();
+        links.sort();
+        links.dedup();
+        Ok(links)
+    }
+    async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError> {
+        self.calls.hit();
+        Ok(self
+            .entries
+            .lock()
+            .unwrap()
+            .values()
+            .map(|e| (self.league_of(e.group_id()), e.clone()))
+            .collect())
+    }
+    async fn remember_icons(&self, icons: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError> {
+        self.calls.hit();
+        let mut map = self.entries.lock().unwrap();
+        for (id, icon) in icons {
+            if let Some(e) = map.get_mut(id) {
+                *e = QueueItem::reconstitute(
+                    e.id().clone(),
+                    e.group_id().clone(),
+                    e.poe_item_id().cloned(),
+                    e.custom_name().map(Into::into),
+                    e.trade_link().map(Into::into),
+                    e.position().copied(),
+                    *e.status(),
+                    e.added_by().clone(),
+                    e.notes().map(Into::into),
+                    Some(icon.clone()),
+                    *e.created_at(),
+                    *e.updated_at(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Everyone is called `user-` and the first four characters of their id.
+#[derive(Default)]
+pub struct MemDisplayNames {
+    pub calls: Calls,
+}
+
+pub fn display_name_of(id: &UserId) -> String {
+    format!("user-{}", &id.as_uuid().to_string()[..4])
+}
+
+#[async_trait]
+impl UserRepository for MemDisplayNames {
+    async fn save(&self, _: &User) -> Result<(), RepoError> {
+        Ok(())
+    }
+    async fn find_by_id(&self, _: &UserId) -> Result<Option<User>, RepoError> {
+        Ok(None)
+    }
+    async fn find_by_email(&self, _: &str) -> Result<Option<User>, RepoError> {
+        Ok(None)
+    }
+    async fn display_names(&self, ids: &[UserId]) -> Result<HashMap<UserId, String>, RepoError> {
+        self.calls.hit();
+        Ok(ids
+            .iter()
+            .map(|id| (id.clone(), display_name_of(id)))
+            .collect())
+    }
+}
+
+#[derive(Default)]
+pub struct MemAudit(Mutex<Vec<AuditEntry>>);
+
+impl MemAudit {
+    pub fn entries(&self) -> Vec<AuditEntry> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl AuditRepository for MemAudit {
+    async fn append(&self, entry: &AuditEntry) -> Result<(), RepoError> {
+        self.0.lock().unwrap().push(entry.clone());
+        Ok(())
+    }
+    async fn list_for_group(
+        &self,
+        group_id: &GroupId,
+        limit: u32,
+    ) -> Result<Vec<AuditEntry>, RepoError> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .filter(|e| e.group_id() == group_id)
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+}
+
+#[derive(Default)]
+pub struct MemGemPrices {
+    pub records: Mutex<HashMap<(League, String), GemPriceRecord>>,
+    pub calls: Calls,
+}
+
+#[async_trait]
+impl GemPriceRepository for MemGemPrices {
+    async fn find(
+        &self,
+        league: &League,
+        target: &GemTarget,
+    ) -> Result<Option<GemPriceRecord>, RepoError> {
+        self.calls.hit();
+        Ok(self
+            .records
+            .lock()
+            .unwrap()
+            .get(&(league.clone(), target.key()))
+            .cloned())
+    }
+    async fn save(&self, r: &GemPriceRecord) -> Result<(), RepoError> {
+        self.calls.hit();
+        self.records
+            .lock()
+            .unwrap()
+            .insert((r.league.clone(), r.target.key()), r.clone());
+        Ok(())
+    }
+    async fn delete_unknown_before(&self, cutoff: DateTime<Utc>) -> Result<(), RepoError> {
+        self.calls.hit();
+        self.records
+            .lock()
+            .unwrap()
+            .retain(|_, r| r.known || r.fetched_at >= cutoff);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct MemLinkPrices {
+    pub records: Mutex<HashMap<TradeSearchLink, TradeLinkPriceRecord>>,
+    pub calls: Calls,
+}
+
+#[async_trait]
+impl TradeLinkPriceRepository for MemLinkPrices {
+    async fn find(
+        &self,
+        link: &TradeSearchLink,
+    ) -> Result<Option<TradeLinkPriceRecord>, RepoError> {
+        self.calls.hit();
+        Ok(self.records.lock().unwrap().get(link).cloned())
+    }
+    async fn save(&self, r: &TradeLinkPriceRecord) -> Result<(), RepoError> {
+        self.calls.hit();
+        self.records
+            .lock()
+            .unwrap()
+            .insert(r.link.clone(), r.clone());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn repository_calls_are_counted() {
+        let items = MemItems::default();
+        items
+            .find_by_api_id(&League::standard(), "x")
+            .await
+            .unwrap();
+        items.last_price_update(&League::standard()).await.unwrap();
+        assert_eq!(items.calls.count(), 2);
     }
 }

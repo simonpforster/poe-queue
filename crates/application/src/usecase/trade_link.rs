@@ -237,22 +237,17 @@ impl RefreshTradeLinkPrices for TradeLinkPriceUseCase {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::sync::Mutex;
 
     use poe_queue_domain::crafting::gem::GemTarget;
-    use poe_queue_domain::group::value::GroupId;
     use poe_queue_domain::item::category::ItemCategory;
     use poe_queue_domain::item::entity::PoeItem;
     use poe_queue_domain::item::value::Price;
-    use poe_queue_domain::queue::aggregate::GroupQueue;
-    use poe_queue_domain::queue::entity::QueueItem;
-    use poe_queue_domain::queue::value::QueueItemId;
 
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
     use crate::port::outbound::trade::{GemListings, SearchListings, TradeListing};
-    use crate::testing::MemItems;
+    use crate::testing::{MemItems, MemLinkPrices, MemQueues};
     use poe_queue_domain::item::icon::ItemIcon;
 
     const PRICED: &str = "https://www.pathofexile.com/trade2/search/poe2/Conquerors/priced";
@@ -260,22 +255,6 @@ mod tests {
 
     fn url(league: &str, id: &str) -> String {
         format!("https://www.pathofexile.com/trade2/search/poe2/{league}/{id}")
-    }
-
-    #[derive(Default)]
-    struct MemLinkPrices(Mutex<HashMap<TradeSearchLink, TradeLinkPriceRecord>>);
-    #[async_trait]
-    impl TradeLinkPriceRepository for MemLinkPrices {
-        async fn find(
-            &self,
-            link: &TradeSearchLink,
-        ) -> Result<Option<TradeLinkPriceRecord>, RepoError> {
-            Ok(self.0.lock().unwrap().get(link).cloned())
-        }
-        async fn save(&self, r: &TradeLinkPriceRecord) -> Result<(), RepoError> {
-            self.0.lock().unwrap().insert(r.link.clone(), r.clone());
-            Ok(())
-        }
     }
 
     /// Answers by search id and counts searches.
@@ -335,29 +314,6 @@ mod tests {
         }
     }
 
-    struct OpenLinks(Vec<String>);
-    #[async_trait]
-    impl QueueRepository for OpenLinks {
-        async fn load(&self, _: &GroupId) -> Result<Vec<QueueItem>, RepoError> {
-            Ok(vec![])
-        }
-        async fn save(&self, _: &GroupQueue) -> Result<(), RepoError> {
-            Ok(())
-        }
-        async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError> {
-            Ok(vec![])
-        }
-        async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError> {
-            Ok(vec![])
-        }
-        async fn remember_icons(&self, _: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError> {
-            Ok(())
-        }
-        async fn open_trade_links(&self) -> Result<Vec<String>, RepoError> {
-            Ok(self.0.clone())
-        }
-    }
-
     struct Fixture {
         uc: TradeLinkPriceUseCase,
         trade: Arc<FakeTrade>,
@@ -401,12 +357,16 @@ mod tests {
             searches: Mutex::new(0),
         });
         let prices = Arc::new(MemLinkPrices::default());
+        let queues = Arc::new(MemQueues::default());
+        for link in open {
+            queues.add_open(&League::standard(), Some("Entry"), Some(link));
+        }
         let events = Arc::new(RecordedEvents::default());
         let uc = TradeLinkPriceUseCase::new(
             items,
             prices.clone(),
             trade.clone(),
-            Arc::new(OpenLinks(open.iter().map(|s| s.to_string()).collect())),
+            queues,
             events.clone(),
             Duration::minutes(15),
         );
@@ -453,7 +413,7 @@ mod tests {
         assert_eq!(f.searches(), 1);
         let link = TradeSearchLink::parse(PRICED).unwrap();
         f.prices
-            .0
+            .records
             .lock()
             .unwrap()
             .get_mut(&link)
