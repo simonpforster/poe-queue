@@ -10,7 +10,7 @@ use poe_queue_domain::crafting::market::{BUY_PRICE_LISTINGS, typical_buy_price};
 use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::time::{Duration, Timestamp, now};
 use poe_queue_domain::trade::TradeSearchLink;
-use tracing::info;
+use tracing::{info, warn};
 
 use super::entry_icon::remember_found;
 use super::trade_pricing::{self, CachedSearch, divine_rate, priced_listings};
@@ -103,15 +103,13 @@ impl TradeLinkPriceUseCase {
                     priced_listings(self.items.as_ref(), league, &found.listings).await?;
                 priced.retain(|(p, _)| p.is_finite() && *p > 0.0);
                 priced.sort_by(|a, b| a.0.total_cmp(&b.0));
+                market.cheapest = priced.first().map(|(p, _)| *p);
+                priced.truncate(BUY_PRICE_LISTINGS);
+                // The median is taken from the very listings kept as asks.
                 let exalted: Vec<f64> = priced.iter().map(|(p, _)| *p).collect();
                 market.median = typical_buy_price(&exalted);
-                market.cheapest = exalted.first().copied();
                 market.asks = if market.median.is_some() {
-                    priced
-                        .into_iter()
-                        .take(BUY_PRICE_LISTINGS)
-                        .map(|(_, l)| l)
-                        .collect()
+                    priced.into_iter().map(|(_, l)| l).collect()
                 } else {
                     cheapest_asks(&found.listings)
                 };
@@ -126,11 +124,12 @@ impl TradeLinkPriceUseCase {
             Err(e) => return Ok(Err(e)),
         };
         let price_exalted = market.median;
-        let was_expired = self
-            .prices
-            .find(link)
-            .await?
-            .is_some_and(|r| r.outcome == LinkSearchOutcome::Expired);
+        let was_expired = outcome == LinkSearchOutcome::Expired
+            && self
+                .prices
+                .find(link)
+                .await?
+                .is_some_and(|r| r.outcome == LinkSearchOutcome::Expired);
         let record = TradeLinkPriceRecord {
             link: link.clone(),
             outcome,
@@ -141,27 +140,6 @@ impl TradeLinkPriceUseCase {
             fetched_at: now(),
         };
         self.prices.save(&record).await?;
-        // An expired search stays expired: one point marks its end.
-        let ended_before = outcome == LinkSearchOutcome::Expired && was_expired;
-        if let (Some(history), false) = (&self.history, ended_before) {
-            let divine_exalted = if outcome == LinkSearchOutcome::NoRates {
-                None
-            } else {
-                divine_rate(self.items.as_ref(), league).await?
-            };
-            history
-                .record(&PricePoint {
-                    series: SeriesKey::trade_link(link),
-                    recorded_at: record.fetched_at,
-                    outcome,
-                    median_exalted: market.median,
-                    cheapest_exalted: market.cheapest,
-                    total: listings,
-                    divine_exalted,
-                    asks: market.asks,
-                })
-                .await?;
-        }
         if let Some(icon) = &record.icon {
             let of_link = |url: &str| TradeSearchLink::parse(url).is_ok_and(|l| l == record.link);
             remember_found(self.queues.as_ref(), link.search_id(), icon, |_, e| {
@@ -169,8 +147,45 @@ impl TradeLinkPriceUseCase {
             })
             .await?;
         }
+        // An expired search stays expired: one point marks its end.
+        if !was_expired {
+            self.record_point(&record, market).await;
+        }
         info!(%league, search = link.search_id(), ?outcome, price = ?price_exalted, "trade link price stored");
         Ok(Ok(record))
+    }
+
+    /// The history is a side log: failing to write it must not undo a price
+    /// that is already stored.
+    async fn record_point(&self, record: &TradeLinkPriceRecord, market: Market) {
+        let Some(history) = &self.history else {
+            return;
+        };
+        let league = record.link.league();
+        let divine_exalted = if record.outcome == LinkSearchOutcome::NoRates {
+            None
+        } else {
+            match divine_rate(self.items.as_ref(), league).await {
+                Ok(rate) => rate,
+                Err(e) => {
+                    warn!(error = %e, "no divine rate for the price history");
+                    None
+                }
+            }
+        };
+        let point = PricePoint {
+            series: SeriesKey::trade_link(&record.link),
+            recorded_at: record.fetched_at,
+            outcome: record.outcome,
+            median_exalted: market.median,
+            cheapest_exalted: market.cheapest,
+            total: record.listings,
+            divine_exalted,
+            asks: market.asks,
+        };
+        if let Err(e) = history.record(&point).await {
+            warn!(search = record.link.search_id(), error = %e, "price history point not stored");
+        }
     }
 }
 
@@ -657,6 +672,26 @@ mod tests {
         assert!(f.uc.refresh_one(PRICED).await.unwrap());
         let [p] = points(&f).try_into().unwrap();
         assert_eq!(p.outcome, LinkSearchOutcome::Priced);
+    }
+
+    struct BrokenHistory;
+    #[async_trait]
+    impl PriceHistoryRepository for BrokenHistory {
+        async fn record(&self, _: &PricePoint) -> Result<(), RepoError> {
+            Err(RepoError::Database("locked".into()))
+        }
+        async fn series(&self, _: &SeriesKey, _: Timestamp) -> Result<Vec<PricePoint>, RepoError> {
+            Err(RepoError::Database("locked".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_history_failure_doesnt_undo_the_price() {
+        let mut f = fixture(false, &[]).await;
+        f.uc = f.uc.with_history(Arc::new(BrokenHistory));
+        assert!(f.uc.refresh_one(PRICED).await.unwrap());
+        assert_eq!(cached(&f.uc, PRICED).await.unwrap().exalted, Some(900.0));
+        assert_eq!(f.events.take(), [DomainEvent::PricesRefreshed]);
     }
 
     #[tokio::test]

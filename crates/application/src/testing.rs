@@ -653,7 +653,11 @@ pub struct MemPriceHistory {
 #[async_trait]
 impl PriceHistoryRepository for MemPriceHistory {
     async fn record(&self, point: &PricePoint) -> Result<(), RepoError> {
-        self.points.lock().unwrap().push(point.clone());
+        let mut points = self.points.lock().unwrap();
+        let taken = |p: &PricePoint| p.series == point.series && p.recorded_at == point.recorded_at;
+        if !points.iter().any(taken) {
+            points.push(point.clone());
+        }
         Ok(())
     }
     async fn series(

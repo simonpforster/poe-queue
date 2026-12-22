@@ -106,7 +106,8 @@ impl PointRow {
             outcome,
             median_exalted: self.median_exalted,
             cheapest_exalted: self.cheapest_exalted,
-            total: u32::try_from(self.total).unwrap_or(0),
+            total: u32::try_from(self.total)
+                .map_err(|_| RepoError::Database(format!("invalid total {}", self.total)))?,
             divine_exalted: self.divine_exalted,
             asks: self.asks.as_deref().map_or_default(decode_asks),
         })
@@ -118,7 +119,13 @@ impl PointRow {
 fn encode_asks(asks: &[TradeListing]) -> Option<String> {
     let text = asks
         .iter()
-        .filter(|a| !a.currency.contains([' ', ';']))
+        .filter(|a| {
+            let readable = !a.currency.contains([' ', ';']);
+            if !readable {
+                tracing::warn!(currency = %a.currency, "an ask in an unreadable currency id isn't stored");
+            }
+            readable
+        })
         .map(|a| format!("{} {}", a.amount, a.currency))
         .collect::<Vec<_>>()
         .join(";");
