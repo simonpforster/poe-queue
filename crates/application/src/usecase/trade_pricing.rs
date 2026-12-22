@@ -12,7 +12,7 @@ use tracing::{info, warn};
 
 use crate::port::outbound::RepoError;
 use crate::port::outbound::item_repo::ItemRepository;
-use crate::port::outbound::trade::{TradeError, TradeListing};
+use crate::port::outbound::trade::{TradeError, TradeListing, TradePriority};
 
 /// Trade prices in exalted need no conversion.
 pub(crate) const EXALTED: &str = "exalted";
@@ -66,19 +66,26 @@ pub(crate) trait CachedSearch: Sync {
     fn describe(key: &Self::Key) -> impl Display;
     async fn is_fresh(&self, key: &Self::Key) -> Result<bool, RepoError>;
     /// Search and store the outcome.
-    async fn search_and_store(&self, key: &Self::Key) -> Result<Result<(), TradeError>, RepoError>;
+    async fn search_and_store(
+        &self,
+        key: &Self::Key,
+        priority: TradePriority,
+    ) -> Result<Result<(), TradeError>, RepoError>;
 }
 
 /// Search if the cached search is stale. Returns whether it searched.
 pub(crate) async fn refresh_one<S: CachedSearch>(
     cache: &S,
     key: &S::Key,
+    priority: TradePriority,
 ) -> Result<bool, RepoError> {
     if cache.is_fresh(key).await? {
         return Ok(false);
     }
-    match cache.search_and_store(key).await? {
+    match cache.search_and_store(key, priority).await? {
         Ok(()) => Ok(true),
+        // The queue has logged why.
+        Err(TradeError::QueueFull) => Ok(false),
         Err(e) => {
             warn!(search = %S::describe(key), error = %e, "trade search failed");
             Ok(false)
@@ -98,7 +105,10 @@ pub(crate) async fn refresh_stale<S: CachedSearch>(
         if !seen.insert(S::id(&key)) || cache.is_fresh(&key).await? {
             continue;
         }
-        match cache.search_and_store(&key).await? {
+        match cache
+            .search_and_store(&key, TradePriority::Background)
+            .await?
+        {
             Ok(()) => searched += 1,
             Err(TradeError::RateLimited { retry_after_secs }) => {
                 info!(

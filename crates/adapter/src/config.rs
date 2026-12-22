@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use crate::outbound::trade::{
-    DEFAULT_MIN_REQUEST_INTERVAL, DEFAULT_QUEUE_SIZE, DEFAULT_RATE_MARGIN_PERCENT,
+    DEFAULT_MIN_REQUEST_INTERVAL, DEFAULT_PAGE_WAIT, DEFAULT_QUEUE_SIZE,
+    DEFAULT_RATE_MARGIN_PERCENT,
 };
 
 const DEFAULT_REFRESH_MINUTES: u64 = 30;
@@ -39,6 +40,9 @@ pub struct AppConfig {
     pub trade_rate_margin: u8,
     /// Most trade requests waiting at once; more are refused (ADR 0015).
     pub trade_queue_size: usize,
+    /// How long a page waits for a trade request before it is told to try
+    /// again (ADR 0015).
+    pub trade_page_wait: Duration,
 }
 
 impl AppConfig {
@@ -149,6 +153,12 @@ impl AppConfig {
                         format!("TRADE_QUEUE_SIZE must be a whole number above 0, got {n:?}")
                     })?,
                 None => DEFAULT_QUEUE_SIZE,
+            },
+            trade_page_wait: match set("TRADE_PAGE_WAIT_SECS") {
+                Some(n) => Duration::from_secs(n.parse().ok().filter(|n| *n > 0).ok_or_else(
+                    || format!("TRADE_PAGE_WAIT_SECS must be a whole number above 0, got {n:?}"),
+                )?),
+                None => DEFAULT_PAGE_WAIT,
             },
         })
     }
@@ -343,6 +353,19 @@ mod tests {
             assert!(size(bad).is_err(), "{bad}");
         }
         assert_eq!(config(&[]).unwrap().trade_queue_size, 200);
+    }
+
+    #[test]
+    fn trade_page_wait_is_whole_seconds_with_a_default() {
+        let wait = |v| config(&[("TRADE_PAGE_WAIT_SECS", v)]).map(|c| c.trade_page_wait);
+        assert_eq!(wait("30"), Ok(Duration::from_secs(30)));
+        for bad in ["0", "-1", "soon"] {
+            assert!(wait(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            config(&[]).unwrap().trade_page_wait,
+            Duration::from_secs(120)
+        );
     }
 
     #[test]

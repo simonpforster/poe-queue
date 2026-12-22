@@ -31,11 +31,19 @@ pub(super) fn cached_problem(search: Option<(bool, Option<f64>)>) -> Option<Trad
     }
 }
 
+/// What to tell people to wait when too many requests are queued.
+const QUEUE_FULL_RETRY_SECS: u64 = 30;
+
 /// What a failed search means for the view; `what` names the search in the log.
 pub(super) fn search_failure(what: &dyn std::fmt::Display, error: &TradeError) -> TradeProblem {
     if let TradeError::RateLimited { retry_after_secs } = error {
         return TradeProblem::RateLimited {
             retry_after_secs: *retry_after_secs,
+        };
+    }
+    if matches!(error, TradeError::QueueFull) {
+        return TradeProblem::RateLimited {
+            retry_after_secs: QUEUE_FULL_RETRY_SECS,
         };
     }
     warn!(search = %what, error = %error, "trade search failed");

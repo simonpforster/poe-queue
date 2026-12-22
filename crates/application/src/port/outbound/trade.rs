@@ -67,6 +67,20 @@ pub enum TradeError {
     InvalidResponse(String),
 }
 
+/// How soon a trade request matters, which sets its place in the queue in
+/// front of the site (ADR 0015).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TradePriority {
+    /// A page is waiting on the answer: first in line, and given up if it
+    /// waits too long.
+    Waiting,
+    /// Someone just asked, but nothing waits on it (a new entry's link): first
+    /// in line, and kept until the site answers.
+    Interactive,
+    /// The scheduled refresh: after everyone else.
+    Background,
+}
+
 /// Searches the official trade site (ADR 0011). Its rate limits are strict,
 /// so callers cache results and search only when asked to.
 #[async_trait]
@@ -75,10 +89,15 @@ pub trait TradeSearch: Send + Sync {
         &self,
         league: &League,
         target: &GemTarget,
+        priority: TradePriority,
     ) -> Result<GemListings, TradeError>;
     /// Run a saved search again, instant buyout listings only, cheapest
     /// first, in the league its link names.
-    async fn link_listings(&self, link: &TradeSearchLink) -> Result<SearchListings, TradeError>;
+    async fn link_listings(
+        &self,
+        link: &TradeSearchLink,
+        priority: TradePriority,
+    ) -> Result<SearchListings, TradeError>;
     /// The kind of item a saved search looks for, read from the link itself
     /// without asking the site. `None` when it doesn't say.
     fn link_category(&self, link: &TradeSearchLink) -> Option<ItemCategory>;

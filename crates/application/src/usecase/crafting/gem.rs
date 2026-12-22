@@ -24,7 +24,7 @@ use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
-use crate::port::outbound::trade::{TradeError, TradeSearch};
+use crate::port::outbound::trade::{TradeError, TradePriority, TradeSearch};
 use crate::usecase::entry_icon::remember_found;
 use crate::usecase::trade_pricing::{self, CachedSearch, asking_exalted, is_fresh};
 
@@ -73,8 +73,9 @@ impl GemCraftUseCase {
         &self,
         league: &League,
         target: &GemTarget,
+        priority: TradePriority,
     ) -> Result<Result<GemPriceRecord, TradeError>, RepoError> {
-        let record = match self.trade.gem_listings(league, target).await {
+        let record = match self.trade.gem_listings(league, target, priority).await {
             Ok(found) => {
                 let asking = asking_exalted(self.items.as_ref(), league, &found.listings).await?;
                 GemPriceRecord {
@@ -222,7 +223,8 @@ impl CompareGemCraft for GemCraftUseCase {
             .as_ref()
             .is_none_or(|r| !is_fresh(r.fetched_at, self.cache_for));
         if stale && lookup == TradeLookup::IfStale {
-            match self.search(league, target).await? {
+            // A page waits on this one.
+            match self.search(league, target, TradePriority::Waiting).await? {
                 Ok(mut r) => {
                     // Anyone can ask for any name, so a made-up one must not
                     // add a row.
@@ -285,8 +287,9 @@ impl CachedSearch for GemCraftUseCase {
     async fn search_and_store(
         &self,
         (league, target): &Self::Key,
+        priority: TradePriority,
     ) -> Result<Result<(), TradeError>, RepoError> {
-        match self.search(league, target).await? {
+        match self.search(league, target, priority).await? {
             Ok(record) => Ok(Ok(self.store(target, &record).await?)),
             Err(e) => Ok(Err(e)),
         }
@@ -300,7 +303,12 @@ impl RefreshGemPrices for GemCraftUseCase {
         league: &League,
         target: &GemTarget,
     ) -> Result<bool, CraftServiceError> {
-        let searched = trade_pricing::refresh_one(self, &(league.clone(), target.clone())).await?;
+        let searched = trade_pricing::refresh_one(
+            self,
+            &(league.clone(), target.clone()),
+            TradePriority::Interactive,
+        )
+        .await?;
         if searched {
             self.events.publish(DomainEvent::PricesRefreshed);
         }
@@ -353,6 +361,7 @@ mod tests {
         gems: Vec<GemListings>,
         rate_limited: bool,
         searches: Mutex<u32>,
+        priorities: Mutex<Vec<TradePriority>>,
     }
     #[async_trait]
     impl TradeSearch for FakeTrade {
@@ -360,8 +369,10 @@ mod tests {
             &self,
             _: &League,
             target: &GemTarget,
+            priority: TradePriority,
         ) -> Result<GemListings, TradeError> {
             *self.searches.lock().unwrap() += 1;
+            self.priorities.lock().unwrap().push(priority);
             if self.rate_limited {
                 return Err(TradeError::RateLimited {
                     retry_after_secs: 60,
@@ -382,6 +393,7 @@ mod tests {
         async fn link_listings(
             &self,
             _: &poe_queue_domain::trade::TradeSearchLink,
+            _: TradePriority,
         ) -> Result<crate::port::outbound::trade::SearchListings, TradeError> {
             unreachable!("gem prices don't search trade links")
         }
@@ -453,6 +465,7 @@ mod tests {
             ],
             rate_limited,
             searches: Mutex::new(0),
+            priorities: Mutex::new(Vec::new()),
         });
         let gem_prices = Arc::new(MemGemPrices::default());
         let queues = Arc::new(MemQueues::default());
@@ -727,5 +740,24 @@ mod tests {
         assert_eq!(f.events.take(), [DomainEvent::PricesRefreshed]);
         assert!(!f.uc.refresh_one(&l(), &gem("Spark")).await.unwrap());
         assert_eq!(f.events.take(), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn pages_and_entries_go_ahead_of_the_refresh() {
+        let open = vec![(l(), "Herald of Ice 21/20".to_string())];
+        let f = fixture(false, open).await;
+        f.uc.compare(&l(), &gem("Arc"), TradeLookup::IfStale)
+            .await
+            .unwrap();
+        f.uc.refresh_one(&l(), &gem("Spark")).await.unwrap();
+        f.uc.refresh_queued().await.unwrap();
+        assert_eq!(
+            *f.trade.priorities.lock().unwrap(),
+            [
+                TradePriority::Waiting,
+                TradePriority::Interactive,
+                TradePriority::Background
+            ]
+        );
     }
 }
