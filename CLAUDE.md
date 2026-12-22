@@ -29,6 +29,8 @@ Dependencies always point inward: adapter → application → domain.
 - `crates/domain/src/crafting/` — craft-versus-buy models: shared `odds.rs`, `market.rs`, `verdict.rs` plus one module per process, `gem.rs` being the 21/20 gem (ADR 0011). Use case, ports and HTTP view follow the same split under `crafting/` in each crate; to add a process see ADR 0014. Trade site client in `crates/adapter/src/outbound/trade.rs`
 - `crates/application/src/usecase/trade_link.rs` — prices entries from their trade link (ADR 0012); link parsing in `crates/domain/src/trade.rs`, id decoding in `crates/adapter/src/outbound/trade.rs`
 - `crates/application/src/usecase/entry_icon.rs` — the image each entry keeps (ADR 0013); categories in `crates/domain/src/item/category.rs`, their icons in `static/item-icons.svg`
+- `crates/adapter/src/outbound/trade/queue.rs` — the FIFO queue every trade site request goes through, with the rate-limit state in `limits.rs` (ADR 0015)
+- `crates/application/src/usecase/price_history.rs` — the price history of trade searches (ADR 0016); one point per pricing, stored by `persistence/price_history_repo.rs` (migration 013) and charted by `inbound/http/price_chart.rs`
 - `crates/adapter/src/inbound/http/live.rs` — WebSocket handler pushing per-viewer group page updates (ADR 0008)
 - `templates/base.html` — Base template with inline CSS, dark/light mode, lazy-load bootstrap
 - `migrations/` — SQLite migrations (run automatically on startup)
