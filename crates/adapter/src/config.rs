@@ -26,6 +26,20 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// The directory the SQLite file lives in, for a `sqlite:` URL that names
+    /// a file in one.
+    pub fn database_dir(&self) -> Option<&std::path::Path> {
+        let path = self.database_url.strip_prefix("sqlite:")?;
+        let path = path.strip_prefix("//").unwrap_or(path);
+        let path = path.split('?').next()?;
+        if path.starts_with(':') {
+            return None;
+        }
+        std::path::Path::new(path)
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+    }
+
     pub fn from_env() -> Result<Self, String> {
         Self::from_lookup(|key| std::env::var(key).ok())
     }
@@ -136,6 +150,24 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{parse_public_url, AppConfig};
+
+    #[test]
+    fn the_database_directory_comes_from_the_url() {
+        let dir = |url| {
+            let c = config(&[("DATABASE_URL", url)]).unwrap();
+            c.database_dir().map(|d| d.to_str().unwrap().to_string())
+        };
+        assert_eq!(
+            dir("sqlite://data/app.db?mode=rwc").as_deref(),
+            Some("data")
+        );
+        assert_eq!(
+            dir("sqlite:/var/lib/poe/app.db").as_deref(),
+            Some("/var/lib/poe")
+        );
+        assert_eq!(dir("sqlite://app.db"), None);
+        assert_eq!(dir("sqlite::memory:"), None);
+    }
 
     fn config(vars: &[(&str, &str)]) -> Result<AppConfig, String> {
         let vars: HashMap<String, String> = vars
