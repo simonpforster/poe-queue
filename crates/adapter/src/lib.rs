@@ -207,9 +207,9 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, sqlx
 
     Ok(App {
         // Outermost, as the session layer can answer with an error itself.
-        router: build_router(app_state)
-            .layer(session_layer)
-            .layer(axum::middleware::from_fn(security_headers)),
+        router: build_router(app_state).layer(session_layer).layer(
+            axum::middleware::from_fn_with_state(config.cookie_secure, security_headers),
+        ),
         items: item_use_case,
         crafting: crafting_use_case,
         trade_links: trade_link_use_case,
