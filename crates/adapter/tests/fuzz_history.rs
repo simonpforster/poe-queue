@@ -255,12 +255,21 @@ fn assert_clean(body: &str, what: &str) {
     for bad in ["NaN", "inf"] {
         assert!(find_word(body, bad).is_none(), "{bad} as text for {what}");
     }
-    let longest = body
+    // Only the drawing and its caption: pages hold ids and timestamps too.
+    let chart = body
+        .find("<figure")
+        .and_then(|i| body[i..].find("</figure>").map(|j| &body[i..i + j]))
+        .unwrap_or_default();
+    let digits = poe_queue_domain::item::value::MOST_SHOWN_EXALTED
+        .to_string()
+        .len()
+        + 1;
+    let longest = chart
         .split(|c: char| !c.is_ascii_digit())
         .map(str::len)
         .max()
         .unwrap_or(0);
-    assert!(longest <= 14, "a {longest}-digit number for {what}");
+    assert!(longest <= digits, "a {longest}-digit number for {what}");
 }
 
 #[tokio::test]

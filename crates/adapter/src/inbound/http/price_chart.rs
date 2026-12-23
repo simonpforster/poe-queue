@@ -17,6 +17,7 @@ use poe_queue_application::port::inbound::queue::QueueServiceError;
 use poe_queue_application::port::outbound::price_history_repo::PricePoint;
 use poe_queue_application::port::outbound::trade_link_price_repo::LinkSearchOutcome;
 use poe_queue_domain::group::value::GroupId;
+use poe_queue_domain::item::value::MOST_SHOWN_EXALTED;
 use poe_queue_domain::queue::error::QueueError;
 use poe_queue_domain::queue::value::QueueItemId;
 use poe_queue_domain::time::{Timestamp, now, to_display_string, to_unix_seconds};
@@ -80,8 +81,6 @@ pub struct ChartView {
 /// Percentages past this are shown as "over" it, so a garbage price can't
 /// print a number hundreds of digits long.
 const MOST_PERCENT: f64 = 1e6;
-/// The largest amount printed in full, far past anything sold.
-const MOST_AMOUNT: f64 = 1e12;
 
 fn change(c: Option<f64>) -> Option<Change> {
     let c = c.filter(|c| c.is_finite())?;
@@ -108,8 +107,8 @@ fn amount(v: f64) -> String {
     if !v.is_finite() || v < 0.0 {
         return "n/a".to_string();
     }
-    if v > MOST_AMOUNT {
-        return format!(">{MOST_AMOUNT}");
+    if v > MOST_SHOWN_EXALTED {
+        return format!(">{MOST_SHOWN_EXALTED}");
     }
     let text = if v >= 100.0 {
         format!("{v:.0}")
@@ -152,7 +151,9 @@ struct Dot {
 
 /// The divine rate to convert `p` with: its own, else the newest known.
 fn rate_of(p: &PricePoint, fallback: Option<f64>) -> Option<f64> {
-    p.divine_exalted.or(fallback).filter(|r| *r > 0.0)
+    p.divine_exalted
+        .or(fallback)
+        .filter(|r| r.is_finite() && *r > 0.0)
 }
 
 /// Thin to at most `MAX_POINTS` by taking the median of each time bucket,
@@ -191,7 +192,7 @@ fn priced_dots(points: &[PricePoint], divine: bool, fallback: Option<f64>) -> Ve
             _ => None,
         };
         // A price that isn't a number can't be drawn: it breaks the run, as an unpriced point does.
-        let Some(v) = value.filter(|v| (0.0..=MOST_AMOUNT).contains(v)) else {
+        let Some(v) = value.filter(|v| (0.0..=MOST_SHOWN_EXALTED).contains(v)) else {
             broken = true;
             continue;
         };
@@ -264,12 +265,14 @@ impl ChartView {
         let start = to_unix_seconds(first.recorded_at);
         let end = to_unix_seconds(last.recorded_at.max(at)).max(start + 1);
 
-        // Show divine once the price is worth one, using each point's rate.
+        // Show divine once the price is worth one, using each point's rate. Only a
+        // price that is drawn can decide the unit.
         let fallback = points.iter().rev().find_map(|p| p.divine_exalted);
-        let latest = points
-            .iter()
-            .rev()
-            .find_map(|p| p.median_exalted.map(|m| (p, m)));
+        let latest = points.iter().rev().find_map(|p| {
+            p.median_exalted
+                .filter(|m| (0.0..=MOST_SHOWN_EXALTED).contains(m))
+                .map(|m| (p, m))
+        });
         let divine = latest
             .and_then(|(p, m)| rate_of(p, fallback).map(|r| m / r >= 1.0))
             .unwrap_or(false);
@@ -319,7 +322,7 @@ impl ChartView {
                 .enumerate()
                 .map(|(i, d)| {
                     let cmd = if i == 0 { "M" } else { "L" };
-                    format!("{cmd}{:.1} {:.1}", scale.x(d.t), scale.y(d.v))
+                    format!("{cmd}{} {}", scale.x(d.t), scale.y(d.v))
                 })
                 .collect::<Vec<_>>()
                 .join(" ");

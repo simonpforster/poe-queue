@@ -175,11 +175,11 @@ pub(crate) fn item_view(
     divine_rate: Option<f64>,
     stale_after: Duration,
 ) -> ItemView {
-    // A price that isn't a number (a damaged row) is no price at all.
+    // A price that isn't a sensible number (a damaged row) is no price at all.
     let price_exalted = item
         .current_price()
         .map(|p| p.amount)
-        .filter(|a| a.is_finite());
+        .filter(|a| a.is_finite() && *a >= 0.0);
     ItemView {
         id: item.id().clone(),
         name: item.name().to_string(),

@@ -10,6 +10,7 @@ use poe_queue_application::port::inbound::item::{
 };
 use poe_queue_application::port::inbound::league::QueryLeagues;
 use poe_queue_domain::item::category::ItemCategory;
+use poe_queue_domain::item::value::MOST_SHOWN_EXALTED;
 use poe_queue_domain::league::League;
 
 use super::crafting::gem::{self as crafting, GemCraftPanel};
@@ -135,14 +136,12 @@ fn is_tiny(n: f64) -> bool {
     n > 0.0 && n < SMALLEST_SHOWN
 }
 
-/// The largest price printed in full, far past anything sold: a garbage
-/// price must not print a number hundreds of digits long.
-const MOST_SHOWN: f64 = 1e12;
-
 /// The price in exalted for a tooltip, e.g. `3.50 exalted`.
 pub(crate) fn exact_price(exalted: f64) -> String {
-    if exalted > MOST_SHOWN {
-        format!(">{MOST_SHOWN} exalted")
+    if exalted.is_nan() || exalted < -MOST_SHOWN_EXALTED {
+        "n/a".to_string()
+    } else if exalted > MOST_SHOWN_EXALTED {
+        format!(">{MOST_SHOWN_EXALTED} exalted")
     } else if is_tiny(exalted) {
         format!("<{SMALLEST_SHOWN} exalted")
     } else {
@@ -153,8 +152,11 @@ pub(crate) fn exact_price(exalted: f64) -> String {
 /// Show divines once an item is worth at least one, otherwise exalted.
 pub(crate) fn format_price(exalted: f64, divine: Option<f64>) -> PriceTag {
     fn short(n: f64) -> String {
-        if n > MOST_SHOWN {
-            return format!(">{MOST_SHOWN}");
+        if n.is_nan() || n < -MOST_SHOWN_EXALTED {
+            return "n/a".to_string();
+        }
+        if n > MOST_SHOWN_EXALTED {
+            return format!(">{MOST_SHOWN_EXALTED}");
         }
         if is_tiny(n) {
             return format!("<{SMALLEST_SHOWN}");
