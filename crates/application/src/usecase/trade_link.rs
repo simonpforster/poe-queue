@@ -123,6 +123,19 @@ impl TradeLinkPriceUseCase {
             Err(e) => return Ok(Err(e)),
         };
         let price_exalted = market.median;
+        // The image before the price: once the price is saved the board draws it
+        // from there, and an entry bought from then on must already have kept it.
+        if let Some(icon) = &icon {
+            let of_link = |url: &str| TradeSearchLink::parse(url).is_ok_and(|l| l == *link);
+            let stored = remember_found(self.queues.as_ref(), link.search_id(), icon, |_, e| {
+                e.trade_link().is_some_and(of_link)
+            })
+            .await;
+            // The price is worth keeping even when the entries' image isn't stored.
+            if let Err(e) = stored {
+                warn!(search = link.search_id(), error = %e, "could not store a search's image on its entries");
+            }
+        }
         let record = TradeLinkPriceRecord {
             link: link.clone(),
             outcome,
@@ -133,13 +146,6 @@ impl TradeLinkPriceUseCase {
             fetched_at: now(),
         };
         self.prices.save(&record).await?;
-        if let Some(icon) = &record.icon {
-            let of_link = |url: &str| TradeSearchLink::parse(url).is_ok_and(|l| l == record.link);
-            remember_found(self.queues.as_ref(), link.search_id(), icon, |_, e| {
-                e.trade_link().is_some_and(of_link)
-            })
-            .await?;
-        }
         self.record_point(&record, market).await;
         info!(%league, search = link.search_id(), ?outcome, price = ?price_exalted, "trade link price stored");
         Ok(Ok(record))
@@ -438,6 +444,7 @@ mod tests {
     }
 
     struct Fixture {
+        queues: Arc<MemQueues>,
         uc: TradeLinkPriceUseCase,
         trade: Arc<FakeTrade>,
         prices: Arc<MemLinkPrices>,
@@ -487,6 +494,7 @@ mod tests {
         for link in open {
             queues.add_open(&League::standard(), Some("Entry"), Some(link));
         }
+        let kept_queues = queues.clone();
         let events = Arc::new(RecordedEvents::default());
         let history = Arc::new(MemPriceHistory::default());
         let uc = TradeLinkPriceUseCase::new(
@@ -502,12 +510,35 @@ mod tests {
             },
         );
         Fixture {
+            queues: kept_queues,
             uc,
             trade,
             prices,
             history,
             events,
         }
+    }
+
+    #[tokio::test]
+    async fn the_image_is_kept_on_the_entry_before_the_price_is_saved() {
+        let f = fixture(false, &[PRICED]).await;
+        let id = f.queues.all_entries().await.unwrap()[0].1.id().clone();
+        // The board draws the image from the saved price, so an entry bought
+        // from then on must already have kept it.
+        let at_save = Arc::new(Mutex::new(None));
+        let (queues, seen) = (f.queues.clone(), at_save.clone());
+        *f.prices.before_save.lock().unwrap() = Some(Box::new(move || {
+            *seen.lock().unwrap() = Some(queues.icon_of(&id));
+        }));
+
+        assert!(f.uc.refresh_one(PRICED).await.unwrap());
+
+        let kept = at_save.lock().unwrap().clone();
+        assert_eq!(
+            kept,
+            Some(ItemIcon::parse(HEADHUNTER_ICON)),
+            "the entry had its image when the price was saved"
+        );
     }
 
     #[tokio::test]

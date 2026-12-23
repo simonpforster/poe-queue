@@ -10,8 +10,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use poe_queue_adapter::outbound::persistence::item_repo::SqliteItemRepository;
+use poe_queue_adapter::outbound::persistence::queue_repo::SqliteQueueRepository;
 use poe_queue_application::port::inbound::entry_icon::KeepEntryIcons;
 use poe_queue_application::port::outbound::item_repo::ItemRepository;
+use poe_queue_application::port::outbound::queue_repo::QueueRepository;
 use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::league::League;
 use reqwest::StatusCode;
@@ -378,4 +380,38 @@ async fn entries_without_an_image_show_their_category_or_a_placeholder() {
     );
     assert_eq!(content_type(&res), "image/svg+xml");
     assert!(res.text().await.unwrap().contains(r#"<symbol id="weapon""#));
+}
+
+#[tokio::test]
+async fn a_bought_entry_is_pictured_only_while_it_has_no_image() {
+    let app = spawn().await;
+    let (alice, group) = member(&app).await;
+    for name in ["Doom Loop", "Doom Ring", "Doom Belt", "Doom Gem"] {
+        app.add_entry(&alice, &group, name, false).await;
+    }
+    sqlx::query("UPDATE queue_items SET status = 'purchased', position = NULL WHERE custom_name != 'Doom Belt'")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE queue_items SET icon_url = '' WHERE custom_name = 'Doom Gem'")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE queue_items SET icon_url = ? WHERE custom_name = 'Doom Ring'")
+        .bind(format!("{CDN}/Old.png"))
+        .execute(&app.db)
+        .await
+        .unwrap();
+
+    let found = SqliteQueueRepository::new(app.db.clone())
+        .custom_entries_to_picture_containing("doom")
+        .await
+        .unwrap();
+    let mut names: Vec<_> = found.iter().filter_map(|(_, e)| e.custom_name()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["Doom Belt", "Doom Gem", "Doom Loop"],
+        "the open entry, and bought ones with no image (or an empty one); not the one that has one"
+    );
 }

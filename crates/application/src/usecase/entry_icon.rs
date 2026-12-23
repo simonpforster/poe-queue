@@ -86,8 +86,9 @@ fn icon_of(item: &PoeItem) -> Option<ItemIcon> {
     ItemIcon::parse(item.icon_url())
 }
 
-/// Store an image a trade search just found on the open custom entries it is
-/// of. `needle` is text such entries' names or links contain, to narrow the
+/// Store an image a trade search just found on the custom entries it is of:
+/// open ones, and bought ones that have no image (one with an image keeps it).
+/// `needle` is text such entries' names or links contain, to narrow the
 /// query; `is_of` decides. Entries with a catalogue item keep that item's
 /// image.
 pub(crate) async fn remember_found(
@@ -97,7 +98,7 @@ pub(crate) async fn remember_found(
     is_of: impl Fn(&League, &QueueItem) -> bool + Send,
 ) -> Result<(), RepoError> {
     let found: Vec<_> = queues
-        .open_custom_entries_containing(needle)
+        .custom_entries_to_picture_containing(needle)
         .await?
         .into_iter()
         .filter(|(league, e)| e.icon() != Some(icon) && is_of(league, e))
@@ -157,5 +158,41 @@ impl KeepEntryIcons for EntryIconUseCase {
             self.events.publish(DomainEvent::PricesRefreshed);
         }
         Ok(changed.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::MemQueues;
+
+    fn icon(name: &str) -> ItemIcon {
+        ItemIcon::parse(&format!("https://web.poecdn.com/gen/{name}.png")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_found_image_goes_to_open_entries_and_to_bought_ones_with_none() {
+        let queues = MemQueues::default();
+        let league = League::standard();
+        let name = Some("Spark 21/20");
+        let open = queues.add_open(&league, name, None);
+        let bare = queues.add_purchased(&league, name, None, None);
+        let kept = queues.add_purchased(&league, name, None, Some(icon("Old")));
+
+        remember_found(&queues, "Spark", &icon("Spark"), |_, _| true)
+            .await
+            .unwrap();
+
+        assert_eq!(queues.icon_of(&open), Some(icon("Spark")));
+        assert_eq!(
+            queues.icon_of(&bare),
+            Some(icon("Spark")),
+            "bought with none"
+        );
+        assert_eq!(
+            queues.icon_of(&kept),
+            Some(icon("Old")),
+            "a bought entry keeps its image"
+        );
     }
 }

@@ -31,10 +31,11 @@ pub trait QueueRepository: Send + Sync {
     /// Every entry of every group, purchased ones too, with its group's
     /// league.
     async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError>;
-    /// Queued and staged entries without a catalogue item whose name or
-    /// trade link contains `needle`, ignoring case, each with its group's
-    /// league.
-    async fn open_custom_entries_containing(
+    /// Entries without a catalogue item whose name or trade link contains
+    /// `needle`, ignoring case, each with its group's league: queued and
+    /// staged ones, and purchased ones that have no stored image yet (a bought
+    /// entry keeps the image it has, but may still be given one).
+    async fn custom_entries_to_picture_containing(
         &self,
         needle: &str,
     ) -> Result<Vec<(League, QueueItem)>, RepoError>;
