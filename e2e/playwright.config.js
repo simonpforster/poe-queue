@@ -18,8 +18,10 @@ const db = path.join(os.tmpdir(), `poe-queue-e2e-${process.env.E2E_RUN}.db`);
 module.exports = defineConfig({
   testDir: "./tests",
   globalTeardown: "./teardown.js",
-  timeout: 60_000,
-  expect: { timeout: 10_000 },
+  // Budgets, not expectations: the dev machine can run at several times its core
+  // count with other builds, which stretches a request from milliseconds to seconds.
+  timeout: 120_000,
+  expect: { timeout: 30_000 },
   fullyParallel: false,
   workers: 1,
   retries: process.env.CI ? 1 : 0,
@@ -27,6 +29,8 @@ module.exports = defineConfig({
   reporter: process.env.CI ? [["github"], ["html", { open: "never" }]] : "list",
   use: {
     baseURL: `http://127.0.0.1:${APP_PORT}`,
+    actionTimeout: 30_000,
+    navigationTimeout: 60_000,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },

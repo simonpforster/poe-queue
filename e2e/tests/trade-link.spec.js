@@ -33,8 +33,12 @@ async function addEntry(page, name, link) {
   await page.evaluate(() => { document.querySelector("#add details.edit").open = true; });
   await page.fill("#custom_name", name);
   await page.fill("#trade_link", link);
-  await page.locator("#add").getByRole("button", { name: "Add to queue" }).click();
-  await expect(page.locator("#custom_name")).toHaveValue(""); // the form clears once the entry is in
+  // The form clears once the add's response is swapped in, so wait for the response first.
+  await Promise.all([
+    page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/entries")),
+    page.locator("#add").getByRole("button", { name: "Add to queue" }).click(),
+  ]);
+  await expect(page.locator("#custom_name")).toHaveValue("");
   return page.locator("#queue-list li").filter({ hasText: name });
 }
 

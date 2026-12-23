@@ -175,11 +175,14 @@ test("a drop on a tile in the middle of the queue lands after it, every time", a
     // The shadow has shifted the tiles; aim at the target where it is now.
     const now = await target.boundingBox();
     await page.mouse.move(now.x + now.width * 0.75, now.y + now.height * 0.5, { steps: 4 });
+    const saved = page.waitForResponse((r) => r.request().method() === "POST" && /\/entries\/[^/]+\/move$/.test(r.url()));
     await page.mouse.up();
+    await saved; // the board changes at once; later steps must not race the save
     await expect(page.locator("#queue-list")).toContainText(moved);
     expect(await names()).toEqual([before[0], before[1], moved, ...before.slice(2)]);
     // Something new to drop in the next round.
     await page.mouse.move(0, 0); // live updates wait while the pointer is on a tile
+    await expect(page.locator(".tile:hover")).toHaveCount(0); // :hover follows the pointer a frame later
     await page.request.post(`${url}/entries`, { form: { custom_name: `T${round}`, destination: "staging" } });
     await expect(page.locator("#staging-list")).toContainText(`T${round}`, { timeout: 15_000 });
   }
