@@ -112,7 +112,7 @@ impl ViewReporter {
         let known = match self.searches.all(SearchKind::Link).await {
             Ok(k) => k,
             Err(e) => {
-                tracing::warn!(error = %e, "could not look up searches searches for keep-alives");
+                tracing::warn!(error = %e, "could not look up tracked searches for keep-alives");
                 return;
             }
         };

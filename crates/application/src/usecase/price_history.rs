@@ -132,15 +132,17 @@ impl PriceHistoryUseCase {
         range: HistoryRange,
         at: Timestamp,
     ) -> Result<(History, PriceUnit), TrackerError> {
-        let divine = self.read(tracker, id, range, PriceUnit::Divine, at).await?;
-        let worth_one = divine
-            .points
-            .iter()
-            .rev()
-            .find_map(|p| p.median.filter(|m| valid(*m)))
-            .is_some_and(|m| m >= 1.0);
-        if worth_one {
-            return Ok((divine, PriceUnit::Divine));
+        // A divine read that fails still leaves the exalted one to try.
+        if let Ok(divine) = self.read(tracker, id, range, PriceUnit::Divine, at).await {
+            let worth_one = divine
+                .points
+                .iter()
+                .rev()
+                .find_map(|p| p.median.filter(|m| valid(*m)))
+                .is_some_and(|m| m >= 1.0);
+            if worth_one {
+                return Ok((divine, PriceUnit::Divine));
+            }
         }
         let base = self.read(tracker, id, range, PriceUnit::Base, at).await?;
         Ok((base, PriceUnit::Base))

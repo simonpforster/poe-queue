@@ -120,7 +120,7 @@ Rules for the report:
 
 ### Where the hook lives
 
-In the application layer, not the HTTP handlers: `PriceHistoryUseCase::entry_history` (`usecase/price_history.rs`) already resolves the group, the entry and the viewer, and both handlers (`price_chart::entry_chart` and `entry_history_page`) go through it. After it has the entry's tracker id (from `tracked_searches`) and has read the history, it hands the tracker id and the viewer to the `ViewReporter`, which the flush job sends in batches through the port's `report_views` (`POST /api/v1/views`). The HMAC, the once-a-day set and the one-minute batch flush live in a small `ViewReporter` in the application layer (the secret comes in through config, below), so the adapter stays a plain HTTP client.
+In the application layer, not the HTTP handlers: `PriceHistoryUseCase::entry_history` (`usecase/price_history.rs`) already resolves the group, the entry and the viewer, and both handlers (`price_chart::entry_chart` and `entry_history_page`) go through it. Once the access check has passed and it has the entry's tracker id (from `tracked_searches`), before it reads the history (a failed read is still a look), it hands the tracker id and the viewer to the `ViewReporter`, which the flush job sends in batches through the port's `report_views` (`POST /api/v1/views`). The HMAC, the once-a-day set and the one-minute batch flush live in a small `ViewReporter` in the application layer (the secret comes in through config, below), so the adapter stays a plain HTTP client.
 
 ### What this means for poe-queue's prices
 
