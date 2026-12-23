@@ -441,11 +441,11 @@ async fn a_slow_tracker_times_out_and_a_dead_one_is_unavailable() {
         }),
     );
     let base = serve(app).await;
-    tokio::time::pause();
-    let started = tokio::time::Instant::now();
-    let err = client(&base, None).status().await.unwrap_err();
+    let slow = HttpPriceTracker::with_timeout(&base, None, Duration::from_millis(100)).unwrap();
+    let started = std::time::Instant::now();
+    let err = slow.status().await.unwrap_err();
     assert!(matches!(err, TrackerError::Unavailable(_)), "{err:?}");
-    assert!(started.elapsed() < Duration::from_secs(60));
+    assert!(started.elapsed() < Duration::from_secs(30));
     // Nothing listens here.
     let err = client("http://127.0.0.1:1", None)
         .status()

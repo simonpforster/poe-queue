@@ -41,9 +41,22 @@ impl HttpPriceTracker {
     /// Returns [`TrackerError::Unavailable`] when the HTTP client can't be built,
     /// or when the token can't be sent as a header.
     pub fn new(base_url: &str, token: Option<&str>) -> Result<Self, TrackerError> {
+        Self::with_timeout(base_url, token, REQUEST_TIMEOUT)
+    }
+
+    /// Like [`Self::new`], with another time to wait for each request.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`].
+    pub fn with_timeout(
+        base_url: &str,
+        token: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Self, TrackerError> {
         let mut builder = reqwest::Client::builder()
             .user_agent(USER_AGENT)
-            .timeout(REQUEST_TIMEOUT);
+            .timeout(timeout);
         if let Some(token) = token {
             let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
                 TrackerError::Unavailable("the service token isn't a header".into())
@@ -135,7 +148,8 @@ async fn check(response: Response) -> Result<Response, TrackerError> {
         StatusCode::TOO_MANY_REQUESTS => TrackerError::RateLimited {
             retry_after_secs: retry_after
                 .or(problem.and_then(|p| p.retry_after_s))
-                .unwrap_or(DEFAULT_RETRY_SECS),
+                .unwrap_or(DEFAULT_RETRY_SECS)
+                .max(1),
         },
         _ => TrackerError::Unavailable(format!("{status}: {detail}")),
     })

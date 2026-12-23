@@ -238,7 +238,9 @@ pub trait PriceTracker: Send + Sync {
     async fn status(&self) -> Result<TrackerStatus, TrackerError>;
 
     /// Tell the tracker that people looked at searches, which keeps them
-    /// refreshed. Without a service token this does nothing.
+    /// refreshed. Without a service token this does nothing. A large batch
+    /// goes in several calls, so after an error some views may already have
+    /// been counted: don't resend the whole batch.
     async fn report_views(&self, views: &[ViewReport]) -> Result<(), TrackerError>;
 
     /// Tell the tracker that people saw searches on a board: it resets their

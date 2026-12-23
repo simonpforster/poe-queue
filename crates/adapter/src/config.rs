@@ -686,7 +686,6 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
         }
     }
 
-    /// A value `parse` accepts, or `None` when the setting is unset.
     fn tracker(&mut self) -> Tracker {
         Tracker {
             url: self.url("TRACKER_URL"),
@@ -719,6 +718,7 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
         }
     }
 
+    /// A value `parse` accepts, or `None` when the setting is unset.
     fn optional<T>(
         &mut self,
         key: &str,

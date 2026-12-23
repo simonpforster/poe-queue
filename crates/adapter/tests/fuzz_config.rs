@@ -120,7 +120,9 @@ fn valid(key: &str) -> BoxedStrategy<String> {
             .boxed(),
         "TRUSTED_PROXY_HOPS" => (0u8..6).prop_map(|n| n.to_string()).boxed(),
         "REGISTER_LIMIT" => (1usize..=100_000).prop_map(|n| n.to_string()).boxed(),
-        "PUBLIC_URL" | "POE2SCOUT_URL" | "TRADE_URL" => url,
+        "PUBLIC_URL" | "POE2SCOUT_URL" | "TRADE_URL" | "TRACKER_URL" => url,
+        "TRACKER_TOKEN" => "[A-Za-z0-9_-]{8,40}".boxed(),
+        "TRACKER_CLIENT_KEY_SECRET" => "[A-Za-z0-9]{16,40}".boxed(),
         "POE_LEAGUE" => "[A-Za-z][A-Za-z0-9]{0,20}".boxed(),
         "TRADE_CONTACT" => "[a-z]{1,8}@[a-z]{1,8}\\.test".boxed(),
         "TRADE_RATE_MARGIN" => (0u8..=50, prop::sample::select(vec!["", "%"]))
@@ -208,7 +210,7 @@ proptest! {
                     prop_assert!(named, "problem names no setting: {p}");
                 }
                 // Credentials in an address are never echoed back.
-                for key in ["PUBLIC_URL", "POE2SCOUT_URL", "TRADE_URL"] {
+                for key in ["PUBLIC_URL", "POE2SCOUT_URL", "TRADE_URL", "TRACKER_URL"] {
                     if let Some(v) = vars.get(key).filter(|v| v.contains("pw@")) {
                         for p in e.problems().iter().filter(|p| p.starts_with(key)) {
                             prop_assert!(!p.contains(v.trim()), "{key} echoed");
@@ -245,8 +247,15 @@ proptest! {
             .split(' ')
             .filter_map(|pair| pair.split_once('='))
             .filter(|(_, v)| *v != "unset")
-            // The log only says whether a contact is set, never what it is.
-            .map(|(k, v)| (k.to_string(), if k == "TRADE_CONTACT" { "x".into() } else { v.to_string() }))
+            // The log only says whether a contact or a secret is set, never what it is.
+            .map(|(k, v)| {
+                let v = match k {
+                    "TRADE_CONTACT" | "TRACKER_TOKEN" => "x",
+                    "TRACKER_CLIENT_KEY_SECRET" => "0123456789abcdef",
+                    _ => v,
+                };
+                (k.to_string(), v.to_string())
+            })
             .collect();
         let again = read(&back).map_err(|e| TestCaseError::fail(format!("{summary}: {e}")))?;
         prop_assert_eq!(again.summary(), summary);
@@ -257,6 +266,20 @@ proptest! {
         let vars = HashMap::from([("TRADE_CONTACT".to_string(), contact.clone())]);
         let summary = read(&vars).unwrap().summary();
         prop_assert!(!summary.contains(&contact));
+    }
+
+    #[test]
+    fn the_tracker_secrets_are_never_logged(
+        token in "zq[A-Za-z0-9_-]{8,30}",
+        secret in "zq[A-Za-z0-9]{16,30}",
+    ) {
+        let vars = HashMap::from([
+            ("TRACKER_TOKEN".to_string(), token.clone()),
+            ("TRACKER_CLIENT_KEY_SECRET".to_string(), secret.clone()),
+        ]);
+        let c = read(&vars).unwrap();
+        let shown = format!("{} {c:?}", c.summary());
+        prop_assert!(!shown.contains(&token) && !shown.contains(&secret));
     }
 
     #[test]
