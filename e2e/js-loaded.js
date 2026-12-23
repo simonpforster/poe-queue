@@ -25,6 +25,7 @@ module.exports.jsLoaded = async (page) => {
     try {
       await page.waitForFunction(outcome, null, { timeout: WAIT });
     } catch (error) {
+      if (error.name !== "TimeoutError") throw error;
       throw new Error(
         `neither html.js nor the loader's fallback appeared in ${WAIT / 1000}s: the page didn't finish loading, or its scripts failed`,
         { cause: error },
