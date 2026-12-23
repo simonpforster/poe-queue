@@ -36,7 +36,7 @@
     .container{max-width:900px;margin:0 auto;padding:var(--s4)}
     .narrow{max-width:400px;margin:var(--s6) auto}
     .card{background:var(--bg-card);border:1px solid var(--border);border-radius:var(--r-lg);padding:var(--s4);box-shadow:0 2px 4px var(--shadow);margin-bottom:var(--s4)}
-    h1{font-size:var(--t-xl);margin-bottom:var(--s4);color:var(--accent)}
+    h1{font-size:var(--t-xl);margin-bottom:var(--s4);color:var(--accent);overflow-wrap:anywhere}
     h2{font-size:var(--t-lg);margin-bottom:var(--s3)}
     .flush{margin:0}
     a{color:var(--link);text-decoration:none}
@@ -59,9 +59,9 @@
     .form-group label{display:block;margin-bottom:var(--s1);font-size:var(--t-base);font-weight:500}
     .error{color:var(--danger);font-size:var(--t-base);margin-bottom:var(--s3)}
     nav{display:flex;justify-content:space-between;align-items:center;padding:var(--s3) var(--s4);border-bottom:1px solid var(--accent);background:var(--bg-card)}
-    nav .nav-right{display:flex;align-items:center;gap:var(--s3)}
+    nav .nav-right{display:flex;align-items:center;gap:var(--s3);min-width:0}
     .brand{color:var(--accent);letter-spacing:.06em;text-transform:uppercase}
-    .nav-name{font-size:var(--t-base)}
+    .nav-name{font-size:var(--t-base);max-width:10rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .theme-toggle{background:none;border:1px solid var(--input-border);border-radius:var(--r);padding:var(--s1) var(--s2);cursor:pointer;color:var(--fg);font-size:var(--t-md)}
     .theme-toggle::before{content:var(--theme-icon)}
     .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -189,6 +189,9 @@
     details.edit form{margin-top:var(--s2)}
     summary{cursor:pointer}
     summary h2{display:inline}
+    .crumb{margin-bottom:var(--s3);overflow-wrap:anywhere}
+    .list li{overflow-wrap:anywhere}
+    {% block page_css %}{% endblock %}
   </style>
   {#- Loader notes: scripts load after first paint (ADR 0004); a page with app.css waits for it so app.js never runs ahead of its rules, and if it fails or takes over 10s the page stays as it is without JS. localStorage is read last because it throws where storage is blocked. -#}
   {#- The only inline script. Keep its body constant (URLs go in attributes), so a

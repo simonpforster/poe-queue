@@ -2,8 +2,12 @@
 {% block title %}Edit {{ e.display_name }} - poe-queue{% endblock %}
 {% import "partials/nav_user.html" as nav %}
 {% block nav_user %}{% call nav::or_login(user) %}{% endcall %}{% endblock %}
+{% block page_css %}
+    section.card form{max-width:40rem}
+{% endblock %}
+{% block main_class %}container wide{% endblock %}
 {% block content %}
-<p class="small"><a href="/groups/{{ id }}#queue">&larr; Back to {{ name }}</a></p>
+<div class="crumb small" role="navigation" aria-label="Breadcrumb"><a href="/groups/{{ id }}#queue"><span aria-hidden="true">&larr;</span> Back to {{ name }}</a></div>
 <section class="card">
   <h1>Edit {{ e.display_name }}</h1>
   {% include "partials/edit_form.html" %}
