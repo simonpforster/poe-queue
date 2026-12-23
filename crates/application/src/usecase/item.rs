@@ -187,7 +187,10 @@ pub(crate) fn item_view(
         category: item.category().to_string(),
         icon_url: item.icon_url().to_string(),
         price_exalted,
-        price_divine: price_exalted.zip(divine_rate).map(|(ex, rate)| ex / rate),
+        price_divine: price_exalted
+            .zip(divine_rate)
+            .map(|(ex, rate)| ex / rate)
+            .filter(|d| d.is_finite()),
         price_updated_at: item.last_price_update().copied(),
         price_stale: item.is_price_stale(stale_after),
     }

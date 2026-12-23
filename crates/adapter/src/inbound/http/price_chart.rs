@@ -191,7 +191,7 @@ fn priced_dots(points: &[PricePoint], divine: bool, fallback: Option<f64>) -> Ve
             _ => None,
         };
         // A price that isn't a number can't be drawn: it breaks the run, as an unpriced point does.
-        let Some(v) = value.filter(|v| v.is_finite() && *v >= 0.0) else {
+        let Some(v) = value.filter(|v| (0.0..=MOST_AMOUNT).contains(v)) else {
             broken = true;
             continue;
         };
@@ -225,7 +225,7 @@ struct Scale {
 
 impl Scale {
     fn x(&self, t: i64) -> f64 {
-        round1(as_f64(t - self.start) / as_f64(self.span) * self.width)
+        round1((as_f64(t - self.start) / as_f64(self.span) * self.width).clamp(0.0, self.width))
     }
 
     fn y(&self, v: f64) -> f64 {

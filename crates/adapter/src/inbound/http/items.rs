@@ -135,9 +135,15 @@ fn is_tiny(n: f64) -> bool {
     n > 0.0 && n < SMALLEST_SHOWN
 }
 
+/// The largest price printed in full, far past anything sold: a garbage
+/// price must not print a number hundreds of digits long.
+const MOST_SHOWN: f64 = 1e12;
+
 /// The price in exalted for a tooltip, e.g. `3.50 exalted`.
 pub(crate) fn exact_price(exalted: f64) -> String {
-    if is_tiny(exalted) {
+    if exalted > MOST_SHOWN {
+        format!(">{MOST_SHOWN} exalted")
+    } else if is_tiny(exalted) {
         format!("<{SMALLEST_SHOWN} exalted")
     } else {
         format!("{exalted:.2} exalted")
@@ -147,6 +153,9 @@ pub(crate) fn exact_price(exalted: f64) -> String {
 /// Show divines once an item is worth at least one, otherwise exalted.
 pub(crate) fn format_price(exalted: f64, divine: Option<f64>) -> PriceTag {
     fn short(n: f64) -> String {
+        if n > MOST_SHOWN {
+            return format!(">{MOST_SHOWN}");
+        }
         if is_tiny(n) {
             return format!("<{SMALLEST_SHOWN}");
         }
@@ -284,5 +293,7 @@ mod tests {
         );
         assert_eq!(exact_price(0.004), "<0.01 exalted");
         assert_eq!(exact_price(3.5), "3.50 exalted");
+        assert_eq!(exact_price(1e300), ">1000000000000 exalted");
+        assert_eq!(format_price(f64::MAX, None).amount, ">1000000000000");
     }
 }
