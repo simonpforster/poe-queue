@@ -101,6 +101,15 @@ fn answers() -> impl Strategy<Value = Vec<Answer>> {
 }
 
 fn run<F: std::future::Future>(f: F) -> F::Output {
+    // The queue logs refusals. With no subscriber on this thread, the log
+    // line's cached interest could race with the log-capturing tests that
+    // run beside these: a sink subscriber keeps it enabled for them.
+    let _quiet = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(std::io::sink)
+            .finish(),
+    );
     tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .start_paused(true)
