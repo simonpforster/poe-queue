@@ -590,10 +590,13 @@ async fn parallel_logins_respect_the_limit() {
 async fn login_time_does_not_reveal_accounts() {
     let app = spawn().await;
     app.register("Alice", "alice@example.test").await;
+    // The fastest of several tries: a busy machine slows single tries, but
+    // a missing hash would show in every one.
     let mut took = vec![];
     for email in ["alice@example.test", "nobody@example.test"] {
-        let start = std::time::Instant::now();
-        for _ in 0..3 {
+        let mut fastest = std::time::Duration::MAX;
+        for _ in 0..4 {
+            let start = std::time::Instant::now();
             app.post(
                 "/login",
                 None,
@@ -601,8 +604,9 @@ async fn login_time_does_not_reveal_accounts() {
                 &[("email", email), ("password", "wrong-password")],
             )
             .await;
+            fastest = fastest.min(start.elapsed());
         }
-        took.push(start.elapsed());
+        took.push(fastest);
     }
     assert!(
         took[0] < took[1] * 3,

@@ -54,7 +54,7 @@ fn encode(s: &str) -> String {
     })
 }
 
-async fn seed_item(
+async fn seed_hostile_item(
     app: &TestApp,
     n: usize,
     name: &str,
@@ -136,7 +136,7 @@ async fn hostile_catalogue(app: &TestApp, damaged: bool) {
         "\"zq=\"",
     ];
     for (n, price) in prices.iter().enumerate() {
-        seed_item(
+        seed_hostile_item(
             app,
             n,
             names[n % names.len()],
