@@ -11,7 +11,7 @@ use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::item::value::{PoeItemId, Price};
 use poe_queue_domain::league::League;
 
-use super::{db_err, parse_db_string, parse_uuid};
+use super::{db_err, parse_db_string, parse_uuid, placeholders};
 
 /// Item columns plus its price in the league bound as `?1`.
 const SELECT: &str = "SELECT i.id, i.api_id, i.name, i.base_type, i.category, i.icon_url,
@@ -176,13 +176,9 @@ impl ItemRepository for SqliteItemRepository {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        // Only numbered placeholders are interpolated; values are bound.
-        let placeholders = (2..ids.len() + 2)
-            .map(|n| format!("?{n}"))
-            .collect::<Vec<_>>()
-            .join(",");
+        let in_list = placeholders(ids.len(), 1);
         let mut query = sqlx::query_as::<_, ItemRow>(sqlx::AssertSqlSafe(format!(
-            "{SELECT} WHERE i.id IN ({placeholders})"
+            "{SELECT} WHERE i.id IN ({in_list})"
         )))
         .bind(league.as_str());
         for id in ids {
@@ -217,13 +213,9 @@ impl ItemRepository for SqliteItemRepository {
         if api_ids.is_empty() {
             return Ok(HashMap::new());
         }
-        // Only numbered placeholders are interpolated; values are bound.
-        let placeholders = (2..api_ids.len() + 2)
-            .map(|n| format!("?{n}"))
-            .collect::<Vec<_>>()
-            .join(",");
+        let in_list = placeholders(api_ids.len(), 1);
         let mut query = sqlx::query_as::<_, ItemRow>(sqlx::AssertSqlSafe(format!(
-            "{SELECT} WHERE i.api_id IN ({placeholders})"
+            "{SELECT} WHERE i.api_id IN ({in_list})"
         )))
         .bind(league.as_str());
         for id in api_ids {

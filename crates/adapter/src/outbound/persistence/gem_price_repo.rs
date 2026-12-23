@@ -10,7 +10,7 @@ use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
 
-use super::{db_err, parse_db_string};
+use super::{db_err, parse_db_string, placeholders};
 
 pub struct SqliteGemPriceRepository {
     pool: SqlitePool,
@@ -50,15 +50,11 @@ impl GemPriceRepository for SqliteGemPriceRepository {
         if targets.is_empty() {
             return Ok(HashMap::new());
         }
-        // Only numbered placeholders are interpolated; values are bound.
-        let placeholders = (2..targets.len() + 2)
-            .map(|n| format!("?{n}"))
-            .collect::<Vec<_>>()
-            .join(",");
+        let in_list = placeholders(targets.len(), 1);
         let mut query = sqlx::query_as::<_, GemPriceRow>(sqlx::AssertSqlSafe(format!(
             "SELECT gem, name, known, kind, price_exalted, listings, search_url, icon_url,
                     fetched_at
-             FROM gem_prices WHERE league = ?1 AND gem IN ({placeholders})"
+             FROM gem_prices WHERE league = ?1 AND gem IN ({in_list})"
         )))
         .bind(league.as_str());
         for t in targets {

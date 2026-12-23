@@ -23,3 +23,24 @@ pub(crate) fn parse_db_string(s: &str) -> Result<Timestamp, RepoError> {
     poe_queue_domain::time::parse_db_string(s)
         .map_err(|e| RepoError::Database(format!("invalid timestamp {s:?}: {e}")))
 }
+
+/// `?{offset+1},…,?{offset+n}` for an `IN (…)` list. Only placeholders reach
+/// the SQL text; the caller binds the values.
+pub(crate) fn placeholders(n: usize, offset: usize) -> String {
+    (offset + 1..=offset + n)
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::placeholders;
+
+    #[test]
+    fn placeholders_are_numbered_after_the_offset() {
+        assert_eq!(placeholders(3, 0), "?1,?2,?3");
+        assert_eq!(placeholders(2, 1), "?2,?3");
+        assert_eq!(placeholders(0, 4), "");
+    }
+}

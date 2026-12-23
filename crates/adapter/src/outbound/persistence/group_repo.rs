@@ -12,7 +12,7 @@ use poe_queue_domain::league::League;
 use poe_queue_domain::time::to_db_string;
 use poe_queue_domain::user::value::UserId;
 
-use super::{db_err, parse_db_string, parse_uuid};
+use super::{db_err, parse_db_string, parse_uuid, placeholders};
 
 pub struct SqliteGroupRepository {
     pool: SqlitePool,
@@ -41,12 +41,11 @@ impl SqliteGroupRepository {
         if rows.is_empty() {
             return Ok(vec![]);
         }
-        let placeholders = vec!["?"; rows.len()].join(",");
+        let in_list = placeholders(rows.len(), 0);
         let sql = format!(
             "SELECT group_id, user_id, role, joined_at FROM group_members
-             WHERE group_id IN ({placeholders}) ORDER BY joined_at"
+             WHERE group_id IN ({in_list}) ORDER BY joined_at"
         );
-        // Only `?` placeholders are interpolated; values are bound.
         let mut query = sqlx::query_as::<_, MemberRow>(AssertSqlSafe(sql));
         for row in &rows {
             query = query.bind(&row.id);
