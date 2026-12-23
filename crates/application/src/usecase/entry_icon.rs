@@ -98,7 +98,7 @@ pub(crate) async fn remember_found(
     is_of: impl Fn(&League, &QueueItem) -> bool + Send,
 ) -> Result<(), RepoError> {
     let found: Vec<_> = queues
-        .custom_entries_to_picture_containing(needle)
+        .custom_entries_needing_picture_containing(needle)
         .await?
         .into_iter()
         .filter(|(league, e)| e.icon() != Some(icon) && is_of(league, e))
@@ -107,7 +107,7 @@ pub(crate) async fn remember_found(
     if found.is_empty() {
         return Ok(());
     }
-    queues.remember_icons(&found).await
+    queues.remember_found_icons(&found).await
 }
 
 #[async_trait]
@@ -193,6 +193,37 @@ mod tests {
             queues.icon_of(&kept),
             Some(icon("Old")),
             "a bought entry keeps its image"
+        );
+    }
+
+    #[tokio::test]
+    async fn two_searches_that_saw_a_bare_bought_entry_leave_it_the_first_image() {
+        let queues = MemQueues::default();
+        let league = League::standard();
+        let bought = queues.add_purchased(&league, Some("Spark 21/20"), None, None);
+        let open = queues.add_open(&league, Some("Spark 21/20"), None);
+        // Both searches read the entries before either wrote.
+        let seen = queues
+            .custom_entries_needing_picture_containing("Spark")
+            .await
+            .unwrap();
+        assert_eq!(seen.len(), 2);
+        let both = |icon: ItemIcon| [(bought.clone(), icon.clone()), (open.clone(), icon)];
+
+        queues
+            .remember_found_icons(&both(icon("First")))
+            .await
+            .unwrap();
+        queues
+            .remember_found_icons(&both(icon("Second")))
+            .await
+            .unwrap();
+
+        assert_eq!(queues.icon_of(&bought), Some(icon("First")));
+        assert_eq!(
+            queues.icon_of(&open),
+            Some(icon("Second")),
+            "open: newest wins"
         );
     }
 }

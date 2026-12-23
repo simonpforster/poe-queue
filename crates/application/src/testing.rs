@@ -510,7 +510,7 @@ impl QueueRepository for MemQueues {
             .map(|e| (self.league_of(e.group_id()), e.clone()))
             .collect())
     }
-    async fn custom_entries_to_picture_containing(
+    async fn custom_entries_needing_picture_containing(
         &self,
         needle: &str,
     ) -> Result<Vec<(League, QueueItem)>, RepoError> {
@@ -534,6 +534,24 @@ impl QueueRepository for MemQueues {
         self.calls.hit();
         for (id, icon) in icons {
             self.set_icon(id, icon);
+        }
+        Ok(())
+    }
+    async fn remember_found_icons(
+        &self,
+        icons: &[(QueueItemId, ItemIcon)],
+    ) -> Result<(), RepoError> {
+        self.calls.hit();
+        for (id, icon) in icons {
+            let allowed = self
+                .entries
+                .lock()
+                .unwrap()
+                .get(id)
+                .is_some_and(|e| Self::open(e) || e.icon().is_none());
+            if allowed {
+                self.set_icon(id, icon);
+            }
         }
         Ok(())
     }

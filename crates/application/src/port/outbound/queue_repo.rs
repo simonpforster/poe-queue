@@ -35,11 +35,18 @@ pub trait QueueRepository: Send + Sync {
     /// `needle`, ignoring case, each with its group's league: queued and
     /// staged ones, and purchased ones that have no stored image yet (a bought
     /// entry keeps the image it has, but may still be given one).
-    async fn custom_entries_to_picture_containing(
+    async fn custom_entries_needing_picture_containing(
         &self,
         needle: &str,
     ) -> Result<Vec<(League, QueueItem)>, RepoError>;
     /// Replace the stored icons of these entries; entries removed meanwhile
     /// are skipped.
     async fn remember_icons(&self, icons: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError>;
+    /// Like `remember_icons`, for images a search found: an entry that was
+    /// bought meanwhile, and has an image by now, keeps it. The same rule as
+    /// `custom_entries_needing_picture_containing`, applied at the write.
+    async fn remember_found_icons(
+        &self,
+        icons: &[(QueueItemId, ItemIcon)],
+    ) -> Result<(), RepoError>;
 }

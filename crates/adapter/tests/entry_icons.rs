@@ -386,7 +386,13 @@ async fn entries_without_an_image_show_their_category_or_a_placeholder() {
 async fn a_bought_entry_is_pictured_only_while_it_has_no_image() {
     let app = spawn().await;
     let (alice, group) = member(&app).await;
-    for name in ["Doom Loop", "Doom Ring", "Doom Belt", "Doom Gem"] {
+    for name in [
+        "Doom Loop",
+        "Doom Ring",
+        "Doom Belt",
+        "Doom Gem",
+        "Doom Orb",
+    ] {
         app.add_entry(&alice, &group, name, false).await;
     }
     sqlx::query("UPDATE queue_items SET status = 'purchased', position = NULL WHERE custom_name != 'Doom Belt'")
@@ -403,8 +409,22 @@ async fn a_bought_entry_is_pictured_only_while_it_has_no_image() {
         .await
         .unwrap();
 
+    // An entry with a catalogue item takes that item's image: never pictured here.
+    seed_catalogue(
+        &app,
+        &[("Doom Orb", None, "currency", &format!("{CDN}/Doom.png"))],
+    )
+    .await;
+    sqlx::query(
+        "UPDATE queue_items SET poe_item_id = (SELECT id FROM poe_items WHERE name = 'Doom Orb')
+         WHERE custom_name = 'Doom Orb'",
+    )
+    .execute(&app.db)
+    .await
+    .unwrap();
+
     let found = SqliteQueueRepository::new(app.db.clone())
-        .custom_entries_to_picture_containing("doom")
+        .custom_entries_needing_picture_containing("doom")
         .await
         .unwrap();
     let mut names: Vec<_> = found.iter().filter_map(|(_, e)| e.custom_name()).collect();
@@ -414,4 +434,34 @@ async fn a_bought_entry_is_pictured_only_while_it_has_no_image() {
         ["Doom Belt", "Doom Gem", "Doom Loop"],
         "the open entry, and bought ones with no image (or an empty one); not the one that has one"
     );
+
+    // The write holds the same rule: a bought entry that has an image keeps it.
+    let repo = SqliteQueueRepository::new(app.db.clone());
+    let new = poe_queue_domain::item::icon::ItemIcon::parse(&format!("{CDN}/New.png")).unwrap();
+    let all: Vec<_> = repo.all_entries().await.unwrap();
+    let ids: Vec<_> = all
+        .iter()
+        .map(|(_, e)| (e.id().clone(), new.clone()))
+        .collect();
+    repo.remember_found_icons(&ids).await.unwrap();
+    let mut icons: Vec<(String, Option<String>)> = all_icons(&app).await;
+    icons.sort();
+    let want = |name: &str, icon: &str| (name.to_string(), Some(format!("{CDN}/{icon}.png")));
+    assert_eq!(
+        icons,
+        [
+            want("Doom Belt", "New"),
+            want("Doom Gem", "New"),
+            want("Doom Loop", "New"),
+            want("Doom Orb", "New"),
+            want("Doom Ring", "Old"),
+        ]
+    );
+}
+
+async fn all_icons(app: &TestApp) -> Vec<(String, Option<String>)> {
+    sqlx::query_as("SELECT custom_name, icon_url FROM queue_items")
+        .fetch_all(&app.db)
+        .await
+        .unwrap()
 }
