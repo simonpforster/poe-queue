@@ -339,6 +339,7 @@ mod tests {
         tracker: Arc<FakeTracker>,
         gems: Arc<FakeGems>,
         events: Arc<RecordedEvents>,
+        queues: Arc<MemQueues>,
     }
 
     /// Spark is a skill gem, Herald of Ice a spirit gem, and Arc's kind was
@@ -409,6 +410,7 @@ mod tests {
             tracker,
             gems: names,
             events,
+            queues,
         }
     }
 
@@ -707,6 +709,31 @@ mod tests {
             not_found: vec![],
         }));
         f.uc.refresh_queued().await.unwrap();
+        let v =
+            f.uc.compare(&l(), &gem("Spark"), TradeLookup::CachedOnly)
+                .await
+                .unwrap();
+        assert_eq!(v.buy.map(|b| b.exalted), Some(1950.0));
+        assert_eq!(f.registered(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_purchased_gem_keeps_its_price_through_later_passes() {
+        let f = fixture(true, vec![]).await;
+        f.lists("Spark", ID_SPARK, None);
+        f.uc.refresh_one(&l(), &gem("Spark")).await.unwrap();
+        f.queues.add_purchased(&l(), Some("Spark 21/20"), None);
+        *f.tracker.latest.lock().unwrap() = Some(Ok(LatestPrices {
+            items: vec![LatestItem {
+                id: id(ID_SPARK),
+                state: TrackedState::Active,
+                latest: Some(price(Some(1950.0), TrackedOutcome::Priced, 3)),
+            }],
+            not_found: vec![],
+        }));
+        for _ in 0..3 {
+            f.uc.refresh_queued().await.unwrap();
+        }
         let v =
             f.uc.compare(&l(), &gem("Spark"), TradeLookup::CachedOnly)
                 .await

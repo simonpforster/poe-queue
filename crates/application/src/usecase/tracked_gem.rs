@@ -299,7 +299,11 @@ impl TrackedGemPrices {
     async fn wanted(&self) -> Result<Vec<(SearchKey, Option<TrackerQuery>)>, CraftServiceError> {
         let mut seen = std::collections::HashSet::new();
         let mut wanted = Vec::new();
-        for (league, name) in self.queues.open_custom_names().await? {
+        // A bought entry's gem stays wanted, so its price stays; only an
+        // open entry has its search registered.
+        let mut names = self.queues.custom_names().await?;
+        names.sort_by_key(|(_, _, open)| !open);
+        for (league, name, open) in names {
             let Some(target) = GemTarget::from_entry_name(&name) else {
                 continue;
             };
@@ -308,10 +312,13 @@ impl TrackedGemPrices {
                 continue;
             }
             // A gem the names can't give a query for yet is kept, not forgotten.
-            let query = self
-                .search_of(&league, &target)
-                .await
-                .map(|s| Self::query_of(&league, &s));
+            let query = if open {
+                self.search_of(&league, &target)
+                    .await
+                    .map(|s| Self::query_of(&league, &s))
+            } else {
+                None
+            };
             wanted.push((k, query));
         }
         let looked_up: Vec<_> = {

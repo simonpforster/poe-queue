@@ -58,14 +58,16 @@ impl TrackedLinkPrices {
     async fn wanted(
         &self,
     ) -> Result<Vec<(SearchKey, Option<TrackerQuery>)>, TradeLinkServiceError> {
+        // A bought entry's link stays wanted, so its price stays; only an
+        // open entry has its search registered, or a dormant one woken.
         Ok(self
             .queues
-            .open_trade_links()
+            .trade_links()
             .await?
             .into_iter()
-            .filter_map(|url| {
+            .filter_map(|(url, open)| {
                 let link = TradeSearchLink::parse(&url).ok()?;
-                Some((key(&link), Some(TrackerQuery::Link(url))))
+                Some((key(&link), open.then_some(TrackerQuery::Link(url))))
             })
             .collect())
     }
@@ -909,6 +911,68 @@ mod tests {
         f.use_case.refresh_queued().await.unwrap();
         assert_eq!(f.tracker.batch_calls.lock().unwrap().len(), 1, "no batch");
         assert_eq!(f.registered(), 2, "woken by a single call");
+    }
+
+    #[tokio::test]
+    async fn a_purchased_link_keeps_its_price_and_is_never_woken() {
+        let f = fixture(10);
+        let standard = League::new("Standard").unwrap();
+        f.queues
+            .add_purchased(&standard, Some("x"), Some(&url("a")));
+        f.queues.add_open(&standard, Some("y"), Some(&url("b")));
+        f.registers("b", Ok(searched(ID_B, TrackedState::Active, None)));
+        f.stored
+            .0
+            .lock()
+            .unwrap()
+            .insert(("Standard".into(), "a".into()), id(ID_A));
+        f.latest_is(
+            vec![
+                item(ID_A, TrackedState::Active, Some(priced(4.5))),
+                item(ID_B, TrackedState::Active, Some(priced(5.0))),
+            ],
+            vec![],
+        );
+        for _ in 0..3 {
+            f.use_case.refresh_queued().await.unwrap();
+        }
+        assert_eq!(f.price("a").await.exalted, Some(4.5), "kept past passes");
+        // The tracker lets it go dormant: the board says so, and nothing wakes it.
+        f.latest_is(
+            vec![
+                item(ID_A, TrackedState::Dormant, Some(priced(4.5))),
+                item(ID_B, TrackedState::Active, Some(priced(5.0))),
+            ],
+            vec![],
+        );
+        f.use_case.refresh_queued().await.unwrap();
+        f.age(Duration::hours(25));
+        f.latest_is(
+            vec![
+                item(ID_A, TrackedState::Dormant, Some(priced(4.5))),
+                item(ID_B, TrackedState::Active, Some(priced(5.0))),
+            ],
+            vec![],
+        );
+        f.use_case.refresh_queued().await.unwrap();
+        assert_eq!(f.problem("a").await, Some(TradeLinkProblem::Dormant));
+        assert_eq!(f.registered(), 1, "only the open link was ever registered");
+    }
+
+    #[tokio::test]
+    async fn a_chunk_the_tracker_refuses_is_marked_whole() {
+        let f = fixture(10);
+        for s in ["a", "b", "c"] {
+            f.open(s);
+        }
+        *f.tracker.batch_error.lock().unwrap() = Some(TrackerError::Rejected("too big".into()));
+        f.use_case.refresh_queued().await.unwrap();
+        for s in ["a", "b", "c"] {
+            assert_eq!(f.problem(s).await, Some(TradeLinkProblem::NotTracked));
+        }
+        assert_eq!(f.tracker.batch_calls.lock().unwrap().len(), 1);
+        f.use_case.refresh_queued().await.unwrap();
+        assert_eq!(f.tracker.batch_calls.lock().unwrap().len(), 1, "not again");
     }
 
     #[tokio::test]

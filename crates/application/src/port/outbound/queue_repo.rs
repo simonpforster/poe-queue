@@ -22,12 +22,13 @@ pub trait QueueRepository: Send + Sync {
     /// aggregate's removed entries, in one transaction. Leaves stored icons
     /// alone: only `remember_icons` writes them, so a save can't undo one.
     async fn save(&self, queue: &GroupQueue) -> Result<(), RepoError>;
-    /// Custom names of queued and staged entries in every group, each with
-    /// its group's league; duplicates removed.
-    async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError>;
-    /// Trade links of queued and staged entries in every group; duplicates
-    /// removed.
-    async fn open_trade_links(&self) -> Result<Vec<String>, RepoError>;
+    /// Custom names of entries in every group, purchased ones too, each with
+    /// its group's league and whether some entry of that name is still open
+    /// (queued or staged); duplicates removed.
+    async fn custom_names(&self) -> Result<Vec<(League, String, bool)>, RepoError>;
+    /// Trade links of entries in every group, purchased ones too, each with
+    /// whether some entry of that link is still open; duplicates removed.
+    async fn trade_links(&self) -> Result<Vec<(String, bool)>, RepoError>;
     /// Every entry of every group, purchased ones too, with its group's
     /// league.
     async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError>;

@@ -262,19 +262,16 @@ impl Tracked {
         if self.ensure_loaded().await.is_err() || !self.wants_registration(key, retry_silent) {
             return false;
         }
-        self.register_in_turn(key, query, retry_silent).await
+        self.register_in_turn(key, query, retry_silent, false).await
     }
 
     /// As `register_new` for a page lookup, which anyone can start: only a
     /// few an hour, and never one already asked about, silent or not.
     pub(crate) async fn register_for_page(&self, key: &SearchKey, query: &TrackerQuery) -> bool {
-        if self.ensure_loaded().await.is_err()
-            || !self.wants_registration(key, false)
-            || !self.gate.take_panel_slot()
-        {
+        if self.ensure_loaded().await.is_err() || !self.wants_registration(key, false) {
             return false;
         }
-        self.register_in_turn(key, query, false).await
+        self.register_in_turn(key, query, false, true).await
     }
 
     async fn register_in_turn(
@@ -282,10 +279,15 @@ impl Tracked {
         key: &SearchKey,
         query: &TrackerQuery,
         retry_silent: bool,
+        by_page: bool,
     ) -> bool {
         let _turn = self.gate.one_at_a_time.lock().await;
         // Another registration may have taken it while this one waited.
         if !self.wants_registration(key, retry_silent) {
+            return false;
+        }
+        // Only a registration that goes ahead spends one of a page's few.
+        if by_page && (self.gate.backing_off().is_some() || !self.gate.take_panel_slot()) {
             return false;
         }
         match self.register(key, query).await {
@@ -632,7 +634,9 @@ impl Tracked {
                     if let TrackerError::RateLimited { retry_after_secs } = e {
                         self.gate.back_off(retry_after_secs);
                     }
-                    if let Some((key, _)) = chunk.first() {
+                    // Every search of a chunk the tracker won't take is marked, so
+                    // one bad chunk can't take a pass per search.
+                    for (key, _) in &chunk {
                         self.note_failure(key, &e);
                     }
                     stopped = stops_registering(&e);
@@ -743,5 +747,33 @@ mod tests {
         let gate = RegistrationGate::new();
         let taken = (0..30).filter(|_| gate.take_panel_slot()).count();
         assert_eq!(taken, PANEL_REGISTRATIONS_PER_HOUR);
+    }
+
+    #[tokio::test]
+    async fn a_back_off_does_not_burn_a_pages_registrations() {
+        let tracker = Arc::new(FakeTracker::default());
+        let gate = RegistrationGate::new();
+        let search = Tracked::new(
+            SearchKind::Gem,
+            tracker.clone(),
+            Arc::new(MemTrackedSearches::default()),
+            Arc::new(RecordedEvents::default()),
+            pacing(&gate),
+        );
+        tracker.registers.lock().unwrap().insert(
+            "q0".into(),
+            Err(TrackerError::RateLimited {
+                retry_after_secs: 600,
+            }),
+        );
+        for n in 0..30 {
+            let q = format!("q{n}");
+            search
+                .register_for_page(&("Standard".to_string(), q.clone()), &TrackerQuery::Link(q))
+                .await;
+        }
+        assert_eq!(tracker.register_calls.lock().unwrap().len(), 1);
+        let left = (0..30).filter(|_| gate.take_panel_slot()).count();
+        assert_eq!(left, PANEL_REGISTRATIONS_PER_HOUR - 1);
     }
 }

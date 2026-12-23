@@ -361,6 +361,24 @@ impl MemQueues {
         self.keep(group, league, &queue)
     }
 
+    /// A bought entry in a new group of `league`.
+    pub fn add_purchased(
+        &self,
+        league: &League,
+        custom_name: Option<&str>,
+        trade_link: Option<&str>,
+    ) -> QueueItemId {
+        let group = GroupId::new();
+        let mut queue = GroupQueue::load(group.clone(), vec![]);
+        let details = EntryDetails::new(custom_name, trade_link, None).unwrap();
+        queue
+            .add(None, UserId::new(), details, Destination::Queue)
+            .unwrap();
+        let id = queue.entries().iter().next().unwrap().id().clone();
+        queue.mark_purchased(&id).unwrap();
+        self.keep(group, league, &queue)
+    }
+
     fn keep(&self, group: GroupId, league: &League, queue: &GroupQueue) -> QueueItemId {
         self.leagues.lock().unwrap().insert(group, league.clone());
         let mut entries = self.entries.lock().unwrap();
@@ -444,33 +462,29 @@ impl QueueRepository for MemQueues {
         }
         Ok(())
     }
-    async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError> {
+    async fn custom_names(&self) -> Result<Vec<(League, String, bool)>, RepoError> {
         self.calls.hit();
-        let mut names: Vec<_> = self
-            .entries
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|e| Self::open(e))
-            .filter_map(|e| Some((self.league_of(e.group_id()), e.custom_name()?.to_string())))
-            .collect();
-        names.sort();
-        names.dedup();
-        Ok(names)
+        let mut names: std::collections::BTreeMap<(League, String), bool> =
+            std::collections::BTreeMap::default();
+        for e in self.entries.lock().unwrap().values() {
+            if let Some(name) = e.custom_name() {
+                *names
+                    .entry((self.league_of(e.group_id()), name.to_string()))
+                    .or_default() |= Self::open(e);
+            }
+        }
+        Ok(names.into_iter().map(|((l, n), o)| (l, n, o)).collect())
     }
-    async fn open_trade_links(&self) -> Result<Vec<String>, RepoError> {
+    async fn trade_links(&self) -> Result<Vec<(String, bool)>, RepoError> {
         self.calls.hit();
-        let mut links: Vec<_> = self
-            .entries
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|e| Self::open(e))
-            .filter_map(|e| e.trade_link().map(str::to_string))
-            .collect();
-        links.sort();
-        links.dedup();
-        Ok(links)
+        let mut links: std::collections::BTreeMap<String, bool> =
+            std::collections::BTreeMap::default();
+        for e in self.entries.lock().unwrap().values() {
+            if let Some(link) = e.trade_link() {
+                *links.entry(link.to_string()).or_default() |= Self::open(e);
+            }
+        }
+        Ok(links.into_iter().collect())
     }
     async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError> {
         self.calls.hit();
@@ -623,6 +637,8 @@ pub struct FakeTracker {
     pub batch_calls: Mutex<Vec<usize>>,
     /// Answers batches with "not supported", as an older tracker would.
     pub no_batch: std::sync::atomic::AtomicBool,
+    /// Answers every batch with this error.
+    pub batch_error: Mutex<Option<TrackerError>>,
 }
 
 #[async_trait]
@@ -666,6 +682,9 @@ impl PriceTracker for FakeTracker {
         }
         self.order.lock().unwrap().push("register");
         self.batch_calls.lock().unwrap().push(queries.len());
+        if let Some(e) = self.batch_error.lock().unwrap().clone() {
+            return Err(e);
+        }
         let mut outcomes = Vec::new();
         for query in queries {
             let link = match query {
