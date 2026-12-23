@@ -103,6 +103,8 @@ async fn hostile_catalogue(app: &TestApp, damaged: bool) {
         12_345.678,
         1e15,
         1e300,
+        -1e300,
+        f64::MIN,
         f64::MAX,
         f64::MIN_POSITIVE,
     ];
@@ -230,6 +232,15 @@ async fn hostile_catalogue_rows_render_inert_in_search_results() {
         for path in [format!("/items?q={q}"), format!("/groups/{private}?q={q}")] {
             let body = app.page(&path, Some(&alice)).await;
             check_html(&body, &path);
+            // A price tooltip stays short however absurd the stored price.
+            for (i, _) in body.match_indices("title=\"") {
+                let tip = &body[i + 7..];
+                let tip = &tip[..tip.find('"').unwrap()];
+                assert!(
+                    tip.len() < 60 || !tip.contains("exalted"),
+                    "{tip} in {path}"
+                );
+            }
             for bad in ["NaN", "inf"] {
                 let at = find_word(&body, bad);
                 let near = at.map(|i| &body[i.saturating_sub(120)..(i + 60).min(body.len())]);
@@ -240,7 +251,6 @@ async fn hostile_catalogue_rows_render_inert_in_search_results() {
 }
 
 #[tokio::test]
-#[ignore = "F-price-inf: an infinite catalogue price is shown as \"inf exalted\""]
 async fn infinite_catalogue_prices_are_not_shown_as_text() {
     let (app, alice, ..) = setup(true).await;
     let body = app.page("/items?q=Ring", Some(&alice)).await;

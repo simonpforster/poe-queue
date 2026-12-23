@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use poe_queue_domain::group::value::GroupId;
+use poe_queue_domain::item::value::MOST_SHOWN_EXALTED;
 use poe_queue_domain::queue::error::QueueError;
 use poe_queue_domain::queue::value::QueueItemId;
 use poe_queue_domain::time::{Duration, Timestamp, now};
@@ -50,15 +51,17 @@ impl PriceHistoryUseCase {
 /// before `at`. Only for a newest point that is priced and within `window`
 /// of `at`, so an old price isn't called a day's change.
 fn change_over(points: &[PricePoint], window: Duration, at: Timestamp) -> Option<f64> {
+    // The same prices the chart draws; an absurd one is no price.
+    let valid = |m: &f64| *m > 0.0 && *m <= MOST_SHOWN_EXALTED;
     let last = points.last()?;
-    let latest = last.median_exalted.filter(|m| *m > 0.0)?;
+    let latest = last.median_exalted.filter(valid)?;
     if last.recorded_at <= at - window {
         return None;
     }
     let before = points
         .iter()
         .rev()
-        .find(|p| p.recorded_at <= at - window && p.median_exalted.is_some_and(|m| m > 0.0))?
+        .find(|p| p.recorded_at <= at - window && p.median_exalted.is_some_and(|m| valid(&m)))?
         .median_exalted?;
     Some((latest - before) / before)
 }

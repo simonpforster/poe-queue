@@ -13,6 +13,8 @@ use poe_queue_application::port::outbound::trade_link_price_repo::LinkSearchOutc
 use poe_queue_domain::league::League;
 use poe_queue_domain::time::{Duration, from_unix_seconds, now};
 
+use poe_queue_domain::item::value::MOST_SHOWN_EXALTED;
+
 use super::{ChartFragment, ChartView, Size, amount, change};
 
 /// What the pricing writes from real listings: above zero and finite, from
@@ -119,8 +121,20 @@ fn history(points: Vec<PricePoint>, c24: Option<f64>, c7: Option<f64>) -> EntryH
     }
 }
 
+/// No number is printed with more digits than an amount up to 1e12 needs.
+fn assert_no_huge_numbers(text: &str) {
+    let digits = MOST_SHOWN_EXALTED.to_string().len() + 1;
+    let longest = text
+        .split(|c: char| !c.is_ascii_digit())
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    assert!(longest <= digits, "a {longest}-digit number in {text}");
+}
+
 /// Every number in the markup's drawing attributes must be a finite decimal.
 fn assert_drawn_numbers_finite(html: &str) {
+    assert_no_huge_numbers(html);
     for attr in [" d=\"", " x=\"", " y=\"", " width=\"", " x1=\"", " x2=\""] {
         for (i, _) in html.match_indices(attr) {
             let rest = &html[i + attr.len()..];
@@ -162,7 +176,6 @@ proptest! {
     }
 
     #[test]
-    #[ignore = "F-chart-range: NaN, infinite or absurdly large numbers reach the SVG"]
     fn damaged_numbers_still_draw_a_finite_chart(
         pts in points(40, corrupt()),
         c24 in prop::option::of(corrupt()),
@@ -251,10 +264,11 @@ proptest! {
     }
 
     #[test]
-    #[ignore = "F-chart-range: NaN, infinite or absurdly large numbers reach the caption and path data"]
     fn damaged_numbers_never_print_as_text(v in corrupt(), c in corrupt()) {
         prop_assert!(!amount(v).contains("NaN") && !amount(v).contains("inf"), "{}", amount(v));
         let text = change(Some(c)).map_or_default(|c| c.text);
+        prop_assert!(text.len() <= 24, "{text}");
+        prop_assert!(amount(v).len() <= MOST_SHOWN_EXALTED.to_string().len() + 1, "{}", amount(v));
         prop_assert!(!text.contains("NaN") && !text.contains("inf"), "{text}");
     }
 }
