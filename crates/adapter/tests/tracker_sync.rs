@@ -26,7 +26,7 @@ fn json_body(value: &serde_json::Value) -> Response {
 /// its registrations.
 async fn tracker(median: f64, state: &'static str) -> (String, Arc<Mutex<usize>>) {
     let registered = Arc::new(Mutex::new(0));
-    let latest = json!({"taken_at": 1_798_031_661, "outcome": "priced", "median": median,
+    let latest = json!({"taken_at": poe_queue_domain::time::now().unix_timestamp(), "outcome": "priced", "median": median,
                         "cheapest": 1.0, "total": 17, "currency": "exalted"});
     let on_latest = latest;
     let app = Router::new()
