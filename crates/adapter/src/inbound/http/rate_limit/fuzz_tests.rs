@@ -81,10 +81,11 @@ proptest! {
     }
 
     #[test]
-    fn email_keys_are_bounded_valid_and_case_blind(email in "\\PC{0,600}") {
+    fn email_keys_are_bounded_trimmed_and_case_blind(email in "\\PC{0,600}") {
         let key = email_key(&email);
         prop_assert!(key.len() <= MAX_EMAIL_LEN);
-        prop_assert_eq!(email_key(&format!(" {email}\t")), key);
+        prop_assert_eq!(email_key(&format!(" {email}\t")), key.clone());
+        prop_assert_eq!(email_key(&email.to_ascii_uppercase()), email_key(&email.to_ascii_lowercase()));
     }
 
     #[test]

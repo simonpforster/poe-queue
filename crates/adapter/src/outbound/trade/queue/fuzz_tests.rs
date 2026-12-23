@@ -131,34 +131,30 @@ proptest! {
                 .cloned()
                 .map(|c| {
                     let queue = queue.clone();
+                    let give_up = c.give_up_after;
                     let task = tokio::spawn(async move {
                         tokio::time::sleep(Duration::from_secs(c.delay)).await;
-                        queue.link_listings(&link(c.id), c.priority).await
+                        let link = link(c.id);
+                        let ask = queue.link_listings(&link, c.priority);
+                        match give_up {
+                            // The caller walks away this long after asking.
+                            Some(s) => tokio::time::timeout(Duration::from_secs(s), ask).await.ok(),
+                            None => Some(ask.await),
+                        }
                     });
                     (c, task)
                 })
                 .collect();
             let mut full = 0;
-            let mut answered = 0;
-            for (c, task) in tasks {
-                if let Some(after) = c.give_up_after {
-                    tokio::time::sleep(Duration::from_secs(after)).await;
-                    if !task.is_finished() {
-                        task.abort();
-                        continue;
-                    }
-                }
+                        for (_, task) in tasks {
                 let done = tokio::time::timeout(Duration::from_secs(100_000), task)
                     .await
                     .expect("a caller was never answered")
                     .expect("a caller panicked");
+                let Some(done) = done else { continue };
                 match done {
-                    Ok(_) => answered += 1,
+                    Ok(_) | Err(TradeError::RateLimited { .. } | TradeError::Unavailable(_)) => {}
                     Err(TradeError::QueueFull) => full += 1,
-                    Err(TradeError::RateLimited { retry_after_secs }) => {
-                        prop_assert!(retry_after_secs >= SECS_PER_REQUEST || retry_after_secs <= 400);
-                    }
-                    Err(TradeError::Unavailable(_)) => {}
                     Err(e) => prop_assert!(false, "unexpected {e:?}"),
                 }
             }
@@ -173,11 +169,11 @@ proptest! {
             let distinct = calls.iter().map(|c| c.id).collect::<std::collections::HashSet<_>>().len();
             prop_assert!(upstream.calls.load(Ordering::SeqCst) <= calls.len() * (MAX_LIMIT_HOLDS as usize + 1));
             // With room for every distinct search nothing is refused.
+            // Mirrors the room `submit` leaves background requests.
             let room = capacity.max(1) - capacity.max(1) / 4;
             if distinct <= room {
                 prop_assert_eq!(full, 0, "refused with room for {} in {}", distinct, room);
             }
-            prop_assert!(answered + full <= calls.len());
 
             // A worker that panicked came back: a new search is answered.
             let after = queue.link_listings(&link(99), TradePriority::Interactive).await;

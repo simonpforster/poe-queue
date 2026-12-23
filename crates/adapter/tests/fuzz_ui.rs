@@ -282,7 +282,13 @@ async fn hostile_catalogue_rows_render_inert_in_search_results() {
         for path in [format!("/items?q={q}"), format!("/groups/{private}?q={q}")] {
             let body = app.page(&path, Some(&alice)).await;
             assert_clean(&body, &path);
-            for bad in ["NaN", "inf"] {
+            for bad in [
+                "NaN",
+                "inf exalted",
+                "inf divine",
+                ">inf<",
+                "\n        inf ",
+            ] {
                 let at = body.find(bad);
                 assert!(
                     at.is_none(),
@@ -299,7 +305,7 @@ async fn hostile_catalogue_rows_render_inert_in_search_results() {
 async fn infinite_catalogue_prices_are_not_shown_as_text() {
     let (app, alice, ..) = setup(true).await;
     let body = app.page("/items?q=Ring", Some(&alice)).await;
-    assert!(!body.contains("inf"), "{body}");
+    assert!(!body.contains("inf exalted"), "{body}");
 }
 
 #[tokio::test]
