@@ -60,7 +60,7 @@ async fn main() {
     jobs::spawn_price_refresh(
         app.items.clone(),
         app.crafting.clone(),
-        app.trade_links.clone(),
+        app.trade_site.clone(),
         app.icons.clone(),
         refresh_every,
     );

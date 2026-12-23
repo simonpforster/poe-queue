@@ -24,11 +24,11 @@ fn json_body(value: &serde_json::Value) -> Response {
 
 /// A tracker that prices every search it is given at `median`, and counts
 /// its registrations.
-async fn tracker(median: f64) -> (String, Arc<Mutex<usize>>) {
+async fn tracker(median: f64, state: &'static str) -> (String, Arc<Mutex<usize>>) {
     let registered = Arc::new(Mutex::new(0));
     let latest = json!({"taken_at": 1_798_031_661, "outcome": "priced", "median": median,
                         "cheapest": 1.0, "total": 17, "currency": "exalted"});
-    let (on_register, on_latest) = (latest.clone(), latest);
+    let on_latest = latest;
     let app = Router::new()
         .route(
             "/api/v1/searches",
@@ -36,16 +36,16 @@ async fn tracker(median: f64) -> (String, Arc<Mutex<usize>>) {
                 *n.lock().unwrap() += 1;
                 json_body(
                     &json!({"id": ID, "realm": "poe2", "league": "Standard", "label": "x",
-                                  "state": "active", "refresh_interval_s": 900,
-                                  "latest": on_register, "next_refresh_at": null}),
+                                  "state": "pending", "refresh_interval_s": 900,
+                                  "latest": null, "next_refresh_at": null}),
                 )
             }),
         )
         .route(
             "/api/v1/latest",
-            get(|| async move {
+            get(move || async move {
                 json_body(
-                    &json!({"items": [{"id": ID, "state": "active", "currency": "exalted",
+                    &json!({"items": [{"id": ID, "state": state, "currency": "exalted",
                                              "latest": on_latest}], "not_found": []}),
                 )
             }),
@@ -95,9 +95,13 @@ async fn page_with(app: &TestApp, user: &support::User, group: &str, wanted: &st
 }
 
 #[tokio::test]
-async fn an_added_link_is_registered_with_the_tracker_and_priced_from_it() {
-    let (url, registered) = tracker(1234.0).await;
-    let app = spawn_with(|c| c.tracker.url = Some(url)).await;
+async fn an_added_link_is_registered_with_the_tracker_and_priced_by_the_sync() {
+    let (url, registered) = tracker(1234.0, "active").await;
+    let app = spawn_with(|c| {
+        c.tracker.url = Some(url);
+        c.tracker.sync_interval = Duration::from_millis(100);
+    })
+    .await;
     let alice = app.register("Alice", "alice@example.test").await;
     let group = app.create_group(&alice, "Raid").await;
     add_linked(&app, &alice, &group).await;
@@ -117,8 +121,12 @@ async fn an_added_link_is_registered_with_the_tracker_and_priced_from_it() {
 
 #[tokio::test]
 async fn the_tracker_price_wins_over_a_stored_one() {
-    let (url, _) = tracker(1234.0).await;
-    let app = spawn_with(|c| c.tracker.url = Some(url)).await;
+    let (url, _) = tracker(1234.0, "active").await;
+    let app = spawn_with(|c| {
+        c.tracker.url = Some(url);
+        c.tracker.sync_interval = Duration::from_millis(100);
+    })
+    .await;
     seed_stored_price(&app, 7.0).await;
     let alice = app.register("Alice", "alice@example.test").await;
     let group = app.create_group(&alice, "Raid").await;
@@ -153,4 +161,28 @@ async fn without_a_tracker_nothing_is_registered() {
         .await
         .unwrap();
     assert_eq!(rows.0, 0);
+}
+
+#[tokio::test]
+async fn a_dormant_search_shows_the_stored_price_instead() {
+    let (url, registered) = tracker(1234.0, "dormant").await;
+    let app = spawn_with(|c| {
+        c.tracker.url = Some(url);
+        c.tracker.sync_interval = Duration::from_millis(100);
+    })
+    .await;
+    seed_stored_price(&app, 7.0).await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let group = app.create_group(&alice, "Raid").await;
+    add_linked(&app, &alice, &group).await;
+    // Wait for a few passes of the sync.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let page = app.page(&format!("/groups/{group}"), Some(&alice)).await;
+    assert!(page.contains("7.00 exalted"), "{page}");
+    assert!(!page.contains("1234.00"));
+    assert_eq!(
+        *registered.lock().unwrap(),
+        1,
+        "not woken again within a day"
+    );
 }

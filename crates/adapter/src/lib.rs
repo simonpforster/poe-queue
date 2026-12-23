@@ -87,6 +87,8 @@ pub struct App {
     /// Prices trade links: from the tracker when `TRACKER_URL` is set,
     /// else (and for what it can't take) from the trade site.
     pub trade_links: Arc<dyn LinkPrices>,
+    /// The trade site's own sweep of open links, run by the price job.
+    pub trade_site: Arc<TradeLinkPriceUseCase>,
     pub icons: Arc<EntryIconUseCase>,
     pub limits: Arc<AuthLimits>,
     pub sessions: SqliteStore,
@@ -209,26 +211,42 @@ fn price_history(
     (repo, use_case)
 }
 
-/// The trade link prices: the tracker's when `TRACKER_URL` is set, with the
-/// trade site as the fallback (ADR 0018), else the trade site's alone.
-fn tracked(
+type LinkPriceParts = (
+    Arc<SqliteTradeLinkPriceRepository>,
+    Arc<SqlitePriceHistoryRepository>,
+);
+
+/// The trade site's link prices, and what the boards use: the tracker's laid
+/// over them when `TRACKER_URL` is set (ADR 0018), else the same.
+fn trade_links(
     config: &AppConfig,
     pool: &SqlitePool,
-    queues: &Arc<SqliteQueueRepository>,
+    out: &Outbound,
     events: &Arc<GroupBroadcaster>,
-    trade_site: Arc<TradeLinkPriceUseCase>,
-) -> Result<Arc<dyn LinkPrices>, BuildError> {
+    (prices, history): LinkPriceParts,
+) -> Result<(Arc<TradeLinkPriceUseCase>, Arc<dyn LinkPrices>), BuildError> {
+    let site = Arc::new(TradeLinkPriceUseCase::new(
+        out.item_repo.clone(),
+        prices,
+        history,
+        out.trade.clone(),
+        out.queue_repo.clone(),
+        events.clone(),
+        refresh_policy(config),
+    ));
     let Some(url) = &config.tracker.url else {
-        return Ok(trade_site);
+        return Ok((site.clone(), site));
     };
-    Ok(Arc::new(TrackedLinkPrices::new(
+    let tracked = Arc::new(TrackedLinkPrices::new(
         Arc::new(HttpPriceTracker::new(url, config.tracker.token.as_deref())?),
         Arc::new(SqliteTrackedSearchRepository::new(pool.clone())),
-        queues.clone(),
+        out.queue_repo.clone(),
         events.clone(),
-        trade_site,
+        site.clone(),
         config.trade.refresh_limit,
-    )))
+        domain_duration(config.tracker.sync_interval) * 3,
+    ));
+    Ok((site, tracked))
 }
 
 /// Composition root: wire every port to its adapter and build the router.
@@ -245,6 +263,9 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
     let (history_repo, price_history_use_case) = price_history(&out, &pool);
     let password_hasher = Arc::new(Argon2PasswordHasher::new());
     let events = Arc::new(GroupBroadcaster::new());
+    let link_price_repo = Arc::new(SqliteTradeLinkPriceRepository::new(pool.clone()));
+    let prices = (link_price_repo.clone(), history_repo.clone());
+    let (trade_site, trade_links) = trade_links(config, &pool, &out, &events, prices)?;
 
     // Wire use cases
     let auth_use_case = Arc::new(AuthUseCase::new(out.user_repo.clone(), password_hasher));
@@ -269,7 +290,6 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
         stale_after,
     ));
     let gem_price_repo = Arc::new(SqliteGemPriceRepository::new(pool.clone()));
-    let link_price_repo = Arc::new(SqliteTradeLinkPriceRepository::new(pool.clone()));
     let icon_use_case = Arc::new(EntryIconUseCase::new(
         out.queue_repo.clone(),
         out.item_repo.clone(),
@@ -286,16 +306,6 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
         domain_duration(config.trade.cache_ttl),
         config.trade.refresh_limit,
     ));
-    let trade_link_use_case = Arc::new(TradeLinkPriceUseCase::new(
-        out.item_repo.clone(),
-        link_price_repo,
-        history_repo.clone(),
-        out.trade,
-        out.queue_repo.clone(),
-        events.clone(),
-        refresh_policy(config),
-    ));
-    let trade_links = tracked(config, &pool, &out.queue_repo, &events, trade_link_use_case)?;
     let queue_use_case = Arc::new(
         QueueUseCase::new(
             out.group_repo,
@@ -339,6 +349,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
         items: item_use_case,
         crafting: crafting_use_case,
         trade_links,
+        trade_site,
         icons: icon_use_case,
         limits,
         sessions: session_store,

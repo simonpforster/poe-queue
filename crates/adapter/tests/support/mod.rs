@@ -59,6 +59,12 @@ pub async fn spawn_with(configure: impl FnOnce(&mut AppConfig)) -> TestApp {
     configure(&mut config);
     let pool = connect_database(dir.path().join("test.db")).await.unwrap();
     let app = build_app(&config, pool.clone()).await.unwrap();
+    if config.tracker.url.is_some() {
+        poe_queue_adapter::inbound::jobs::spawn_tracker_sync(
+            app.trade_links.clone(),
+            config.tracker.sync_interval,
+        );
+    }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let shutdown = app.shutdown.clone();
