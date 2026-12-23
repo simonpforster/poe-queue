@@ -6,11 +6,7 @@ use askama::Template;
 use proptest::prelude::*;
 
 use poe_queue_application::port::inbound::price_history::EntryHistory;
-use poe_queue_application::port::outbound::price_history_repo::{
-    PricePoint, PriceSource, SeriesKey,
-};
-use poe_queue_application::port::outbound::trade_link_price_repo::LinkSearchOutcome;
-use poe_queue_domain::league::League;
+use poe_queue_application::port::outbound::tracker::{HistoryPoint, PriceUnit, TrackedOutcome};
 use poe_queue_domain::time::{Duration, from_unix_seconds, now};
 
 use poe_queue_domain::item::value::MOST_SHOWN_EXALTED;
@@ -46,12 +42,12 @@ fn corrupt() -> BoxedStrategy<f64> {
     .boxed()
 }
 
-fn outcome() -> impl Strategy<Value = LinkSearchOutcome> {
+fn outcome() -> impl Strategy<Value = TrackedOutcome> {
     prop_oneof![
-        4 => Just(LinkSearchOutcome::Priced),
-        1 => Just(LinkSearchOutcome::NoListings),
-        1 => Just(LinkSearchOutcome::Expired),
-        1 => Just(LinkSearchOutcome::NoRates),
+        4 => Just(TrackedOutcome::Priced),
+        1 => Just(TrackedOutcome::NoListings),
+        1 => Just(TrackedOutcome::Expired),
+        1 => Just(TrackedOutcome::NoRates),
     ]
 }
 
@@ -66,54 +62,33 @@ fn age() -> impl Strategy<Value = i64> {
     ]
 }
 
-fn point(
-    ago: i64,
-    outcome: LinkSearchOutcome,
-    median: Option<f64>,
-    rate: Option<f64>,
-) -> PricePoint {
+fn point(ago: i64, outcome: TrackedOutcome, median: Option<f64>) -> HistoryPoint {
     let at = from_unix_seconds(now().unix_timestamp().saturating_sub(ago))
         .unwrap_or_else(|_| now() - Duration::days(1));
-    PricePoint {
-        series: SeriesKey {
-            source: PriceSource::TradeLink,
-            league: League::standard(),
-            subject: "s".into(),
-        },
-        recorded_at: at,
-        outcome,
-        median_exalted: median,
-        cheapest_exalted: median,
+    HistoryPoint {
+        at,
+        median,
+        low: median,
+        high: median,
         total: 1,
-        divine_exalted: rate,
-        asks: Vec::new(),
+        outcome,
     }
 }
 
-fn points(max: usize, number: BoxedStrategy<f64>) -> impl Strategy<Value = Vec<PricePoint>> {
-    prop::collection::vec(
-        (
-            age(),
-            outcome(),
-            prop::option::of(number.clone()),
-            prop::option::of(number),
-        ),
-        0..max,
-    )
-    .prop_map(|v| {
-        let mut points: Vec<_> = v
-            .into_iter()
-            .map(|(ago, o, m, r)| point(ago, o, m, r))
-            .collect();
-        points.sort_by_key(|p| p.recorded_at);
+fn points(max: usize, number: BoxedStrategy<f64>) -> impl Strategy<Value = Vec<HistoryPoint>> {
+    prop::collection::vec((age(), outcome(), prop::option::of(number)), 0..max).prop_map(|v| {
+        let mut points: Vec<_> = v.into_iter().map(|(ago, o, m)| point(ago, o, m)).collect();
+        points.sort_by_key(|p| p.at);
         points
     })
 }
 
-fn history(points: Vec<PricePoint>, c24: Option<f64>, c7: Option<f64>) -> EntryHistory {
+fn history(points: Vec<HistoryPoint>, c24: Option<f64>, c7: Option<f64>) -> EntryHistory {
     EntryHistory {
         has_history: !points.is_empty(),
         points,
+        unit: PriceUnit::Base,
+        note: None,
         change_24h: c24,
         change_7d: c7,
         has_search: true,
@@ -151,7 +126,7 @@ fn size(detail: bool) -> Size {
     if detail { Size::Detail } else { Size::Card }
 }
 
-fn draw(pts: Vec<PricePoint>, c24: Option<f64>, c7: Option<f64>, detail: bool) -> ChartView {
+fn draw(pts: Vec<HistoryPoint>, c24: Option<f64>, c7: Option<f64>, detail: bool) -> ChartView {
     ChartView::build(&history(pts, c24, c7), size(detail), now())
 }
 
@@ -280,9 +255,8 @@ fn a_single_point_and_equal_points_draw() {
             .map(|i| {
                 point(
                     i64::try_from(i).unwrap() * 60,
-                    LinkSearchOutcome::Priced,
+                    TrackedOutcome::Priced,
                     Some(7.0),
-                    None,
                 )
             })
             .rev()

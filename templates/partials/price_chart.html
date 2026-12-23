@@ -14,6 +14,8 @@
     {%- if !c.ends.is_empty() %} &middot; bar: search expired{% endif %}
     {%- if let Some(u) = url %} &middot; <a href="{{ u }}">history</a>{% endif %}</figcaption>
 </figure>
+{%- else if let Some(n) = c.note -%}
+<p class="small dim">{{ n }}</p>
 {%- else if c.has_history -%}
 <p class="small dim">No price in the last 7 days{% if let Some(u) = url %}. <a href="{{ u }}">History</a>{% endif %}</p>
 {%- else if c.has_search -%}

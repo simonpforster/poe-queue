@@ -10,6 +10,7 @@ use poe_queue_adapter::inbound::jobs;
 use poe_queue_adapter::{build_app, connect_database};
 
 const SESSION_CLEANUP_INTERVAL: Duration = Duration::from_hours(1);
+const VIEW_FLUSH_INTERVAL: Duration = Duration::from_mins(1);
 
 /// Cloud Run allows 10 seconds between SIGTERM and SIGKILL; leave time to
 /// close the database after open requests finish.
@@ -64,6 +65,9 @@ async fn main() {
             app.crafting.clone(),
             config.tracker.sync_interval,
         );
+    }
+    if let Some(views) = &app.views {
+        jobs::spawn_view_flush(views.clone(), VIEW_FLUSH_INTERVAL);
     }
     jobs::spawn_rate_limit_sweep(app.limits.clone());
     let session_cleanup = jobs::spawn_session_cleanup(

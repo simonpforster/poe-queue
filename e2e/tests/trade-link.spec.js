@@ -124,6 +124,35 @@ test("an entry with a trade link is priced from its instant buyout listings", as
   expect(problems).toEqual([]);
 });
 
+test("a link entry's card chart and history page are drawn from the tracker's history", async ({ page }) => {
+  const problems = [];
+  page.on("pageerror", (e) => problems.push(e.message));
+  const stamp = Date.now();
+  await page.goto("/register");
+  await page.fill("#display_name", "Charter");
+  await page.fill("#email", `charter${stamp}@example.test`);
+  await page.fill("#password", PASSWORD);
+  await Promise.all([page.waitForURL(/\/dashboard$/), page.click("button[type=submit]")]);
+  await page.fill('input[name="name"]', "Chart Group");
+  await Promise.all([page.waitForURL(/\/groups\//), page.click('form[action="/groups"] button[type=submit]')]);
+  await jsReady(page);
+
+  const ring = await addEntry(page, "Chart Ring", tradeLink({ type: "Sapphire Ring" }));
+  await expect(ring.locator(".price").first()).toHaveText(/^\s*2\s*$/);
+  // The board carries only a link; the chart is fetched when the card opens.
+  await expect(ring.locator(".pchart svg")).toHaveCount(0);
+  await ring.hover();
+  const chart = ring.locator(".pchart");
+  await expect(chart.locator("svg")).toBeVisible();
+  await expect(chart).toContainText("now 2");
+  await expect(chart).toContainText("div");
+  await Promise.all([page.waitForURL(/\/history$/), chart.getByRole("link", { name: "history" }).click()]);
+  await expect(page.getByRole("heading", { name: "Price history of Chart Ring" })).toBeVisible();
+  await expect(page.locator(".pchart-wide svg")).toBeVisible();
+  await expect(page.locator(".pc-table")).toContainText("Median (div)");
+  expect(problems).toEqual([]);
+});
+
 test("trade link prices render without JavaScript", async ({ browser }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
   const page = await context.newPage();

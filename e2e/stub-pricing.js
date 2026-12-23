@@ -97,6 +97,29 @@ function trackerPrice(link) {
   const five = asks.slice(0, 5);
   return { ...base, outcome: "priced", median: five[Math.floor(five.length / 2)], cheapest: five[0], total: asks.length };
 }
+const BUCKET_SECONDS = { "15m": 900, "1h": 3600, "6h": 21600, "1d": 86400 };
+/**
+ * The tracker's history of a search: the latest median climbing to its current
+ * value across the range asked for (in exalted, or divine at 300 to one).
+ */
+function trackerHistory(id, params) {
+  const latest = tracked.get(id);
+  const step = BUCKET_SECONDS[params.get("resolution") ?? "1h"] ?? 3600;
+  const [from, to] = [Number(params.get("from")), Number(params.get("to"))];
+  const divine = params.get("unit") === "divine";
+  const rate = divine ? 300 : 1;
+  const times = [];
+  for (let t = from; t < to; t += step) times.push(t);
+  const points = times.map((t, i) => {
+    if (latest.median === null) return { t, median: null, low: null, high: null, total: 0, outcome: latest.outcome };
+    const median = (latest.median * (0.5 + (0.5 * i) / Math.max(times.length - 1, 1))) / rate;
+    return { t, median, low: median * 0.9, high: median * 1.1, total: 12, outcome: "priced" };
+  });
+  return {
+    id, currency: divine ? "divine" : "exalted", unit: divine ? "divine" : "base",
+    resolution: params.get("resolution") ?? "1h", from, to, points,
+  };
+}
 const items = [
   ...currency.map(([api, text, price]) => ({
     CategoryApiId: "currency", Text: text, Name: null, Type: null,
@@ -136,6 +159,24 @@ http
         items: found.map((id) => ({ id, state: "active", currency: "exalted", latest: tracked.get(id) })),
         not_found: ids.filter((id) => !tracked.has(id)),
       });
+    }
+    const historyOf = url.match(/^\/api\/v1\/searches\/([0-9a-f]{32})\/history$/)?.[1];
+    if (historyOf) {
+      if (!tracked.has(historyOf)) {
+        res.writeHead(404, { "content-type": "application/problem+json" });
+        return res.end(JSON.stringify({ type: "/api/v1/docs#problem-search-not-found", title: "search-not-found", status: 404 }));
+      }
+      return json(trackerHistory(historyOf, new URL(req.url, "http://x").searchParams));
+    }
+    if (req.method === "POST" && url === "/api/v1/views") {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        const views = JSON.parse(body).views ?? [];
+        res.writeHead(202, { "content-type": "application/json" });
+        res.end(JSON.stringify({ accepted: views.length, unknown: 0 }));
+      });
+      return;
     }
     if (url === "/poe2/Leagues") return json(LEAGUES);
     const league = url.match(/^\/poe2\/Leagues\/(.+)\/Items$/)?.[1];
