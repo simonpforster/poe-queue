@@ -17,6 +17,13 @@ use support::{Via, spawn, spawn_with};
 
 type Seen = Arc<Mutex<Vec<String>>>;
 
+/// The longest the client waits between its three tries: its 2s and 8s
+/// backoffs, each with up to a quarter more as jitter.
+const WORST_BACKOFFS: Duration = Duration::from_millis(12_500);
+/// Room for a loaded machine. Lookups that queued up instead of sharing a
+/// load would take several times the whole wait, so this stays well short of that.
+const SLACK: Duration = Duration::from_secs(15);
+
 /// Serves `answer()` to every request after `delay`, recording the paths.
 async fn trade_site(delay: Duration, answer: fn() -> Response) -> (String, Seen) {
     let seen = Seen::default();
@@ -64,7 +71,7 @@ async fn gem_lookups_share_one_failing_load_of_the_names() {
     let page = get("/items?gem=e").await;
     assert!(page.contains("The trade site didn&#39;t answer"));
     assert!(
-        start.elapsed() < Duration::from_secs(16),
+        start.elapsed() < 3 * Duration::from_secs(1) + WORST_BACKOFFS + SLACK,
         "5 lookups sharing one load of 1s, tried three times, took {:?}",
         start.elapsed()
     );

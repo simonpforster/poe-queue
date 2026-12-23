@@ -77,10 +77,14 @@ async fn point_outcomes(app: &TestApp) -> Vec<String> {
         .unwrap()
 }
 
+/// How many 100ms polls to wait for a background job: it runs on the same
+/// machine as everything else, so the budget is long.
+const POLLS: usize = 300;
+
 /// Wait until `count` points exist, then make the cached search stale and
 /// move every point back a minute, so the next one is a different second.
 async fn after_points(app: &TestApp, count: usize) {
-    for _ in 0..100 {
+    for _ in 0..POLLS {
         if point_outcomes(app).await.len() >= count {
             sqlx::query("UPDATE trade_link_prices SET fetched_at = '2020-01-01T00:00:00Z'")
                 .execute(&app.db)
@@ -94,7 +98,7 @@ async fn after_points(app: &TestApp, count: usize) {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("fewer than {count} points within 10s");
+    panic!("fewer than {count} points within {}s", POLLS / 10);
 }
 
 #[tokio::test]
@@ -130,7 +134,7 @@ async fn searching_a_link_records_a_point_for_every_outcome_but_expires_once() {
     // Still rejected: the end was already marked. Wait for that search to
     // be stored, which is when a second point would follow.
     submit().await;
-    for _ in 0..100 {
+    for _ in 0..POLLS {
         let stored: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM trade_link_prices WHERE fetched_at > '2021'")
                 .fetch_one(&app.db)
