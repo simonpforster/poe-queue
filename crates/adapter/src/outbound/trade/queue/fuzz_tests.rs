@@ -109,8 +109,17 @@ fn run<F: std::future::Future>(f: F) -> F::Output {
         .block_on(f)
 }
 
+/// Fewer cases by default for the slow tests; `PROPTEST_CASES` still wins.
+fn few(cases: u32) -> ProptestConfig {
+    if std::env::var("PROPTEST_CASES").is_ok() {
+        ProptestConfig::default()
+    } else {
+        ProptestConfig::with_cases(cases)
+    }
+}
+
 proptest! {
-    #![proptest_config(if std::env::var("PROPTEST_CASES").is_ok() { ProptestConfig::default() } else { ProptestConfig::with_cases(48) })]
+    #![proptest_config(few(48))]
 
     #[test]
     fn every_caller_is_answered_and_the_queue_drains(
@@ -146,7 +155,7 @@ proptest! {
                 })
                 .collect();
             let mut full = 0;
-                        for (_, task) in tasks {
+            for (_, task) in tasks {
                 let done = tokio::time::timeout(Duration::from_secs(100_000), task)
                     .await
                     .expect("a caller was never answered")
@@ -160,16 +169,16 @@ proptest! {
             }
             tokio::time::sleep(Duration::from_secs(100_000)).await;
             {
-            let state = queue.shared.state();
-            prop_assert!(state.pending.is_empty(), "{} still pending", state.pending.len());
-            prop_assert!(state.interactive.is_empty() && state.background.is_empty());
-            prop_assert!(state.paused_until.is_none());
+                let state = queue.shared.state();
+                prop_assert!(state.pending.is_empty(), "{} still pending", state.pending.len());
+                prop_assert!(state.interactive.is_empty() && state.background.is_empty());
+                prop_assert!(state.paused_until.is_none());
             }
 
             let distinct = calls.iter().map(|c| c.id).collect::<std::collections::HashSet<_>>().len();
             prop_assert!(upstream.calls.load(Ordering::SeqCst) <= calls.len() * (MAX_LIMIT_HOLDS as usize + 1));
-            // With room for every distinct search nothing is refused.
-            // Mirrors the room `submit` leaves background requests.
+            // With room for every distinct search nothing is refused; this
+            // mirrors the room `submit` leaves background requests.
             let room = capacity.max(1) - capacity.max(1) / 4;
             if distinct <= room {
                 prop_assert_eq!(full, 0, "refused with room for {} in {}", distinct, room);

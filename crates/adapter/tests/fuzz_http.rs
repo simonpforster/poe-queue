@@ -10,37 +10,11 @@ use std::fmt::Write as _;
 use futures_util::SinkExt;
 use reqwest::StatusCode;
 use reqwest::header::{HeaderMap, HeaderValue};
+use support::fuzz::{Rng, check_html, iterations};
 use support::{TestApp, User, Via, location, next_html, session_cookie, spawn, spawn_with};
 use tokio_tungstenite::tungstenite::Message;
 
-/// A small deterministic generator (`SplitMix64`), so failures replay.
-struct Rng(u64);
-
 impl Rng {
-    fn new(stream: u64) -> Self {
-        let seed = std::env::var("FUZZ_SEED")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(1u64);
-        Self(seed.wrapping_mul(0x9E37_79B9).wrapping_add(stream))
-    }
-
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        usize::try_from(self.next() % u64::try_from(n).unwrap()).unwrap()
-    }
-
-    fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
-        from[self.below(from.len())]
-    }
-
     fn text(&mut self) -> String {
         const PIECES: &[&str] = &[
             "<zq>",
@@ -105,13 +79,6 @@ impl Rng {
     }
 }
 
-fn iterations() -> usize {
-    std::env::var("FUZZ_ITERS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(40)
-}
-
 /// No server error, no unescaped input, and only http(s) or local URLs.
 async fn assert_clean(res: reqwest::Response, what: &str) -> String {
     let status = res.status();
@@ -125,24 +92,6 @@ async fn assert_clean(res: reqwest::Response, what: &str) -> String {
         check_html(&body, what);
     }
     body
-}
-
-fn check_html(body: &str, what: &str) {
-    for raw in ["<zq", "\"zq=", "'zq="] {
-        assert!(!body.contains(raw), "{raw} unescaped for {what}");
-    }
-    for attr in ["href=\"", "src=\"", "action=\""] {
-        for (i, _) in body.match_indices(attr) {
-            let url = &body[i + attr.len()..];
-            let url = url[..url.find('"').unwrap()].to_ascii_lowercase();
-            assert!(
-                ["/", "#", "http://", "https://"]
-                    .iter()
-                    .any(|p| url.starts_with(p)),
-                "{attr}{url} for {what}"
-            );
-        }
-    }
 }
 
 async fn entry_ids(app: &TestApp, group: &str) -> Vec<String> {

@@ -75,7 +75,12 @@ proptest! {
                     model[k].clear();
                     held[k].clear();
                 }
-                Op::Sweep => rl.sweep(),
+                Op::Sweep => {
+                    rl.sweep_at(base + Duration::from_millis(at));
+                    // Exactly the keys with a hit still in the window stay.
+                    let live = model.iter().filter(|m| m.iter().any(|t| at - *t < window_ms)).count();
+                    prop_assert_eq!(rl.hits.lock().unwrap().len(), live);
+                }
             }
         }
     }
@@ -88,13 +93,18 @@ proptest! {
         prop_assert_eq!(email_key(&email.to_ascii_uppercase()), email_key(&email.to_ascii_lowercase()));
     }
 
+    /// One bit apart: the same key exactly when the bit is in the host half.
     #[test]
-    fn ipv6_addresses_share_a_key_exactly_within_a_64(a in any::<u128>(), b in any::<u128>()) {
-        let (a, b) = (Ipv6Addr::from(a), Ipv6Addr::from(b));
-        // Addresses mapped from IPv4 are keyed as that IPv4 address: see below.
-        prop_assume!(a.to_ipv4_mapped().is_none() && b.to_ipv4_mapped().is_none());
-        let same_64 = a.segments()[..4] == b.segments()[..4];
-        prop_assert_eq!(rate_key(IpAddr::V6(a)) == rate_key(IpAddr::V6(b)), same_64);
+    fn ipv6_addresses_share_a_key_exactly_within_a_64(a in any::<u128>(), bit in 0u32..128, noise in any::<u64>()) {
+        let first = Ipv6Addr::from(a);
+        let flipped = Ipv6Addr::from(a ^ (1u128 << bit));
+        // The host half may differ wholesale and still share the key.
+        let rehosted = Ipv6Addr::from((a & !u128::from(u64::MAX)) | u128::from(noise));
+        prop_assume!(first.to_ipv4_mapped().is_none() && flipped.to_ipv4_mapped().is_none());
+        prop_assume!(rehosted.to_ipv4_mapped().is_none());
+        let key = |ip: Ipv6Addr| rate_key(IpAddr::V6(ip));
+        prop_assert_eq!(key(first) == key(flipped), bit < 64);
+        prop_assert_eq!(key(first), key(rehosted));
     }
 
     #[test]
@@ -110,30 +120,30 @@ proptest! {
 
     #[test]
     fn the_client_is_the_peer_or_an_entry_from_the_end(
-        lines in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..40), 0..4),
-        hops in 0usize..6,
+        lines in prop::collection::vec(prop::collection::vec(entry(), 0..5), 0..4),
+        spaced in any::<bool>(),
+        hops in 0usize..8,
     ) {
         let peer: IpAddr = "10.0.0.1".parse().unwrap();
         let mut headers = HeaderMap::new();
+        let glue: &[u8] = if spaced { b", " } else { b"," };
         for line in &lines {
-            if let Ok(v) = HeaderValue::from_bytes(line) {
-                headers.append("x-forwarded-for", v);
-            }
+            let bytes = line.iter().map(Entry::bytes).collect::<Vec<_>>().join(glue);
+            headers.append("x-forwarded-for", HeaderValue::from_bytes(&bytes).unwrap());
         }
-        let got = client_ip(peer, &headers, hops);
-        if hops == 0 {
-            prop_assert_eq!(got, peer);
-        } else if got != peer {
-            // It must be a whole entry that parses, counted from the end.
-            let entries: Vec<&[u8]> = headers
-                .get_all("x-forwarded-for")
-                .iter()
-                .rev()
-                .flat_map(|l| l.as_bytes().rsplit(|b| *b == b','))
-                .collect();
-            let entry = std::str::from_utf8(entries[hops - 1]).unwrap().trim();
-            prop_assert_eq!(entry.parse::<IpAddr>().unwrap(), got);
-        }
+        // Counted from the end across every line, as the proxies appended them.
+        // An empty line still holds one entry, an empty one.
+        let blank = Entry::Junk(Vec::new());
+        let from_end: Vec<&Entry> = lines
+            .iter()
+            .rev()
+            .flat_map(|l| if l.is_empty() { vec![&blank] } else { l.iter().rev().collect() })
+            .collect();
+        let want = match hops.checked_sub(1).and_then(|n| from_end.get(n)) {
+            Some(Entry::Ip(ip)) => *ip,
+            _ => peer,
+        };
+        prop_assert_eq!(client_ip(peer, &headers, hops), want);
     }
 
     #[test]
@@ -142,4 +152,34 @@ proptest! {
         prop_assert!(text.starts_with("Too many attempts. Try again in "));
         prop_assert!(!text.contains(" 0 "), "{text}");
     }
+}
+
+/// One `X-Forwarded-For` entry: an address, or whatever a client might send.
+#[derive(Debug, Clone)]
+enum Entry {
+    Ip(IpAddr),
+    Junk(Vec<u8>),
+}
+
+impl Entry {
+    fn bytes(&self) -> Vec<u8> {
+        match self {
+            Self::Ip(ip) => format!(" {ip}\t").into_bytes(),
+            Self::Junk(b) => b.clone(),
+        }
+    }
+}
+
+fn entry() -> impl Strategy<Value = Entry> {
+    prop_oneof![
+        3 => any::<u32>().prop_map(|n| Entry::Ip(IpAddr::V4(Ipv4Addr::from(n)))),
+        2 => any::<u128>().prop_map(|n| Entry::Ip(IpAddr::V6(Ipv6Addr::from(n)))),
+        // Printable and high bytes, never a comma, and never an address.
+        2 => prop::collection::vec(
+                prop_oneof![0x20u8..0x2c, 0x2du8..0x7f, 0x80u8..=0xff], 0..12)
+            .prop_filter("not an address", |b| {
+                std::str::from_utf8(b).ok().and_then(|s| s.trim().parse::<IpAddr>().ok()).is_none()
+            })
+            .prop_map(Entry::Junk),
+    ]
 }

@@ -205,20 +205,41 @@ proptest! {
 
 proptest! {
     #[test]
-    fn plotted_points_stay_inside_the_picture(pts in points(60, stored()), detail in any::<bool>()) {
+    fn everything_drawn_stays_inside_the_picture(pts in points(60, stored()), detail in any::<bool>()) {
         let view = draw(pts, None, None, detail);
         let (w, h) = (f64::from(view.width), f64::from(view.height));
+        let (across, down) = (-0.5..=w + 0.5, -0.5..=h + 0.5);
         for (x, y) in &view.dots {
-            prop_assert!((-0.5..=w + 0.5).contains(x), "x {x}");
-            prop_assert!((-0.5..=h + 0.5).contains(y), "y {y}");
+            prop_assert!(across.contains(x), "dot x {x}");
+            prop_assert!(down.contains(y), "dot y {y}");
+        }
+        for line in &view.lines {
+            let numbers: Vec<f64> = line
+                .split([' ', 'M', 'L'])
+                .filter(|t| !t.is_empty())
+                .map(|t| t.parse().map_err(|_| TestCaseError::fail(format!("{t:?} in {line}"))))
+                .collect::<Result<_, _>>()?;
+            prop_assert!(numbers.len() >= 4 && numbers.len().is_multiple_of(2), "{line}");
+            for xy in numbers.chunks(2) {
+                prop_assert!(across.contains(&xy[0]), "line x {} in {line}", xy[0]);
+                prop_assert!(down.contains(&xy[1]), "line y {} in {line}", xy[1]);
+            }
+        }
+        for (x, width) in &view.bands {
+            prop_assert!(*width >= -0.5 && across.contains(x) && *x + *width <= w + 0.5, "band {x} + {width}");
+        }
+        for x in &view.ends {
+            prop_assert!(across.contains(x), "end {x}");
         }
     }
 
     #[test]
     fn amounts_are_short_readable_numbers(v in stored(), c in -1.0f64..1e6) {
         let a = amount(v);
-        prop_assert!(!a.is_empty() && a.len() < 330, "{a}");
+        // At most 13 digits (up to 1e12) and, below 100, two decimals.
+        prop_assert!(!a.is_empty() && a.len() <= 13, "{a}");
         prop_assert!(a.bytes().all(|b| b.is_ascii_digit() || b == b'.'), "{a}");
+        prop_assert!(a.split_once('.').is_none_or(|(_, d)| d.len() <= 2 && !d.ends_with('0')), "{a}");
         let c = change(Some(c)).unwrap();
         prop_assert!(!c.text.contains("NaN") && !c.text.contains("inf"), "{}", c.text);
     }

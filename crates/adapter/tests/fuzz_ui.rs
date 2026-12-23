@@ -5,35 +5,10 @@
 mod support;
 
 use reqwest::StatusCode;
+use support::fuzz::{Rng, check_html, find_word, iterations};
 use support::{TestApp, User, Via, spawn};
 
-struct Rng(u64);
-
 impl Rng {
-    fn new(stream: u64) -> Self {
-        let seed = std::env::var("FUZZ_SEED")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(1u64);
-        Self(seed.wrapping_mul(0x9E37_79B9).wrapping_add(stream))
-    }
-
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        usize::try_from(self.next() % u64::try_from(n).unwrap()).unwrap()
-    }
-
-    fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
-        from[self.below(from.len())]
-    }
-
     fn query(&mut self) -> String {
         const PIECES: &[&str] = &[
             "<zq>",
@@ -71,39 +46,12 @@ impl Rng {
     }
 }
 
-fn iterations() -> usize {
-    std::env::var("FUZZ_ITERS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(40)
-}
-
 fn encode(s: &str) -> String {
     use std::fmt::Write as _;
     s.bytes().fold(String::new(), |mut out, b| {
         let _ = write!(out, "%{b:02X}");
         out
     })
-}
-
-/// No unescaped markup from the input, no script, links only to http(s) or the site.
-fn assert_clean(body: &str, what: &str) {
-    for raw in ["<zq", "\"zq=", "'zq="] {
-        assert!(!body.contains(raw), "{raw} unescaped for {what}");
-    }
-    for attr in ["href=\"", "src=\"", "action=\"", "fx-action=\""] {
-        for (i, _) in body.match_indices(attr) {
-            let rest = &body[i + attr.len()..];
-            let url = rest[..rest.find('"').unwrap()].to_ascii_lowercase();
-            assert!(
-                ["/", "#", "http://", "https://"]
-                    .iter()
-                    .any(|ok| url.starts_with(ok))
-                    || url.is_empty(),
-                "{attr}{url} for {what}"
-            );
-        }
-    }
 }
 
 async fn seed_item(
@@ -253,7 +201,7 @@ async fn hostile_searches_and_rows_never_break_the_page_or_escape() {
                     assert_eq!(status, StatusCode::NOT_FOUND, "{what}");
                     continue;
                 }
-                assert_clean(&body, &what);
+                check_html(&body, &what);
                 if name != "member" {
                     // Search results carry add buttons: members only.
                     assert!(!body.contains("/entries\""), "add form for {what}");
@@ -271,7 +219,7 @@ async fn hostile_searches_and_rows_never_break_the_page_or_escape() {
             !status.is_server_error(),
             "{status} for /items?q={enc:.80}: {body:.300}"
         );
-        assert_clean(&body, &format!("/items #{i}"));
+        check_html(&body, &format!("/items #{i}"));
     }
 }
 
@@ -281,20 +229,11 @@ async fn hostile_catalogue_rows_render_inert_in_search_results() {
     for q in ["Ring", "zq", "ring", "神"] {
         for path in [format!("/items?q={q}"), format!("/groups/{private}?q={q}")] {
             let body = app.page(&path, Some(&alice)).await;
-            assert_clean(&body, &path);
-            for bad in [
-                "NaN",
-                "inf exalted",
-                "inf divine",
-                ">inf<",
-                "\n        inf ",
-            ] {
-                let at = body.find(bad);
-                assert!(
-                    at.is_none(),
-                    "{bad} in {path}: {:?}",
-                    at.map(|i| &body[i.saturating_sub(120)..(i + 60).min(body.len())])
-                );
+            check_html(&body, &path);
+            for bad in ["NaN", "inf"] {
+                let at = find_word(&body, bad);
+                let near = at.map(|i| &body[i.saturating_sub(120)..(i + 60).min(body.len())]);
+                assert!(at.is_none(), "{bad} in {path}: {near:?}");
             }
         }
     }
@@ -305,7 +244,7 @@ async fn hostile_catalogue_rows_render_inert_in_search_results() {
 async fn infinite_catalogue_prices_are_not_shown_as_text() {
     let (app, alice, ..) = setup(true).await;
     let body = app.page("/items?q=Ring", Some(&alice)).await;
-    assert!(!body.contains("inf exalted"), "{body}");
+    assert!(find_word(&body, "inf").is_none(), "{body}");
 }
 
 #[tokio::test]

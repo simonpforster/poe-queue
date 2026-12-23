@@ -13,46 +13,14 @@ use poe_queue_application::port::outbound::trade_link_price_repo::LinkSearchOutc
 use poe_queue_domain::time::{Duration, now};
 use poe_queue_domain::trade::TradeSearchLink;
 use reqwest::StatusCode;
+use support::fuzz::{Rng, check_html, find_word, iterations};
 use support::{TestApp, User, Via, spawn};
 
+/// A second search, so a price shown in the wrong place can be told apart.
+const OTHER_LINK: &str = "https://www.pathofexile.com/trade2/search/poe2/Standard/OtherSearchIdZz";
 const LINK: &str = "https://www.pathofexile.com/trade2/search/poe2/Standard/H4sIAAAAAAAAA6tWKi5JLCktVrKqVsovKMnMz1OyUsrPy8nMS1Wq1VEqqSxIBQq4ZJYBBRT8i5KUagEn-4_fMgAAAA";
 
-fn iterations() -> usize {
-    std::env::var("FUZZ_ITERS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(40)
-}
-
-struct Rng(u64, bool);
-
 impl Rng {
-    fn new(stream: u64) -> Self {
-        let seed = std::env::var("FUZZ_SEED")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(1u64);
-        Self(seed.wrapping_mul(0x9E37_79B9).wrapping_add(stream), false)
-    }
-
-    /// Numbers a damaged database could hold, not only what pricing writes.
-    fn damaged(mut self) -> Self {
-        self.1 = true;
-        self
-    }
-
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        usize::try_from(self.next() % u64::try_from(n).unwrap()).unwrap()
-    }
-
     fn number(&mut self) -> Option<f64> {
         const REAL: &[f64] = &[1e-9, 0.01, 0.5, 99.995, 100.0, 1e9, 1e12];
         const DAMAGED: &[f64] = &[
@@ -71,7 +39,8 @@ impl Rng {
         ];
         match self.below(6) {
             0 => None,
-            1 if self.1 => Some(DAMAGED[self.below(DAMAGED.len())]),
+            // Half of a damaged database's numbers, so a thinned chart still meets them.
+            1..=3 if self.is_damaged() => Some(DAMAGED[self.below(DAMAGED.len())]),
             1..=2 => Some(REAL[self.below(REAL.len())]),
             _ => Some(f64::from(u32::try_from(self.below(100_000)).unwrap()) / 7.0),
         }
@@ -108,10 +77,12 @@ struct World {
     alice: User,
     bob: User,
     carol: User,
-    /// Private, Alice's, with an entry carrying the trade link.
+    /// A member of the private group who doesn't own it.
+    dave: User,
+    /// Private, Alice's, with an entry carrying `LINK`.
     g1: String,
     e1: String,
-    /// Public, Bob's, with its own entry carrying the same link.
+    /// Public, Bob's, with an entry carrying `OTHER_LINK`.
     g2: String,
     e2: String,
 }
@@ -142,6 +113,7 @@ async fn world() -> World {
     let alice = app.register("Alice", "alice@example.test").await;
     let bob = app.register("Bob", "bob@example.test").await;
     let carol = app.register("Carol", "carol@example.test").await;
+    let dave = app.register("Dave", "dave@example.test").await;
     let g1 = app.create_group(&alice, "One").await;
     let g2 = app.create_group(&bob, "Two").await;
     app.post(
@@ -151,8 +123,10 @@ async fn world() -> World {
         &[("visibility", "public")],
     )
     .await;
+    let code = app.invite_code(&alice, &g1).await;
+    app.join(&dave, &code).await;
     add_linked(&app, &alice, &g1, "EntryOneZz", LINK).await;
-    add_linked(&app, &bob, &g2, "EntryTwoZz", LINK).await;
+    add_linked(&app, &bob, &g2, "EntryTwoZz", OTHER_LINK).await;
     let (e1, e2) = (
         entry_id(&app, "EntryOneZz").await,
         entry_id(&app, "EntryTwoZz").await,
@@ -162,6 +136,7 @@ async fn world() -> World {
         alice,
         bob,
         carol,
+        dave,
         g1,
         e1,
         g2,
@@ -172,34 +147,37 @@ async fn world() -> World {
 #[tokio::test]
 async fn history_routes_open_only_for_who_may_see_the_entry_in_its_own_group() {
     let w = world().await;
-    let link = TradeSearchLink::parse(LINK).unwrap();
     let repo = SqlitePriceHistoryRepository::new(w.app.db.clone());
-    let mut rng = Rng::new(7);
-    for h in [50, 40, 30, 20, 10] {
-        repo.record(&point(&link, &mut rng, h * 3600))
-            .await
-            .unwrap();
+    // Each search has one price of its own to look for: 111 and 222.
+    for (url, price) in [(LINK, 111.0), (OTHER_LINK, 222.0)] {
+        let link = TradeSearchLink::parse(url).unwrap();
+        for h in [50, 40, 30, 20, 10] {
+            let mut p = point(&link, &mut Rng::new(7), h * 3600);
+            p.outcome = LinkSearchOutcome::Priced;
+            p.median_exalted = Some(price);
+            p.cheapest_exalted = Some(price);
+            p.divine_exalted = None;
+            repo.record(&p).await.unwrap();
+        }
     }
     let missing = uuid::Uuid::new_v4().to_string();
-    let viewers: [(&str, Option<&User>); 4] = [
+    let viewers: [(&str, Option<&User>); 5] = [
         ("anonymous", None),
         ("alice", Some(&w.alice)),
         ("bob", Some(&w.bob)),
         ("carol", Some(&w.carol)),
+        ("dave", Some(&w.dave)),
     ];
+    let everyone: &[&str] = &["anonymous", "alice", "bob", "carol", "dave"];
     // (group, entry, who may see the group)
+    let members: &[&str] = &["alice", "dave"];
     let pairs: [(&String, &String, &[&str], bool); 7] = [
-        (&w.g1, &w.e1, &["alice"], true),
-        (&w.g2, &w.e2, &["anonymous", "alice", "bob", "carol"], true),
-        (&w.g1, &w.e2, &["alice"], false),
-        (&w.g2, &w.e1, &["anonymous", "alice", "bob", "carol"], false),
-        (&w.g1, &missing, &["alice"], false),
-        (
-            &w.g2,
-            &missing,
-            &["anonymous", "alice", "bob", "carol"],
-            false,
-        ),
+        (&w.g1, &w.e1, members, true),
+        (&w.g2, &w.e2, everyone, true),
+        (&w.g1, &w.e2, members, false),
+        (&w.g2, &w.e1, everyone, false),
+        (&w.g1, &missing, members, false),
+        (&w.g2, &missing, everyone, false),
         (&missing, &w.e1, &[], false),
     ];
     for (group, entry, may_see, belongs) in pairs {
@@ -215,14 +193,26 @@ async fn history_routes_open_only_for_who_may_see_the_entry_in_its_own_group() {
                 };
                 assert_eq!(res.status(), want, "{name} {path}");
                 let body = res.text().await.unwrap();
-                if !ok {
-                    // Nothing about the other group's entry or search leaks.
+                let (own, other) = if entry == &w.e1 {
+                    ("111 to 111", "222 to 222")
+                } else {
+                    ("222 to 222", "111 to 111")
+                };
+                if ok {
                     assert!(
-                        !body.contains("EntryOneZz") && !body.contains("EntryTwoZz"),
-                        "{name} {path}"
+                        body.contains(own),
+                        "{name} {path}: its own price is missing"
                     );
+                } else {
+                    // Nothing about either entry or either search leaks.
+                    assert!(!body.contains("EntryOneZz") && !body.contains("EntryTwoZz"));
                     assert!(!body.contains("<figure"), "{name} {path}");
+                    assert!(!body.contains(own), "{name} {path}");
                 }
+                assert!(
+                    !body.contains(other),
+                    "{name} {path}: the other search's price"
+                );
             }
         }
     }
@@ -241,10 +231,9 @@ async fn history_routes_open_only_for_who_may_see_the_entry_in_its_own_group() {
     }
 }
 
+/// Inert markup, and no number printed as text or drawn as a coordinate.
 fn assert_clean(body: &str, what: &str) {
-    for raw in ["<zq", "\"zq=", "'zq="] {
-        assert!(!body.contains(raw), "{raw} unescaped for {what}");
-    }
+    check_html(body, what);
     for attr in [
         " d=\"",
         " x=\"",
@@ -258,15 +247,14 @@ fn assert_clean(body: &str, what: &str) {
             let rest = &body[i + attr.len()..];
             let value = &rest[..rest.find('"').unwrap()];
             assert!(
-                !value.contains("NaN") && !value.contains("inf"),
+                find_word(value, "NaN").is_none() && !value.contains("inf"),
                 "{value} for {what}"
             );
         }
     }
-    assert!(
-        !body.contains("NaN") && !body.contains("inf "),
-        "number text for {what}"
-    );
+    for bad in ["NaN", "inf"] {
+        assert!(find_word(body, bad).is_none(), "{bad} as text for {what}");
+    }
 }
 
 #[tokio::test]
@@ -319,11 +307,11 @@ async fn stored_numbers_and_hostile_names_render_inert() {
 #[ignore = "F-chart-range: NaN, infinite or absurdly large stored numbers reach the SVG"]
 async fn damaged_stored_numbers_render_inert() {
     let w = world().await;
-    let link = TradeSearchLink::parse(LINK).unwrap();
+    let link = TradeSearchLink::parse(OTHER_LINK).unwrap();
     let repo = SqlitePriceHistoryRepository::new(w.app.db.clone());
     let mut rng = Rng::new(13).damaged();
     for i in 0..200 {
-        repo.record(&point(&link, &mut rng, 200 * 3600 - i * 600))
+        repo.record(&point(&link, &mut rng, 6 * 86_400 - i * 600))
             .await
             .unwrap();
     }
@@ -338,7 +326,7 @@ async fn damaged_stored_numbers_render_inert() {
 #[tokio::test]
 async fn many_points_of_one_second_apart_and_all_equal_draw() {
     let w = world().await;
-    let link = TradeSearchLink::parse(LINK).unwrap();
+    let link = TradeSearchLink::parse(OTHER_LINK).unwrap();
     let repo = SqlitePriceHistoryRepository::new(w.app.db.clone());
     for i in 0..500 {
         let mut p = point(&link, &mut Rng::new(3), 500 - i);
