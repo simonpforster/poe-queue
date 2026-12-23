@@ -10,6 +10,7 @@ use tracing::info;
 use crate::port::inbound::auth::{
     AuthError, AuthenticateUser, AuthenticatedUser, LoginRequest, RegisterRequest, RegisterUser,
 };
+use crate::port::outbound::internal_from_repo;
 use crate::port::outbound::password_hasher::PasswordHasher;
 use crate::port::outbound::user_repo::{RepoError, UserRepository};
 
@@ -30,6 +31,8 @@ impl AuthUseCase {
     }
 }
 
+internal_from_repo!(AuthError);
+
 #[async_trait]
 impl RegisterUser for AuthUseCase {
     async fn register(&self, req: RegisterRequest) -> Result<User, AuthError> {
@@ -37,11 +40,7 @@ impl RegisterUser for AuthUseCase {
         parse_password(&req.password)?;
         let display_name = parse_display_name(&req.display_name)?;
 
-        let existing = self
-            .user_repo
-            .find_by_email(&email)
-            .await
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
+        let existing = self.user_repo.find_by_email(&email).await?;
         if existing.is_some() {
             return Err(AuthError::EmailAlreadyExists);
         }
@@ -52,7 +51,7 @@ impl RegisterUser for AuthUseCase {
         self.user_repo.save(&user).await.map_err(|e| match e {
             // Another registration took the email since the check above.
             RepoError::Duplicate => AuthError::EmailAlreadyExists,
-            e => AuthError::Internal(e.to_string()),
+            e => e.into(),
         })?;
 
         info!(user_id = %user.id().as_uuid(), "user registered");
@@ -66,8 +65,7 @@ impl AuthenticateUser for AuthUseCase {
         let user = self
             .user_repo
             .find_by_email(&normalize_email(&req.email))
-            .await
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
+            .await?;
 
         let valid = self
             .password_hasher

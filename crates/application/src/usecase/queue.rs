@@ -18,10 +18,10 @@ use crate::port::inbound::crafting::CompareGemCraft;
 use crate::port::inbound::entry_icon::{EntryIconError, KeepEntryIcons};
 use crate::port::inbound::queue::QueueServiceError;
 use crate::port::inbound::trade_link::PriceTradeLinks;
-use crate::port::outbound::RepoError;
 use crate::port::outbound::audit_repo::AuditRepository;
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::group_repo::GroupRepository;
+use crate::port::outbound::internal_from_repo;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
 use crate::port::outbound::user_repo::UserRepository;
@@ -29,11 +29,7 @@ use crate::port::outbound::user_repo::UserRepository;
 const UNKNOWN_ITEM: &str = "(unknown item)";
 const UNKNOWN_USER: &str = "(unknown user)";
 
-impl From<RepoError> for QueueServiceError {
-    fn from(e: RepoError) -> Self {
-        QueueServiceError::Internal(e.to_string())
-    }
-}
+internal_from_repo!(QueueServiceError);
 
 pub struct QueueUseCase {
     groups: Arc<dyn GroupRepository>,

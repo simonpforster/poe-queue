@@ -13,3 +13,16 @@ pub mod trade_link_price_repo;
 pub mod user_repo;
 
 pub use user_repo::RepoError;
+
+/// `From<RepoError>` for a service error whose only reaction to a repository
+/// failure is `Internal`.
+macro_rules! internal_from_repo {
+    ($error:ty) => {
+        impl From<$crate::port::outbound::RepoError> for $error {
+            fn from(e: $crate::port::outbound::RepoError) -> Self {
+                Self::Internal(e.to_string())
+            }
+        }
+    };
+}
+pub(crate) use internal_from_repo;

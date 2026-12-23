@@ -6,10 +6,6 @@ mod prices;
 mod trade;
 
 use crate::port::inbound::crafting::CraftServiceError;
-use crate::port::outbound::RepoError;
+use crate::port::outbound::internal_from_repo;
 
-impl From<RepoError> for CraftServiceError {
-    fn from(e: RepoError) -> Self {
-        CraftServiceError::Internal(e.to_string())
-    }
-}
+internal_from_repo!(CraftServiceError);
