@@ -454,3 +454,6 @@ pub async fn entry_history_page(
         rows,
     }))
 }
+
+#[cfg(test)]
+mod fuzz_tests;

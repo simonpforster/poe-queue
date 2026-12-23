@@ -70,7 +70,10 @@ impl RateLimiter {
     /// Forget keys whose hits have all expired, so memory tracks recent
     /// activity rather than every address ever seen.
     pub fn sweep(&self) {
-        let now = Instant::now();
+        self.sweep_at(Instant::now());
+    }
+
+    fn sweep_at(&self, now: Instant) {
         self.hits
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -401,3 +404,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod fuzz_tests;
