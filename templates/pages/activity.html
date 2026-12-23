@@ -2,7 +2,8 @@
 {% block title %}Activity - {{ name }} - poe-queue{% endblock %}
 {% import "partials/nav_user.html" as nav %}
 {% block nav_user %}{% call nav::or_login(user) %}{% endcall %}{% endblock %}
+{% block main_class %}container wide{% endblock %}
 {% block content %}
-<p class="small"><a href="/groups/{{ id }}">&larr; Back to {{ name }}</a></p>
+<p class="small crumb"><a href="/groups/{{ id }}">&larr; Back to {{ name }}</a></p>
 {% include "partials/activity.html" %}
 {% endblock %}

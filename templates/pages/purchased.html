@@ -3,8 +3,9 @@
 {% block title %}Purchased - {{ name }} - poe-queue{% endblock %}
 {% import "partials/nav_user.html" as nav %}
 {% block nav_user %}{% call nav::or_login(user) %}{% endcall %}{% endblock %}
+{% block main_class %}container wide{% endblock %}
 {% block content %}
-<p class="small"><a href="/groups/{{ id }}#purchased">&larr; Back to {{ name }}</a></p>
+<p class="small crumb"><a href="/groups/{{ id }}#purchased">&larr; Back to {{ name }}</a></p>
 <section class="card">
   <h1>Purchased ({{ purchased.len() }})</h1>
   {% if purchased.is_empty() %}

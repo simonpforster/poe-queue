@@ -3,6 +3,16 @@
 {% import "partials/nav_user.html" as nav %}
 {% block nav_user %}{% call nav::signed_in(user.display_name) %}{% endcall %}{% endblock %}
 {% import "partials/leagues.html" as leagues %}
+{% block page_css %}
+    .groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(16rem,1fr));gap:var(--s3);margin-bottom:var(--s4)}
+    .groups .card{margin:0;flex-direction:column;align-items:flex-start;gap:var(--s2);border-left:3px solid var(--border)}
+    .groups .card:hover{border-color:var(--accent);box-shadow:0 4px 10px var(--shadow)}
+    .groups .name{font-size:var(--t-lg);color:var(--accent)}
+    .forms{display:grid;grid-template-columns:repeat(auto-fit,minmax(20rem,1fr));gap:var(--s3)}
+    .forms .card{margin:0}
+    .forms .grow{flex:1 1 11rem}
+{% endblock %}
+{% block main_class %}container wide{% endblock %}
 {% block content %}
 <h1>Your Groups</h1>
 
@@ -13,18 +23,21 @@
     <p class="dim">No groups yet. Create one or join with an invite code.</p>
   </div>
 {% else %}
+  <div class="groups">
   {% for group in groups %}
     <a href="/groups/{{ group.id }}" class="card row plain">
-      <strong>{{ group.name }}</strong>
+      <strong class="name">{{ group.name }}</strong>
       <span class="dim small">{{ group.member_count }} member{% if group.member_count != 1 %}s{% endif %}</span>
       {% if group.is_owner %}<span class="badge">owner</span>{% endif %}
       {% if group.is_public %}<span class="badge">public</span>{% endif %}
       <span class="dim small">{{ group.league }}</span>
     </a>
   {% endfor %}
+  </div>
 {% endif %}
 
-<div class="card gap-top">
+<div class="forms">
+<div class="card">
   <h2>Create Group</h2>
   <form method="post" action="/groups" class="row">
     <label for="group_name" class="sr-only">Group name</label>
@@ -41,5 +54,6 @@
     <input type="text" id="invite_code" name="invite_code" placeholder="Invite code" required maxlength="8" autocomplete="off" class="grow">
     <button type="submit" class="btn">Join</button>
   </form>
+</div>
 </div>
 {% endblock %}
