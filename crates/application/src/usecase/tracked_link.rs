@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use poe_queue_domain::event::DomainEvent;
-use poe_queue_domain::time::now;
+use poe_queue_domain::time::{Duration, Timestamp, now};
 use poe_queue_domain::trade::TradeSearchLink;
 use tracing::{info, warn};
 
@@ -43,6 +43,19 @@ struct Memory {
     loaded: bool,
     ids: HashMap<LinkKey, TrackerId>,
     prices: HashMap<TrackerId, Seen>,
+    /// Links the tracker refused, and when; they are not offered again at once.
+    rejected: HashMap<LinkKey, Timestamp>,
+}
+
+/// How long a link the tracker refused is left alone.
+const REJECTED_FOR: Duration = Duration::hours(1);
+
+impl Memory {
+    fn rejected(&self, key: &LinkKey, at: Timestamp) -> bool {
+        self.rejected
+            .get(key)
+            .is_some_and(|since| at - *since < REJECTED_FOR)
+    }
 }
 
 pub struct TrackedLinkPrices {
@@ -55,6 +68,7 @@ pub struct TrackedLinkPrices {
     /// Most links registered in one pass; the rest wait for the next.
     register_limit: usize,
     memory: Mutex<Memory>,
+    pass: tokio::sync::Mutex<()>,
 }
 
 fn key(link: &TradeSearchLink) -> LinkKey {
@@ -87,7 +101,31 @@ impl TrackedLinkPrices {
             legacy,
             register_limit,
             memory: Mutex::new(Memory::default()),
+            pass: tokio::sync::Mutex::new(()),
         }
+    }
+
+    fn note_failure(&self, link: &TradeSearchLink, e: &TrackerError) {
+        warn!(search = link.search_id(), error = %e, "tracker did not take the link, pricing it directly");
+        if matches!(e, TrackerError::Rejected(_)) {
+            self.memory().rejected.insert(key(link), now());
+        }
+    }
+
+    /// Of `urls`, those whose stored price says the trade site never searched
+    /// them.
+    async fn never_searched(
+        &self,
+        urls: &[String],
+    ) -> Result<HashSet<String>, TradeLinkServiceError> {
+        let refs: Vec<&str> = urls.iter().map(String::as_str).collect();
+        let prices = self.legacy.cached_many(&refs).await?;
+        Ok(urls
+            .iter()
+            .zip(prices)
+            .filter(|(_, p)| p.problem == Some(TradeLinkProblem::NotSearched))
+            .map(|(u, _)| u.clone())
+            .collect())
     }
 
     fn memory(&self) -> MutexGuard<'_, Memory> {
@@ -203,7 +241,10 @@ impl PriceTradeLinks for TrackedLinkPrices {
         links: &[&str],
     ) -> Result<Vec<TradeLinkPrice>, TradeLinkServiceError> {
         let base = self.legacy.cached_many(links).await?;
-        self.ensure_loaded().await?;
+        if let Err(e) = self.ensure_loaded().await {
+            warn!(error = %e, "tracked search ids not read");
+            return Ok(base);
+        }
         let memory = self.memory();
         Ok(links
             .iter()
@@ -230,24 +271,31 @@ impl RefreshTradeLinkPrices for TrackedLinkPrices {
                 .get(&key(&link))
                 .is_some_and(|id| memory.prices.contains_key(id))
         };
-        if known {
-            return Ok(false);
-        }
-        match self.register(url, &link).await {
-            Ok(changed) => {
-                if changed {
-                    self.events.publish(DomainEvent::PricesRefreshed);
+        if !known {
+            match self.register(url, &link).await {
+                Ok(changed) => {
+                    if changed {
+                        self.events.publish(DomainEvent::PricesRefreshed);
+                    }
                 }
-                Ok(true)
-            }
-            Err(e) => {
-                warn!(search = link.search_id(), error = %e, "tracker did not take the link, pricing it directly");
-                self.legacy.refresh_one(url).await
+                Err(e) => {
+                    self.note_failure(&link, &e);
+                    return self.legacy.refresh_one(url).await;
+                }
             }
         }
+        // A link never searched directly has no image or name yet.
+        let searched = self.never_searched(&[url.to_string()]).await?;
+        if searched.is_empty() {
+            return Ok(!known);
+        }
+        self.legacy.refresh_one(url).await?;
+        Ok(true)
     }
 
     async fn refresh_queued(&self) -> Result<usize, TradeLinkServiceError> {
+        // The startup pass of the price job and the sync job can meet.
+        let _pass = self.pass.lock().await;
         self.ensure_loaded().await?;
         let mut wanted: Vec<(String, TradeSearchLink)> = Vec::new();
         let mut seen = HashSet::new();
@@ -262,27 +310,25 @@ impl RefreshTradeLinkPrices for TrackedLinkPrices {
             let memory = self.memory();
             wanted
                 .iter()
-                .filter(|(_, l)| !memory.ids.contains_key(&key(l)))
+                .filter(|(_, l)| {
+                    !memory.ids.contains_key(&key(l)) && !memory.rejected(&key(l), now())
+                })
+                .take(self.register_limit)
                 .collect()
         };
         let mut changed = false;
-        let mut direct: Vec<&str> = Vec::new();
-        let mut out = false;
         let mut registered = 0;
-        for (url, link) in unmapped.into_iter().take(self.register_limit) {
-            if out {
-                direct.push(url);
-                continue;
-            }
+        for (url, link) in unmapped {
             match self.register(url, link).await {
                 Ok(c) => {
                     changed |= c;
                     registered += 1;
                 }
                 Err(e) => {
-                    warn!(search = link.search_id(), error = %e, "tracker did not take the link, pricing it directly");
-                    out = tracker_is_out(&e);
-                    direct.push(url);
+                    self.note_failure(link, &e);
+                    if tracker_is_out(&e) {
+                        break;
+                    }
                 }
             }
         }
@@ -302,7 +348,14 @@ impl RefreshTradeLinkPrices for TrackedLinkPrices {
                 Err(e) => warn!(error = %e, "tracker prices not read"),
             }
         }
-        // Links the tracker never answered for: it is down or lost them.
+        if changed {
+            self.events.publish(DomainEvent::PricesRefreshed);
+        }
+        // Links the tracker has no answer for (it refused them, is down or
+        // lost them), and links never searched directly, which have no image
+        // or name yet. At most `register_limit` a pass.
+        let all: Vec<String> = wanted.iter().map(|(u, _)| u.clone()).collect();
+        let mut direct = self.never_searched(&all).await?;
         {
             let memory = self.memory();
             for (url, link) in &wanted {
@@ -310,19 +363,18 @@ impl RefreshTradeLinkPrices for TrackedLinkPrices {
                     .ids
                     .get(&key(link))
                     .is_some_and(|id| memory.prices.contains_key(id));
-                if !answered
-                    && !direct.contains(&url.as_str())
-                    && memory.ids.contains_key(&key(link))
-                {
-                    direct.push(url);
+                if !answered {
+                    direct.insert(url.clone());
                 }
             }
         }
-        if changed {
-            self.events.publish(DomainEvent::PricesRefreshed);
-        }
         let mut searched = registered;
-        for url in direct {
+        for url in wanted
+            .iter()
+            .map(|(u, _)| u)
+            .filter(|u| direct.contains(*u))
+            .take(self.register_limit)
+        {
             if self.legacy.refresh_one(url).await? {
                 searched += 1;
             }
@@ -462,9 +514,11 @@ mod tests {
     #[derive(Default)]
     struct FakeLegacy {
         refreshed: Mutex<Vec<String>>,
+        /// Whether the stored price says the link was never searched.
+        unsearched: Mutex<bool>,
     }
 
-    fn legacy_price(link: &str) -> TradeLinkPrice {
+    fn legacy_price(link: &str, unsearched: bool) -> TradeLinkPrice {
         let parsed = TradeSearchLink::parse(link).ok();
         TradeLinkPrice {
             league: parsed.map(|l| l.league().clone()),
@@ -476,7 +530,7 @@ mod tests {
             ),
             category: Some(poe_queue_domain::item::category::ItemCategory::Ring),
             unique_name: Some("Kept Name".into()),
-            problem: None,
+            problem: unsearched.then_some(TradeLinkProblem::NotSearched),
         }
     }
 
@@ -486,7 +540,8 @@ mod tests {
             &self,
             links: &[&str],
         ) -> Result<Vec<TradeLinkPrice>, TradeLinkServiceError> {
-            Ok(links.iter().map(|l| legacy_price(l)).collect())
+            let unsearched = *self.unsearched.lock().unwrap();
+            Ok(links.iter().map(|l| legacy_price(l, unsearched)).collect())
         }
     }
 
@@ -842,5 +897,50 @@ mod tests {
                 .unwrap()
         );
         assert!(f.tracker.register_calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_link_never_searched_directly_is_searched_once_for_its_image() {
+        let f = fixture(10);
+        *f.legacy.unsearched.lock().unwrap() = true;
+        f.registers("a", Ok(searched(ID_A, TrackedState::Pending, None)));
+        f.use_case.refresh_one(&url("a")).await.unwrap();
+        assert_eq!(*f.legacy.refreshed.lock().unwrap(), [url("a")]);
+    }
+
+    #[tokio::test]
+    async fn a_link_the_tracker_refused_is_not_offered_again_for_an_hour() {
+        let f = fixture(10);
+        f.open("a");
+        f.registers("a", Err(TrackerError::Rejected("no".into())));
+        f.use_case.refresh_queued().await.unwrap();
+        f.use_case.refresh_queued().await.unwrap();
+        assert_eq!(f.tracker.register_calls.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn refused_links_do_not_use_up_the_registrations_of_the_others() {
+        let f = fixture(1);
+        f.open("bad");
+        f.open("good");
+        f.registers("bad", Err(TrackerError::Rejected("no".into())));
+        f.registers("good", Ok(searched(ID_A, TrackedState::Pending, None)));
+        f.use_case.refresh_queued().await.unwrap();
+        f.use_case.refresh_queued().await.unwrap();
+        assert_eq!(
+            f.stored.0.lock().unwrap().len(),
+            1,
+            "the good one got its turn"
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_searches_in_a_pass_are_capped() {
+        let f = fixture(2);
+        for s in ["a", "b", "c", "d"] {
+            f.open(s);
+        }
+        f.use_case.refresh_queued().await.unwrap();
+        assert_eq!(f.legacy.refreshed.lock().unwrap().len(), 2);
     }
 }
