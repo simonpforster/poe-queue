@@ -14,6 +14,13 @@ const GEMS: &str = r#"{"result":[{"id":"gem","entries":[{"type":"Spark"}]}]}"#;
 
 type Seen = Arc<Mutex<Vec<String>>>;
 
+/// The longest the client waits between its three tries: its 2s and 8s
+/// backoffs, each with up to a quarter more as jitter.
+const WORST_BACKOFFS: Duration = Duration::from_millis(12_500);
+/// Room for a loaded machine. Lookups that queued up instead of sharing a
+/// load would take several times the whole wait, so this stays well short of that.
+const SLACK: Duration = Duration::from_secs(15);
+
 /// Serves `answer(path)` for every request, recording the paths.
 async fn stub<F>(delay: Duration, answer: F) -> (String, Seen)
 where
@@ -53,7 +60,7 @@ async fn a_huge_retry_after_is_not_a_server_error() {
 
 #[tokio::test]
 async fn slow_gem_lookups_do_not_queue_up() {
-    let (url, _) = stub(Duration::from_secs(2), |_| {
+    let (url, seen) = stub(Duration::from_secs(2), |_| {
         StatusCode::BAD_GATEWAY.into_response()
     })
     .await;
@@ -67,10 +74,11 @@ async fn slow_gem_lookups_do_not_queue_up() {
         get("/items?gem=d"),
         get("/items?gem=e"),
     );
-    // One 2s load of the gem names, tried three times with 2s and 8s waits
-    // between (plus jitter), which the five lookups share; not five.
+    // One 2s load of the gem names, tried three times, which the five lookups
+    // share; not five loads.
+    assert_eq!(seen.lock().unwrap().len(), 3, "one load, tried three times");
     assert!(
-        start.elapsed() < Duration::from_secs(22),
+        start.elapsed() < 3 * Duration::from_secs(2) + WORST_BACKOFFS + SLACK,
         "5 lookups of 2s took {:?}",
         start.elapsed()
     );

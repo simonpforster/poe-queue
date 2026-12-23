@@ -168,7 +168,12 @@ impl TestApp {
                 ],
             )
             .await;
-        assert_eq!(res.status(), StatusCode::SEE_OTHER, "register {email}");
+        let status = res.status();
+        if status != StatusCode::SEE_OTHER {
+            let body = res.text().await.unwrap_or_default();
+            assert_eq!(status, StatusCode::SEE_OTHER, "register {email}: {body}");
+            unreachable!();
+        }
         User {
             cookie: session_cookie(&res),
         }
