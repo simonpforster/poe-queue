@@ -8,7 +8,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 
 use poe_queue_application::port::inbound::crafting::{
-    CompareGemCraft, GemCraftView, RefreshGemPrices, TradeLookup,
+    CompareGemCraft, GemCraftView, RefreshGemPrices, TradeLookup, TradeProblem,
 };
 use poe_queue_application::port::inbound::group::QueryGroups;
 use poe_queue_domain::crafting::gem::GemTarget;
@@ -16,7 +16,9 @@ use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::league::League;
 use poe_queue_domain::user::value::UserId;
 
-use super::{InputRow, VerdictRow, count, input_row, problem_text, tag, verdict_row};
+use super::{
+    InputRow, VerdictRow, count, craft_problem_text, input_row, problem_text, tag, verdict_row,
+};
 use crate::inbound::http::error::AppError;
 use crate::inbound::http::is_fixi;
 use crate::inbound::http::items::{PriceTag, pick_league};
@@ -41,6 +43,7 @@ pub struct GemCraftRow {
     pub buy_listings: u32,
     pub search_url: Option<String>,
     pub problem: Option<String>,
+    pub craft_problem: Option<String>,
     pub verdict: Option<VerdictRow>,
 }
 
@@ -69,7 +72,7 @@ impl From<GemCraftView> for GemCraftRow {
         Self {
             target: v.target.to_string(),
             icon_url: v.icon.as_ref().map_or_default(|i| i.as_str().to_string()),
-            kind: v.kind.as_str(),
+            kind: v.kind.map_or("", |k| k.as_str()),
             chance: format!("1 in {}", count(1.0 / v.recipe.success_chance)),
             inputs: v.inputs.iter().map(|i| input_row(i, rate)).collect(),
             attempt: e.map(|e| tag(e.attempt_cost, rate)),
@@ -81,6 +84,7 @@ impl From<GemCraftView> for GemCraftRow {
             buy_listings: v.buy.as_ref().map_or(0, |b| b.listings),
             verdict: verdict_row(v.verdict, v.divine_rate),
             problem: v.problem.map(|p| problem_text(p, v.target.name())),
+            craft_problem: v.craft_problem.map(craft_problem_text),
             search_url: v.search_url,
         }
     }
@@ -148,6 +152,15 @@ pub(crate) async fn panel(
                 "internal error".to_string(),
             )
         })?;
+    // The price service can take its time: register the gem without the page.
+    if view.problem == Some(TradeProblem::NotSearched) {
+        let (crafting, league, target) = (state.crafting.clone(), league.clone(), target.clone());
+        tokio::spawn(async move {
+            if let Err(e) = crafting.register_for_page(&league, &target).await {
+                tracing::warn!(gem = %target, error = %e, "gem registration failed");
+            }
+        });
+    }
     Ok(GemCraftPanel {
         gem: view.target.name().to_string(),
         error: None,

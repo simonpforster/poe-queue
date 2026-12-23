@@ -4,8 +4,6 @@ use std::time::Duration;
 
 use poe_queue_domain::league::League;
 
-/// The most of a trade rate-limit window `TRADE_RATE_MARGIN` can keep free.
-const MAX_RATE_MARGIN_PERCENT: u8 = 50;
 /// The longest a duration setting can be: far past any useful value, and well
 /// short of where a timer's deadline arithmetic overflows.
 const MAX_DURATION: Duration = Duration::from_hours(24 * 365);
@@ -47,11 +45,6 @@ pub const SETTINGS: &[Setting] = &[
     setting("PRICE_REFRESH_INTERVAL", Some("30m")),
     setting("TRADE_URL", Some("https://www.pathofexile.com")),
     setting("TRADE_CONTACT", None),
-    setting("TRADE_MIN_INTERVAL", Some("250ms")),
-    setting("TRADE_RATE_MARGIN", Some("10")),
-    setting("TRADE_QUEUE_SIZE", Some("200")),
-    setting("TRADE_PAGE_WAIT", Some("2m")),
-    setting("TRADE_CACHE_TTL", Some("15m")),
     setting("TRADE_REFRESH_LIMIT", Some("100")),
     setting("TRACKER_URL", Some("http://armitage:8079")),
     setting("TRACKER_SYNC_INTERVAL", Some("5m")),
@@ -148,28 +141,14 @@ impl fmt::Debug for Tracker {
 
 #[derive(Debug, Clone)]
 pub struct Trade {
-    /// Official trade site, searched for 21/20 gem prices (ADR 0011).
+    /// Official trade site, asked once a day for the gem names (ADR 0018).
     pub url: String,
     /// Contact (e.g. an email address) added to the trade site User-Agent,
     /// as GGG asks of API clients. `None` sends the plain User-Agent.
     pub contact: Option<String>,
-    /// Shortest pause between two requests to the trade site, which locks out
-    /// clients that go faster. Only lowered against a stand-in site.
-    pub min_interval: Duration,
-    /// Percentage of each trade rate-limit window kept free, and never fewer
-    /// than one request (ADR 0015).
-    pub rate_margin_percent: u8,
-    /// Most trade requests waiting at once; more are refused (ADR 0015).
-    pub queue_size: usize,
-    /// How long a page waits for a trade request before it is told to try
-    /// again (ADR 0015).
-    pub page_wait: Duration,
-    /// How long a trade price is reused before it is searched again. The site
-    /// allows about one search every 10 seconds, sustained.
-    pub cache_ttl: Duration,
-    /// Most trade searches of one scheduled refresh; the longest unsearched
-    /// go first and the rest wait for the next one. At the pace the site
-    /// allows, the default takes under 20 minutes.
+    /// Most searches registered with the price tracker in one sync pass; the
+    /// rest wait for the next. The tracker refreshes a new search at its own
+    /// pace, a few an hour at first.
     pub refresh_limit: usize,
 }
 
@@ -234,11 +213,6 @@ impl Default for Trade {
         Self {
             url: "https://www.pathofexile.com".into(),
             contact: None,
-            min_interval: Duration::from_millis(250),
-            rate_margin_percent: 10,
-            queue_size: 200,
-            page_wait: Duration::from_secs(120),
-            cache_ttl: minutes(15),
             refresh_limit: 100,
         }
     }
@@ -287,9 +261,8 @@ impl AppConfig {
                 ..Pricing::default()
             },
             trade: Trade {
-                // Nothing listens here either: tests seed trade prices in SQLite.
+                // Nothing listens here either.
                 url: "http://127.0.0.1:1".into(),
-                min_interval: Duration::from_secs(1),
                 ..Trade::default()
             },
             ..Self::default()
@@ -329,11 +302,6 @@ impl AppConfig {
             format!("PRICE_REFRESH_INTERVAL={}", show(pricing.refresh_interval)),
             format!("TRADE_URL={}", trade.url),
             format!("TRADE_CONTACT={}", set(&trade.contact)),
-            format!("TRADE_MIN_INTERVAL={}", show(trade.min_interval)),
-            format!("TRADE_RATE_MARGIN={}%", trade.rate_margin_percent),
-            format!("TRADE_QUEUE_SIZE={}", trade.queue_size),
-            format!("TRADE_PAGE_WAIT={}", show(trade.page_wait)),
-            format!("TRADE_CACHE_TTL={}", show(trade.cache_ttl)),
             format!("TRADE_REFRESH_LIMIT={}", trade.refresh_limit),
             format!("TRACKER_URL={}", tracker.url.as_deref().unwrap_or("off")),
             format!("TRACKER_SYNC_INTERVAL={}", show(tracker.sync_interval)),
@@ -423,30 +391,6 @@ impl AppConfig {
         let trade = Trade {
             url: env.url("TRADE_URL").unwrap_or(defaults.url),
             contact: env.text("TRADE_CONTACT"),
-            min_interval: env.duration(
-                "TRADE_MIN_INTERVAL",
-                Some(Legacy::Millis("TRADE_MIN_INTERVAL_MS")),
-                defaults.min_interval,
-                true,
-            ),
-            rate_margin_percent: env.percent(
-                "TRADE_RATE_MARGIN",
-                defaults.rate_margin_percent,
-                MAX_RATE_MARGIN_PERCENT,
-            ),
-            queue_size: env.positive("TRADE_QUEUE_SIZE", defaults.queue_size),
-            page_wait: env.duration(
-                "TRADE_PAGE_WAIT",
-                Some(Legacy::Seconds("TRADE_PAGE_WAIT_SECS")),
-                defaults.page_wait,
-                false,
-            ),
-            cache_ttl: env.duration(
-                "TRADE_CACHE_TTL",
-                Some(Legacy::Minutes("TRADE_CACHE_MINUTES")),
-                defaults.cache_ttl,
-                false,
-            ),
             refresh_limit: env.positive("TRADE_REFRESH_LIMIT", defaults.refresh_limit),
         };
         let tracker = env.tracker();
@@ -469,22 +413,18 @@ impl AppConfig {
 /// The old name of a duration setting, whose value has a fixed unit.
 #[derive(Clone, Copy)]
 enum Legacy {
-    Millis(&'static str),
-    Seconds(&'static str),
     Minutes(&'static str),
 }
 
 impl Legacy {
     fn key(self) -> &'static str {
         match self {
-            Self::Millis(k) | Self::Seconds(k) | Self::Minutes(k) => k,
+            Self::Minutes(k) => k,
         }
     }
 
     fn expected(self, zero_ok: bool) -> String {
         let unit = match self {
-            Self::Millis(_) => "milliseconds",
-            Self::Seconds(_) => "seconds",
             Self::Minutes(_) => "minutes",
         };
         let above = if zero_ok { "" } else { " above 0" };
@@ -495,14 +435,11 @@ impl Legacy {
         // Minutes stay within u32 so that converting can't overflow.
         let n: u64 = match self {
             Self::Minutes(_) => u32::try_from(raw.parse::<u64>().ok()?).ok()?.into(),
-            _ => raw.parse().ok()?,
         };
         if n == 0 && !zero_ok {
             return None;
         }
         let d = match self {
-            Self::Millis(_) => Duration::from_millis(n),
-            Self::Seconds(_) => Duration::from_secs(n),
             Self::Minutes(_) => minutes(n),
         };
         (d <= MAX_DURATION).then_some(d)
@@ -628,23 +565,6 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
                 }
             }
         }
-    }
-
-    /// A whole percentage up to `max`, with an optional `%`.
-    fn percent(&mut self, key: &str, default: u8, max: u8) -> u8 {
-        let Some(raw) = self.text(key) else {
-            return default;
-        };
-        let digits = raw.strip_suffix('%').unwrap_or(&raw).trim_end();
-        if let Some(p) = digits.parse().ok().filter(|p| *p <= max) {
-            return p;
-        }
-        self.reject(
-            key,
-            &format!("a whole percentage up to {max}, like 10 or 10%"),
-            Some(&raw),
-        );
-        default
     }
 
     fn boolean(&mut self, key: &str, default: bool) -> bool {
@@ -952,20 +872,20 @@ mod tests {
         assert_eq!(c.database.path, "data/poe-queue.db");
         assert_eq!(c.pricing.refresh_interval, Duration::from_mins(30));
         let trade = &c.trade;
-        assert_eq!(trade.min_interval, Duration::from_millis(250));
-        assert_eq!(trade.rate_margin_percent, 10);
-        assert_eq!(trade.queue_size, 200);
-        assert_eq!(trade.page_wait, Duration::from_secs(120));
-        assert_eq!(trade.cache_ttl, Duration::from_mins(15));
         assert_eq!(trade.refresh_limit, 100);
         assert_eq!(c.limits.register_per_hour, 10);
     }
 
     #[test]
     fn blank_values_are_unset() {
-        let c = config(&[("PORT", " "), ("TRADE_QUEUE_SIZE", ""), ("POE_LEAGUE", " ")]).unwrap();
+        let c = config(&[
+            ("PORT", " "),
+            ("TRADE_REFRESH_LIMIT", ""),
+            ("POE_LEAGUE", " "),
+        ])
+        .unwrap();
         assert_eq!(c.server.port, 8080);
-        assert_eq!(c.trade.queue_size, 200);
+        assert_eq!(c.trade.refresh_limit, 100);
         assert_eq!(c.pricing.league, None);
     }
 
@@ -1021,14 +941,6 @@ mod tests {
             ("PRICE_REFRESH_MINUTES", "-5"),
             ("PRICE_REFRESH_MINUTES", "soon"),
             ("PRICE_REFRESH_MINUTES", "18446744073709551615"),
-            ("TRADE_MIN_INTERVAL_MS", "fast"),
-            ("TRADE_MIN_INTERVAL_MS", "1.5"),
-            ("TRADE_RATE_MARGIN", "51"),
-            ("TRADE_RATE_MARGIN", "-1"),
-            ("TRADE_RATE_MARGIN", "2.5"),
-            ("TRADE_QUEUE_SIZE", "0"),
-            ("TRADE_PAGE_WAIT_SECS", "0"),
-            ("TRADE_CACHE_MINUTES", "often"),
             ("TRADE_REFRESH_LIMIT", "-1"),
             ("REGISTER_LIMIT", "0"),
             ("REGISTER_LIMIT", "-1"),
@@ -1042,7 +954,7 @@ mod tests {
 
     #[test]
     fn durations_take_a_unit() {
-        let wait = |v| config(&[("TRADE_PAGE_WAIT", v)]).map(|c| c.trade.page_wait);
+        let wait = |v| config(&[("TRACKER_SYNC_INTERVAL", v)]).map(|c| c.tracker.sync_interval);
         assert_eq!(wait("90s"), Ok(Duration::from_secs(90)));
         assert_eq!(wait("2m"), Ok(Duration::from_mins(2)));
         assert_eq!(wait("1h"), Ok(Duration::from_hours(1)));
@@ -1059,18 +971,13 @@ mod tests {
             "99999999999999999999s",
         ] {
             if bad.is_empty() {
-                assert_eq!(wait(bad), Ok(Duration::from_mins(2)), "blank is unset");
+                assert_eq!(wait(bad), Ok(Duration::from_mins(5)), "blank is unset");
             } else {
                 assert!(wait(bad).is_err(), "{bad}");
             }
         }
-        let interval = |v| config(&[("TRADE_MIN_INTERVAL", v)]).map(|c| c.trade.min_interval);
-        assert_eq!(interval("0ms"), Ok(Duration::ZERO));
-        assert_eq!(interval("250ms"), Ok(Duration::from_millis(250)));
-        assert!(interval("250").is_err());
-        let c = config(&[("PRICE_REFRESH_INTERVAL", "5m"), ("TRADE_CACHE_TTL", "45m")]).unwrap();
+        let c = config(&[("PRICE_REFRESH_INTERVAL", "5m")]).unwrap();
         assert_eq!(c.pricing.refresh_interval, Duration::from_mins(5));
-        assert_eq!(c.trade.cache_ttl, Duration::from_mins(45));
     }
 
     #[test]
@@ -1101,54 +1008,40 @@ mod tests {
 
     #[test]
     fn old_duration_names_still_work_in_their_old_unit() {
-        let c = config(&[
-            ("PRICE_REFRESH_MINUTES", "5"),
-            ("TRADE_MIN_INTERVAL_MS", "0"),
-            ("TRADE_PAGE_WAIT_SECS", "30"),
-            ("TRADE_CACHE_MINUTES", "45"),
-        ])
-        .unwrap();
+        let c = config(&[("PRICE_REFRESH_MINUTES", "5")]).unwrap();
         assert_eq!(c.pricing.refresh_interval, Duration::from_mins(5));
-        assert_eq!(c.trade.min_interval, Duration::ZERO);
-        assert_eq!(c.trade.page_wait, Duration::from_secs(30));
-        assert_eq!(c.trade.cache_ttl, Duration::from_mins(45));
     }
 
     #[test]
     fn both_names_must_agree() {
-        let same = config(&[("TRADE_PAGE_WAIT", "2m"), ("TRADE_PAGE_WAIT_SECS", "120")]);
-        assert_eq!(same.unwrap().trade.page_wait, Duration::from_mins(2));
-        let err = error(&[("TRADE_PAGE_WAIT", "2m"), ("TRADE_PAGE_WAIT_SECS", "60")]);
+        let same = config(&[
+            ("PRICE_REFRESH_INTERVAL", "5m"),
+            ("PRICE_REFRESH_MINUTES", "5"),
+        ]);
+        assert_eq!(
+            same.unwrap().pricing.refresh_interval,
+            Duration::from_mins(5)
+        );
+        let err = error(&[
+            ("PRICE_REFRESH_INTERVAL", "5m"),
+            ("PRICE_REFRESH_MINUTES", "6"),
+        ]);
         assert!(
-            err.contains("TRADE_PAGE_WAIT") && err.contains("different"),
+            err.contains("PRICE_REFRESH_INTERVAL") && err.contains("different"),
             "{err}"
         );
-        let err = error(&[("TRADE_CACHE_TTL", "soon"), ("TRADE_CACHE_MINUTES", "x")]);
+        let err = error(&[
+            ("PRICE_REFRESH_INTERVAL", "soon"),
+            ("PRICE_REFRESH_MINUTES", "x"),
+        ]);
         assert!(
-            err.contains("TRADE_CACHE_TTL") && err.contains("TRADE_CACHE_MINUTES"),
+            err.contains("PRICE_REFRESH_INTERVAL") && err.contains("PRICE_REFRESH_MINUTES"),
             "{err}"
         );
-    }
-
-    #[test]
-    fn rate_margin_takes_an_optional_percent_sign() {
-        let margin = |v| config(&[("TRADE_RATE_MARGIN", v)]).map(|c| c.trade.rate_margin_percent);
-        assert_eq!(margin("25"), Ok(25));
-        assert_eq!(margin("10%"), Ok(10));
-        assert_eq!(margin("0%"), Ok(0));
-        for bad in ["%", "51%", "-1", "5 0", "half"] {
-            assert!(margin(bad).is_err(), "{bad}");
-        }
     }
 
     /// The deprecated names, listed by hand so that a new one must be added.
-    const LEGACY_NAMES: [&str; 5] = [
-        "DATABASE_URL",
-        "PRICE_REFRESH_MINUTES",
-        "TRADE_MIN_INTERVAL_MS",
-        "TRADE_PAGE_WAIT_SECS",
-        "TRADE_CACHE_MINUTES",
-    ];
+    const LEGACY_NAMES: [&str; 2] = ["DATABASE_URL", "PRICE_REFRESH_MINUTES"];
 
     #[test]
     fn the_settings_table_matches_what_is_read_and_its_defaults() {
@@ -1281,18 +1174,14 @@ mod tests {
         assert!(!summary.contains("someone@example.com"), "{summary}");
         let c = config(&[
             ("PRICE_REFRESH_INTERVAL", "90m"),
-            ("TRADE_MIN_INTERVAL", "0ms"),
-            ("TRADE_PAGE_WAIT", "90s"),
-            ("TRADE_CACHE_TTL", "3h"),
+            ("TRACKER_SYNC_INTERVAL", "90s"),
             ("REGISTER_LIMIT", "250"),
         ])
         .unwrap();
         let summary = c.summary();
         for expected in [
             "PRICE_REFRESH_INTERVAL=90m",
-            "TRADE_MIN_INTERVAL=0ms",
-            "TRADE_PAGE_WAIT=90s",
-            "TRADE_CACHE_TTL=3h",
+            "TRACKER_SYNC_INTERVAL=90s",
             "REGISTER_LIMIT=250",
         ] {
             assert!(summary.contains(expected), "{expected} in {summary}");
@@ -1354,17 +1243,10 @@ mod tests {
     fn the_duration_cap_is_exactly_365_days() {
         let year_ms = 365 * 24 * 3600 * 1000_u64;
         let ok = |name: &str, value: String| config(&[(name, &value)]).is_ok();
-        assert!(ok("TRADE_CACHE_TTL", format!("{year_ms}ms")));
-        assert!(!ok("TRADE_CACHE_TTL", format!("{}ms", year_ms + 1)));
-        assert!(ok("TRADE_CACHE_TTL", "8760h".into()));
-        assert!(!ok("TRADE_CACHE_TTL", "8761h".into()));
-        assert!(ok("TRADE_MIN_INTERVAL_MS", year_ms.to_string()));
-        assert!(!ok("TRADE_MIN_INTERVAL_MS", (year_ms + 1).to_string()));
-        assert!(ok("TRADE_PAGE_WAIT_SECS", (year_ms / 1000).to_string()));
-        assert!(!ok(
-            "TRADE_PAGE_WAIT_SECS",
-            (year_ms / 1000 + 1).to_string()
-        ));
+        assert!(ok("TRACKER_SYNC_INTERVAL", format!("{year_ms}ms")));
+        assert!(!ok("TRACKER_SYNC_INTERVAL", format!("{}ms", year_ms + 1)));
+        assert!(ok("TRACKER_SYNC_INTERVAL", "8760h".into()));
+        assert!(!ok("TRACKER_SYNC_INTERVAL", "8761h".into()));
         assert!(ok("PRICE_REFRESH_MINUTES", "525600".into()));
         assert!(!ok("PRICE_REFRESH_MINUTES", "525601".into()));
     }
@@ -1387,11 +1269,6 @@ mod tests {
     fn valid_trade_and_pricing_settings_are_read() {
         let c = config(&[
             ("PRICE_REFRESH_MINUTES", "5"),
-            ("TRADE_MIN_INTERVAL_MS", "0"),
-            ("TRADE_RATE_MARGIN", "25"),
-            ("TRADE_QUEUE_SIZE", "5"),
-            ("TRADE_PAGE_WAIT_SECS", "30"),
-            ("TRADE_CACHE_MINUTES", "45"),
             ("TRADE_REFRESH_LIMIT", "20"),
             ("REGISTER_LIMIT", "1000"),
             ("POE_LEAGUE", " Standard "),
@@ -1401,11 +1278,6 @@ mod tests {
         assert_eq!(c.pricing.refresh_interval, Duration::from_secs(300));
         assert_eq!(c.pricing.league.unwrap().to_string(), "Standard");
         let trade = c.trade;
-        assert_eq!(trade.min_interval, Duration::ZERO);
-        assert_eq!(trade.rate_margin_percent, 25);
-        assert_eq!(trade.queue_size, 5);
-        assert_eq!(trade.page_wait, Duration::from_secs(30));
-        assert_eq!(trade.cache_ttl, Duration::from_mins(45));
         assert_eq!(trade.refresh_limit, 20);
     }
 
@@ -1414,7 +1286,7 @@ mod tests {
         let err = config(&[
             ("PORT", "x"),
             ("COOKIE_SECURE", "maybe"),
-            ("TRADE_QUEUE_SIZE", "0"),
+            ("TRADE_REFRESH_LIMIT", "0"),
             ("PUBLIC_URL", "queue.example.com"),
             ("POE_LEAGUE", &"x".repeat(65)),
             ("REGISTER_LIMIT", "0"),

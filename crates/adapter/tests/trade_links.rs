@@ -198,12 +198,16 @@ async fn entries_show_the_trackers_price_or_why_there_is_none() {
     )
     .await;
 
-    let page = page_with(&app, &alice, &group, "paused").await;
-    let page = if page.contains("1200.00 exalted") {
-        page
-    } else {
-        page_with(&app, &alice, &group, "1200.00 exalted").await
-    };
+    // Registrations and reads come one after another: wait for the last of them.
+    let mut page = String::new();
+    for wanted in [
+        "paused",
+        "1200.00 exalted",
+        "search ended",
+        "no instant buyout",
+    ] {
+        page = page_with(&app, &alice, &group, wanted).await;
+    }
     assert!(
         page.contains("median of the 5 cheapest instant buyout listings of the 17 on the trade link in Standard"),
         "{page}"

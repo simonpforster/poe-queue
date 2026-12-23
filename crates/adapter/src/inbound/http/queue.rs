@@ -204,6 +204,7 @@ fn trade_note(p: &TradeLinkPrice) -> Option<String> {
         TradeLinkProblem::TooOld => "price too old to show".to_string(),
         TradeLinkProblem::OtherCurrency => "priced in a currency the board can't show".to_string(),
         TradeLinkProblem::TrackerUnavailable => "tracker unavailable: no price".to_string(),
+        TradeLinkProblem::Unrecognised => "tracker answer not understood: no price".to_string(),
         TradeLinkProblem::Expired => "search expired or unreadable: no price".to_string(),
         TradeLinkProblem::NoListings => "no instant buyout listings".to_string(),
         TradeLinkProblem::NoRates { league } => {

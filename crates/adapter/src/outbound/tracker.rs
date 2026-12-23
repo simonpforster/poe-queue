@@ -17,13 +17,15 @@ use serde::Deserialize;
 use serde_json::json;
 
 use poe_queue_application::port::outbound::tracker::{
-    ClientKey, History, HistoryPoint, LatestItem, LatestPrices, PriceTracker, PriceUnit, Realm,
-    Resolution, TrackedOutcome, TrackedPrice, TrackedSearch, TrackedState, TrackerError, TrackerId,
-    TrackerQuery, TrackerStatus, ViewReport,
+    BatchOutcome, ClientKey, History, HistoryPoint, LatestItem, LatestPrices, PriceTracker,
+    PriceUnit, Realm, Resolution, TrackedOutcome, TrackedPrice, TrackedSearch, TrackedState,
+    TrackerError, TrackerId, TrackerQuery, TrackerStatus, ViewReport,
 };
 use poe_queue_domain::time::{Timestamp, from_unix_seconds, to_unix_seconds};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// A registration can wait up to 15 s for the tracker's first snapshot.
+const REGISTER_TIMEOUT: Duration = Duration::from_secs(30);
 const USER_AGENT: &str = concat!("poe-queue/", env!("CARGO_PKG_VERSION"));
 /// The tracker takes up to 100 ids a call.
 const LATEST_PER_CALL: usize = 100;
@@ -42,6 +44,8 @@ pub struct HttpPriceTracker {
     token: Option<HeaderValue>,
     /// Set once the tracker has refused the token, so that is logged once.
     refusal_logged: AtomicBool,
+    /// How long a registration is waited for.
+    register_timeout: Duration,
 }
 
 // The token stays out of debug output.
@@ -90,6 +94,7 @@ impl HttpPriceTracker {
             .build()
             .map_err(|e| TrackerError::Unavailable(e.to_string()))?;
         Ok(Self {
+            register_timeout: timeout.max(REGISTER_TIMEOUT),
             http,
             base_url: base_url.trim_end_matches('/').to_string(),
             token,
@@ -224,30 +229,16 @@ impl PriceTracker for HttpPriceTracker {
         query: &TrackerQuery,
         viewer: Option<&ClientKey>,
     ) -> Result<TrackedSearch, TrackerError> {
-        let mut body = match query {
-            TrackerQuery::Link(link) => json!({ "link": link }),
-            TrackerQuery::Query {
-                realm,
-                league,
-                json,
-            } => {
-                let query: serde_json::Value = serde_json::from_str(json)
-                    .ok()
-                    .filter(serde_json::Value::is_object)
-                    .ok_or_else(|| {
-                        TrackerError::Rejected("the query isn't a JSON object".into())
-                    })?;
-                let realm = match realm {
-                    Realm::Poe1 => "poe1",
-                    Realm::Poe2 => "poe2",
-                };
-                json!({ "realm": realm, "league": league, "query": query })
-            }
-        };
+        let mut body = search_body(query)?;
         if let (Some(_), Some(viewer)) = (&self.token, viewer) {
             body["client"] = json!(viewer.as_str());
         }
-        let request = self.with_token(self.http.post(self.url("/searches")).json(&body));
+        let request = self.with_token(
+            self.http
+                .post(self.url("/searches"))
+                .timeout(self.register_timeout)
+                .json(&body),
+        );
         let response = check(
             send(request).await?,
             self.token.is_some(),
@@ -273,7 +264,7 @@ impl PriceTracker for HttpPriceTracker {
                 let read = (|| {
                     Ok::<_, TrackerError>(LatestItem {
                         id: id_of(&item.id)?,
-                        state: state_of(&item.state)?,
+                        state: state_of(&item.state),
                         latest: item.latest.map(PriceDto::into_domain).transpose()?,
                     })
                 })();
@@ -316,6 +307,62 @@ impl PriceTracker for HttpPriceTracker {
                 .map(HistoryPointDto::into_domain)
                 .collect::<Result<_, _>>()?,
         })
+    }
+
+    async fn register_batch(
+        &self,
+        queries: &[TrackerQuery],
+    ) -> Result<Vec<BatchOutcome>, TrackerError> {
+        if self.token.is_none() {
+            return Err(TrackerError::Unsupported);
+        }
+        let mut outcomes = vec![BatchOutcome::Unknown; queries.len()];
+        let mut sent = Vec::new();
+        let mut bodies = Vec::new();
+        for (i, query) in queries.iter().enumerate() {
+            match search_body(query) {
+                Ok(body) => {
+                    sent.push(i);
+                    bodies.push(body);
+                }
+                Err(e) => outcomes[i] = BatchOutcome::Invalid(e.to_string()),
+            }
+        }
+        if bodies.is_empty() {
+            return Ok(outcomes);
+        }
+        let request = self.with_token(
+            self.http
+                .post(self.url("/searches/batch"))
+                .timeout(self.register_timeout)
+                .json(&json!({ "searches": bodies })),
+        );
+        let response = check(send(request).await?, true, &self.refusal_logged).await?;
+        let answer: BatchDto = read(response).await?;
+        for item in answer.results {
+            let Some(slot) = sent.get(item.index).copied() else {
+                continue;
+            };
+            outcomes[slot] = match (
+                item.result.as_str(),
+                item.id.as_deref().and_then(TrackerId::parse),
+            ) {
+                ("created" | "existing", Some(id)) => BatchOutcome::Taken {
+                    id,
+                    state: item
+                        .state
+                        .as_deref()
+                        .map_or(TrackedState::Pending, state_of),
+                },
+                ("invalid", _) => BatchOutcome::Invalid(
+                    item.problem
+                        .and_then(|p| p.detail.or(p.title))
+                        .unwrap_or_else(|| "refused".into()),
+                ),
+                _ => BatchOutcome::Unknown,
+            };
+        }
+        Ok(outcomes)
     }
 
     async fn status(&self) -> Result<TrackerStatus, TrackerError> {
@@ -393,6 +440,42 @@ fn aligned(
     Ok((from, to))
 }
 
+/// The body that registers one search, alone or in a batch.
+fn search_body(query: &TrackerQuery) -> Result<serde_json::Value, TrackerError> {
+    Ok(match query {
+        TrackerQuery::Link(link) => json!({ "link": link }),
+        TrackerQuery::Query {
+            realm,
+            league,
+            json,
+        } => {
+            let query: serde_json::Value = serde_json::from_str(json)
+                .ok()
+                .filter(serde_json::Value::is_object)
+                .ok_or_else(|| TrackerError::Rejected("the query isn't a JSON object".into()))?;
+            let realm = match realm {
+                Realm::Poe1 => "poe1",
+                Realm::Poe2 => "poe2",
+            };
+            json!({ "realm": realm, "league": league, "query": query })
+        }
+    })
+}
+
+#[derive(Deserialize)]
+struct BatchDto {
+    results: Vec<BatchItemDto>,
+}
+
+#[derive(Deserialize)]
+struct BatchItemDto {
+    index: usize,
+    result: String,
+    id: Option<String>,
+    state: Option<String>,
+    problem: Option<Problem>,
+}
+
 fn unknown(what: &str, value: &str) -> TrackerError {
     TrackerError::InvalidResponse(format!("unknown {what} {value:?}"))
 }
@@ -405,25 +488,26 @@ fn time_of(secs: i64) -> Result<Timestamp, TrackerError> {
     from_unix_seconds(secs).map_err(|e| TrackerError::InvalidResponse(e.to_string()))
 }
 
-fn state_of(name: &str) -> Result<TrackedState, TrackerError> {
-    Ok(match name {
+/// A value the tracker may add to later is read as unknown, not refused.
+fn state_of(name: &str) -> TrackedState {
+    match name {
         "pending" => TrackedState::Pending,
         "active" => TrackedState::Active,
         "dormant" => TrackedState::Dormant,
         "expired" => TrackedState::Expired,
         "ended" => TrackedState::Ended,
-        other => return Err(unknown("state", other)),
-    })
+        _ => TrackedState::Unknown,
+    }
 }
 
-fn outcome_of(name: &str) -> Result<TrackedOutcome, TrackerError> {
-    Ok(match name {
+fn outcome_of(name: &str) -> TrackedOutcome {
+    match name {
         "priced" => TrackedOutcome::Priced,
         "no_listings" => TrackedOutcome::NoListings,
         "expired" => TrackedOutcome::Expired,
         "no_rates" => TrackedOutcome::NoRates,
-        other => return Err(unknown("outcome", other)),
-    })
+        _ => TrackedOutcome::Unknown,
+    }
 }
 
 /// A price the tracker sends is a number we can show, or nothing.
@@ -454,7 +538,7 @@ impl PriceDto {
     fn into_domain(self) -> Result<TrackedPrice, TrackerError> {
         Ok(TrackedPrice {
             taken_at: time_of(self.taken_at)?,
-            outcome: outcome_of(&self.outcome)?,
+            outcome: outcome_of(&self.outcome),
             median: sensible(self.median),
             cheapest: sensible(self.cheapest),
             total: self.total,
@@ -475,7 +559,7 @@ impl SearchDto {
     fn into_domain(self) -> Result<TrackedSearch, TrackerError> {
         Ok(TrackedSearch {
             id: id_of(&self.id)?,
-            state: state_of(&self.state)?,
+            state: state_of(&self.state),
             latest: self.latest.map(PriceDto::into_domain).transpose()?,
             next_refresh_at: self.next_refresh_at.map(time_of).transpose()?,
         })
@@ -513,7 +597,7 @@ impl HistoryPointDto {
             low: sensible(self.low),
             high: sensible(self.high),
             total: self.total,
-            outcome: outcome_of(&self.outcome)?,
+            outcome: outcome_of(&self.outcome),
         })
     }
 }

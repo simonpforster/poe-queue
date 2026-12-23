@@ -45,11 +45,12 @@ impl SqliteQueueRepository {
 
 #[async_trait]
 impl QueueRepository for SqliteQueueRepository {
-    async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError> {
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT DISTINCT g.league, q.custom_name
+    async fn custom_names(&self) -> Result<Vec<(League, String, bool)>, RepoError> {
+        let rows: Vec<(String, String, bool)> = sqlx::query_as(
+            "SELECT g.league, q.custom_name, MAX(q.status IN ('queued', 'staged'))
              FROM queue_items q JOIN groups g ON g.id = q.group_id
-             WHERE q.custom_name IS NOT NULL AND q.status IN ('queued', 'staged')",
+             WHERE q.custom_name IS NOT NULL
+             GROUP BY g.league, q.custom_name",
         )
         .fetch_all(&self.pool)
         .await
@@ -57,14 +58,14 @@ impl QueueRepository for SqliteQueueRepository {
         // Groups from before leagues (league '') get one on startup; skip them.
         Ok(rows
             .into_iter()
-            .filter_map(|(league, name)| Some((League::new(&league).ok()?, name)))
+            .filter_map(|(league, name, open)| Some((League::new(&league).ok()?, name, open)))
             .collect())
     }
 
-    async fn open_trade_links(&self) -> Result<Vec<String>, RepoError> {
-        sqlx::query_scalar(
-            "SELECT DISTINCT trade_link FROM queue_items
-             WHERE trade_link IS NOT NULL AND status IN ('queued', 'staged')",
+    async fn trade_links(&self) -> Result<Vec<(String, bool)>, RepoError> {
+        sqlx::query_as(
+            "SELECT trade_link, MAX(status IN ('queued', 'staged')) FROM queue_items
+             WHERE trade_link IS NOT NULL GROUP BY trade_link",
         )
         .fetch_all(&self.pool)
         .await
@@ -116,42 +117,9 @@ impl QueueRepository for SqliteQueueRepository {
         with_leagues(rows)
     }
 
-    async fn custom_entries_needing_picture_containing(
-        &self,
-        needle: &str,
-    ) -> Result<Vec<(League, QueueItem)>, RepoError> {
-        let rows = sqlx::query_as::<_, LeagueQueueRow>(
-            "SELECT g.league, q.id, q.group_id, q.poe_item_id, q.custom_name, q.trade_link,
-                    q.position, q.status, q.added_by, q.notes, q.icon_url, q.created_at,
-                    q.updated_at
-             FROM queue_items q JOIN groups g ON g.id = q.group_id
-             WHERE q.poe_item_id IS NULL
-               AND (q.status IN ('queued', 'staged') OR q.icon_url IS NULL OR q.icon_url = '')
-               AND (instr(lower(q.custom_name), lower(?1)) > 0
-                    OR instr(lower(q.trade_link), lower(?1)) > 0)",
-        )
-        .bind(needle)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| db_err(&e))?;
-        with_leagues(rows)
-    }
-
     async fn remember_icons(&self, icons: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError> {
         self.write_icons("UPDATE queue_items SET icon_url = ? WHERE id = ?", icons)
             .await
-    }
-
-    async fn remember_found_icons(
-        &self,
-        icons: &[(QueueItemId, ItemIcon)],
-    ) -> Result<(), RepoError> {
-        self.write_icons(
-            "UPDATE queue_items SET icon_url = ? WHERE id = ?
-               AND (status IN ('queued', 'staged') OR icon_url IS NULL OR icon_url = '')",
-            icons,
-        )
-        .await
     }
 
     async fn save(&self, queue: &GroupQueue) -> Result<(), RepoError> {
@@ -206,7 +174,7 @@ impl QueueRepository for SqliteQueueRepository {
     }
 }
 
-/// Groups without a league yet are skipped, as in `open_custom_names`.
+/// Groups without a league yet are skipped, as in `custom_names`.
 fn with_leagues(rows: Vec<LeagueQueueRow>) -> Result<Vec<(League, QueueItem)>, RepoError> {
     rows.into_iter()
         .filter_map(|r| Some((League::new(&r.league).ok()?, r.entry)))

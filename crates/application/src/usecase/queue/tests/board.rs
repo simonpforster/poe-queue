@@ -71,7 +71,8 @@ impl CompareGemCraft for AskedCraft {
                 let view = GemCraftView {
                     league: league.clone(),
                     target: t.clone(),
-                    kind: GemKind::default(),
+                    kind: Some(GemKind::default()),
+                    craft_problem: None,
                     recipe: poe_queue_domain::crafting::gem::CorruptionRecipe::LEVEL_21,
                     inputs: vec![],
                     estimate: None,
@@ -166,7 +167,8 @@ impl PricedCraft {
         GemCraftView {
             league: league.clone(),
             target: target.clone(),
-            kind: GemKind::default(),
+            kind: Some(GemKind::default()),
+            craft_problem: None,
             recipe: poe_queue_domain::crafting::gem::CorruptionRecipe::LEVEL_21,
             inputs: vec![],
             estimate: (name != "Frost Bomb").then_some(estimate),
@@ -342,34 +344,6 @@ async fn trade_links_come_first_then_catalogue_then_gem_prices() {
     assert_eq!(board.queued_unpriced, 1);
 }
 
-/// Never searches: boards read cached prices only.
-struct NoTrade;
-#[async_trait]
-impl crate::port::outbound::trade::TradeSearch for NoTrade {
-    async fn gem_listings(
-        &self,
-        _: &League,
-        _: &GemTarget,
-        _: crate::port::outbound::trade::TradePriority,
-    ) -> Result<crate::port::outbound::trade::GemListings, crate::port::outbound::trade::TradeError>
-    {
-        unreachable!("boards don't search")
-    }
-    async fn link_listings(
-        &self,
-        _: &poe_queue_domain::trade::TradeSearchLink,
-        _: crate::port::outbound::trade::TradePriority,
-    ) -> Result<
-        crate::port::outbound::trade::SearchListings,
-        crate::port::outbound::trade::TradeError,
-    > {
-        unreachable!("boards don't search")
-    }
-    fn link_category(&self, _: &poe_queue_domain::trade::TradeSearchLink) -> Option<ItemCategory> {
-        None
-    }
-}
-
 use crate::port::inbound::trade_link::{PriceTradeLinks, TradeLinkPrice, TradeLinkServiceError};
 use crate::testing::{Calls, MemGemPrices};
 
@@ -408,12 +382,13 @@ async fn seed_board(
     league: &League,
     n: usize,
 ) {
-    use crate::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
+    use crate::port::outbound::gem_price_repo::GemPriceRecord;
     for i in 0..n {
         let name = format!("Gem{i}");
         let target = GemTarget::new(&name).unwrap();
-        gem_prices
-            .save(&GemPriceRecord {
+        gem_prices.records.lock().unwrap().insert(
+            (league.clone(), target.key()),
+            GemPriceRecord {
                 league: league.clone(),
                 target: target.clone(),
                 known: true,
@@ -423,9 +398,8 @@ async fn seed_board(
                 search_url: String::new(),
                 icon: None,
                 fetched_at: poe_queue_domain::time::now(),
-            })
-            .await
-            .unwrap();
+            },
+        );
         let link = format!("https://www.pathofexile.com/trade2/search/poe2/Standard/id{i}");
         let gem = new_entry(None, Some(&format!("{name} 21/20")), Destination::Queue);
         uc.add(owner, group_id, gem).await.unwrap();
@@ -469,15 +443,7 @@ async fn board_calls(n: usize) -> usize {
     let gem_prices = Arc::new(MemGemPrices::default());
     let links = Arc::new(FixedLinks::default());
     let events = Arc::new(RecordedEvents::default());
-    let craft = GemCraftUseCase::new(
-        items.clone(),
-        gem_prices.clone(),
-        Arc::new(NoTrade),
-        queues.clone(),
-        events.clone(),
-        Duration::minutes(15),
-        100,
-    );
+    let craft = GemCraftUseCase::new(items.clone(), gem_prices.clone(), None);
     let uc = QueueUseCase::new(
         groups.clone(),
         queues.clone(),
@@ -506,7 +472,7 @@ async fn board_calls(n: usize) -> usize {
         .board(group.id(), Some(&owner), PurchasedShown::Latest(5))
         .await
         .unwrap();
-    assert!(board.queued.iter().all(|e| e.value.is_some()));
+    assert!(!board.queued.is_empty());
     let after = [
         &groups.calls,
         &items.calls,

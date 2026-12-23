@@ -30,6 +30,11 @@ use crate::port::outbound::pricing::{
     ExternalLeague, ExternalPricedItem, PricingError, PricingService,
 };
 use crate::port::outbound::queue_repo::QueueRepository;
+use crate::port::outbound::tracked_search_repo::{SearchKey, SearchKind, TrackedSearchRepository};
+use crate::port::outbound::tracker::{
+    BatchOutcome, ClientKey, History, LatestPrices, PriceTracker, PriceUnit, Resolution,
+    TrackedSearch, TrackerError, TrackerId, TrackerQuery, TrackerStatus, ViewReport,
+};
 use crate::port::outbound::user_repo::UserRepository;
 
 /// Counts repository calls, one per method call, which is about one query
@@ -356,13 +361,12 @@ impl MemQueues {
         self.keep(group, league, &queue)
     }
 
-    /// A bought entry in a new group of `league`, keeping `icon` if given.
+    /// A bought entry in a new group of `league`.
     pub fn add_purchased(
         &self,
         league: &League,
         custom_name: Option<&str>,
         trade_link: Option<&str>,
-        icon: Option<ItemIcon>,
     ) -> QueueItemId {
         let group = GroupId::new();
         let mut queue = GroupQueue::load(group.clone(), vec![]);
@@ -372,16 +376,7 @@ impl MemQueues {
             .unwrap();
         let id = queue.entries().iter().next().unwrap().id().clone();
         queue.mark_purchased(&id).unwrap();
-        let id = self.keep(group, league, &queue);
-        if let Some(icon) = icon {
-            self.set_icon(&id, &icon);
-        }
-        id
-    }
-
-    /// The image the entry keeps.
-    pub fn icon_of(&self, id: &QueueItemId) -> Option<ItemIcon> {
-        self.entries.lock().unwrap().get(id)?.icon().cloned()
+        self.keep(group, league, &queue)
     }
 
     fn keep(&self, group: GroupId, league: &League, queue: &GroupQueue) -> QueueItemId {
@@ -467,33 +462,29 @@ impl QueueRepository for MemQueues {
         }
         Ok(())
     }
-    async fn open_custom_names(&self) -> Result<Vec<(League, String)>, RepoError> {
+    async fn custom_names(&self) -> Result<Vec<(League, String, bool)>, RepoError> {
         self.calls.hit();
-        let mut names: Vec<_> = self
-            .entries
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|e| Self::open(e))
-            .filter_map(|e| Some((self.league_of(e.group_id()), e.custom_name()?.to_string())))
-            .collect();
-        names.sort();
-        names.dedup();
-        Ok(names)
+        let mut names: std::collections::BTreeMap<(League, String), bool> =
+            std::collections::BTreeMap::default();
+        for e in self.entries.lock().unwrap().values() {
+            if let Some(name) = e.custom_name() {
+                *names
+                    .entry((self.league_of(e.group_id()), name.to_string()))
+                    .or_default() |= Self::open(e);
+            }
+        }
+        Ok(names.into_iter().map(|((l, n), o)| (l, n, o)).collect())
     }
-    async fn open_trade_links(&self) -> Result<Vec<String>, RepoError> {
+    async fn trade_links(&self) -> Result<Vec<(String, bool)>, RepoError> {
         self.calls.hit();
-        let mut links: Vec<_> = self
-            .entries
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|e| Self::open(e))
-            .filter_map(|e| e.trade_link().map(str::to_string))
-            .collect();
-        links.sort();
-        links.dedup();
-        Ok(links)
+        let mut links: std::collections::BTreeMap<String, bool> =
+            std::collections::BTreeMap::default();
+        for e in self.entries.lock().unwrap().values() {
+            if let Some(link) = e.trade_link() {
+                *links.entry(link.to_string()).or_default() |= Self::open(e);
+            }
+        }
+        Ok(links.into_iter().collect())
     }
     async fn all_entries(&self) -> Result<Vec<(League, QueueItem)>, RepoError> {
         self.calls.hit();
@@ -505,48 +496,10 @@ impl QueueRepository for MemQueues {
             .map(|e| (self.league_of(e.group_id()), e.clone()))
             .collect())
     }
-    async fn custom_entries_needing_picture_containing(
-        &self,
-        needle: &str,
-    ) -> Result<Vec<(League, QueueItem)>, RepoError> {
-        self.calls.hit();
-        let needle = needle.to_lowercase();
-        let has = |text: Option<&str>| text.is_some_and(|t| t.to_lowercase().contains(&needle));
-        Ok(self
-            .entries
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|e| {
-                (Self::open(e) || e.icon().is_none())
-                    && e.poe_item_id().is_none()
-                    && (has(e.custom_name()) || has(e.trade_link()))
-            })
-            .map(|e| (self.league_of(e.group_id()), e.clone()))
-            .collect())
-    }
     async fn remember_icons(&self, icons: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError> {
         self.calls.hit();
         for (id, icon) in icons {
             self.set_icon(id, icon);
-        }
-        Ok(())
-    }
-    async fn remember_found_icons(
-        &self,
-        icons: &[(QueueItemId, ItemIcon)],
-    ) -> Result<(), RepoError> {
-        self.calls.hit();
-        for (id, icon) in icons {
-            let allowed = self
-                .entries
-                .lock()
-                .unwrap()
-                .get(id)
-                .is_some_and(|e| Self::open(e) || e.icon().is_none());
-            if allowed {
-                self.set_icon(id, icon);
-            }
         }
         Ok(())
     }
@@ -616,8 +569,6 @@ impl AuditRepository for MemAudit {
 pub struct MemGemPrices {
     pub records: Mutex<HashMap<(League, String), GemPriceRecord>>,
     pub calls: Calls,
-    /// Runs as a save starts, to see what else has happened by then.
-    pub before_save: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 #[async_trait]
@@ -650,25 +601,6 @@ impl GemPriceRepository for MemGemPrices {
             })
             .collect())
     }
-    async fn save(&self, r: &GemPriceRecord) -> Result<(), RepoError> {
-        self.calls.hit();
-        if let Some(hook) = &*self.before_save.lock().unwrap() {
-            hook();
-        }
-        self.records
-            .lock()
-            .unwrap()
-            .insert((r.league.clone(), r.target.key()), r.clone());
-        Ok(())
-    }
-    async fn delete_unknown_before(&self, cutoff: Timestamp) -> Result<(), RepoError> {
-        self.calls.hit();
-        self.records
-            .lock()
-            .unwrap()
-            .retain(|_, r| r.known || r.fetched_at >= cutoff);
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -684,5 +616,171 @@ mod tests {
             .unwrap();
         items.last_price_update(&League::standard()).await.unwrap();
         assert_eq!(items.calls.count(), 2);
+    }
+}
+
+/// A price tracker that answers what it was told to, and counts its requests.
+#[derive(Default)]
+pub struct FakeTracker {
+    pub registers: Mutex<HashMap<String, Result<TrackedSearch, TrackerError>>>,
+    pub latest: Mutex<Option<Result<LatestPrices, TrackerError>>>,
+    pub register_calls: Mutex<Vec<String>>,
+    pub latest_calls: Mutex<Vec<Vec<TrackerId>>>,
+    /// The order the tracker was called in.
+    pub order: Mutex<Vec<&'static str>>,
+    /// How long a registration takes.
+    pub register_delay: Mutex<Option<std::time::Duration>>,
+    /// Registrations under way now, and the most there have been at once.
+    pub registering: std::sync::atomic::AtomicUsize,
+    pub most_registering: std::sync::atomic::AtomicUsize,
+    /// The size of each batch registration asked for.
+    pub batch_calls: Mutex<Vec<usize>>,
+    /// Answers batches with "not supported", as an older tracker would.
+    pub no_batch: std::sync::atomic::AtomicBool,
+    /// Answers every batch with this error.
+    pub batch_error: Mutex<Option<TrackerError>>,
+}
+
+#[async_trait]
+impl PriceTracker for FakeTracker {
+    async fn register(
+        &self,
+        query: &TrackerQuery,
+        _: Option<&ClientKey>,
+    ) -> Result<TrackedSearch, TrackerError> {
+        let link = match query {
+            TrackerQuery::Link(link) => link,
+            TrackerQuery::Query { json, .. } => json,
+        };
+        self.order.lock().unwrap().push("register");
+        let now_registering = self
+            .registering
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        self.most_registering
+            .fetch_max(now_registering, std::sync::atomic::Ordering::SeqCst);
+        let delay = *self.register_delay.lock().unwrap();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
+        self.registering
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.register_calls.lock().unwrap().push(link.clone());
+        self.registers
+            .lock()
+            .unwrap()
+            .get(link)
+            .cloned()
+            .unwrap_or(Err(TrackerError::Unavailable("down".into())))
+    }
+    async fn register_batch(
+        &self,
+        queries: &[TrackerQuery],
+    ) -> Result<Vec<BatchOutcome>, TrackerError> {
+        if self.no_batch.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(TrackerError::Unsupported);
+        }
+        self.order.lock().unwrap().push("register");
+        self.batch_calls.lock().unwrap().push(queries.len());
+        if let Some(e) = self.batch_error.lock().unwrap().clone() {
+            return Err(e);
+        }
+        let mut outcomes = Vec::new();
+        for query in queries {
+            let link = match query {
+                TrackerQuery::Link(link) => link,
+                TrackerQuery::Query { json, .. } => json,
+            };
+            self.register_calls.lock().unwrap().push(link.clone());
+            let answer = self
+                .registers
+                .lock()
+                .unwrap()
+                .get(link)
+                .cloned()
+                .unwrap_or(Err(TrackerError::Unavailable("down".into())));
+            outcomes.push(match answer {
+                Ok(search) => BatchOutcome::Taken {
+                    id: search.id,
+                    state: search.state,
+                },
+                Err(TrackerError::Rejected(why)) => BatchOutcome::Invalid(why),
+                Err(e) => return Err(e),
+            });
+        }
+        Ok(outcomes)
+    }
+    async fn latest_many(
+        &self,
+        ids: &[TrackerId],
+        _: PriceUnit,
+    ) -> Result<LatestPrices, TrackerError> {
+        self.order.lock().unwrap().push("latest");
+        self.latest_calls.lock().unwrap().push(ids.to_vec());
+        self.latest
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(Err(TrackerError::Unavailable("down".into())))
+    }
+    async fn history(
+        &self,
+        _: &TrackerId,
+        _: poe_queue_domain::time::Timestamp,
+        _: poe_queue_domain::time::Timestamp,
+        _: Resolution,
+        _: PriceUnit,
+    ) -> Result<History, TrackerError> {
+        unreachable!()
+    }
+    async fn status(&self) -> Result<TrackerStatus, TrackerError> {
+        unreachable!()
+    }
+    async fn report_views(&self, _: &[ViewReport]) -> Result<u32, TrackerError> {
+        unreachable!()
+    }
+    async fn report_keepalives(&self, _: &[ViewReport]) -> Result<u32, TrackerError> {
+        unreachable!()
+    }
+}
+
+/// Tracker search ids kept in memory, by kind.
+#[derive(Default)]
+pub struct MemTrackedSearches(pub Mutex<HashMap<(SearchKind, SearchKey), (TrackerId, Timestamp)>>);
+
+#[async_trait]
+impl TrackedSearchRepository for MemTrackedSearches {
+    async fn all(
+        &self,
+        kind: SearchKind,
+    ) -> Result<Vec<(SearchKey, TrackerId, Timestamp)>, RepoError> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((k, _), _)| *k == kind)
+            .map(|((_, key), (id, at))| (key.clone(), id.clone(), *at))
+            .collect())
+    }
+    async fn save(
+        &self,
+        kind: SearchKind,
+        key: &SearchKey,
+        id: &TrackerId,
+        at: Timestamp,
+    ) -> Result<(), RepoError> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert((kind, key.clone()), (id.clone(), at));
+        Ok(())
+    }
+    async fn forget(&self, kind: SearchKind, keys: &[SearchKey]) -> Result<(), RepoError> {
+        self.0
+            .lock()
+            .unwrap()
+            .retain(|(k, key), _| *k != kind || !keys.contains(key));
+        Ok(())
     }
 }

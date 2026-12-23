@@ -44,30 +44,21 @@ pub(super) fn query_category(query: &serde_json::Value) -> Option<ItemCategory> 
             ItemCategory::from_name(base)
         })
 }
-/// A saved query, limited to instant buyout listings (`securable`; `online`
-/// would include in-person trades) whatever status it was saved with, and
-/// sorted cheapest first.
-pub(super) fn instant_buyout_query(mut query: serde_json::Value) -> serde_json::Value {
-    query["status"] = json!({ "option": "securable" });
-    json!({ "query": query, "sort": { "price": "asc" } })
-}
-/// Instant buyout listings of the gem (not in-person trade), corrupted, level 21+, 20%+ quality, five
-/// support sockets, cheapest first.
+/// The query for instant buyout listings of the gem (not in-person trade),
+/// corrupted, level 21+, 20%+ quality, five support sockets. The price
+/// tracker adds the sorting.
 pub(super) fn search_query(name: &str) -> serde_json::Value {
     json!({
-        "query": {
-            "status": { "option": "securable" },
-            "type": name,
-            "filters": {
-                "misc_filters": { "filters": {
-                    "gem_level": { "min": 21 },
-                    "gem_sockets": { "min": 5 },
-                    "corrupted": { "option": "true" }
-                }},
-                "type_filters": { "filters": { "quality": { "min": 20 } } }
-            }
-        },
-        "sort": { "price": "asc" }
+        "status": { "option": "securable" },
+        "type": name,
+        "filters": {
+            "misc_filters": { "filters": {
+                "gem_level": { "min": 21 },
+                "gem_sockets": { "min": 5 },
+                "corrupted": { "option": "true" }
+            }},
+            "type_filters": { "filters": { "quality": { "min": 20 } } }
+        }
     })
 }
 
@@ -120,37 +111,16 @@ mod tests {
     }
 
     #[test]
-    fn linked_searches_are_instant_buyout_cheapest_first() {
-        let q = instant_buyout_query(json!({
-            "status": { "option": "any" },
-            "type": "Sapphire Ring",
-            "filters": { "trade_filters": { "filters": { "price": { "max": 5 } } } }
-        }));
-        assert_eq!(q["query"]["status"]["option"], "securable");
-        assert_eq!(q["query"]["type"], "Sapphire Ring");
-        assert_eq!(
-            q["query"]["filters"]["trade_filters"]["filters"]["price"]["max"], 5,
-            "the saved filters are kept"
-        );
-        assert_eq!(q["sort"]["price"], "asc");
-        let no_status = instant_buyout_query(json!({ "type": "Ruby" }));
-        assert_eq!(no_status["query"]["status"]["option"], "securable");
-    }
-
-    #[test]
     fn search_asks_for_corrupted_five_socket_21_20() {
         let q = search_query("Spark");
-        assert_eq!(
-            q["query"]["status"]["option"], "securable",
-            "instant buyout only"
-        );
-        assert_eq!(q["query"]["type"], "Spark");
-        let misc = &q["query"]["filters"]["misc_filters"]["filters"];
+        assert_eq!(q["status"]["option"], "securable", "instant buyout only");
+        assert_eq!(q["type"], "Spark");
+        let misc = &q["filters"]["misc_filters"]["filters"];
         assert_eq!(misc["gem_level"]["min"], 21);
         assert_eq!(misc["gem_sockets"]["min"], 5);
         assert_eq!(misc["corrupted"]["option"], "true");
         assert_eq!(
-            q["query"]["filters"]["type_filters"]["filters"]["quality"]["min"],
+            q["filters"]["type_filters"]["filters"]["quality"]["min"],
             20
         );
     }

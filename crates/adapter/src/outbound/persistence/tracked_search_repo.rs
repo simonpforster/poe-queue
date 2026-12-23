@@ -3,7 +3,7 @@ use sqlx::SqlitePool;
 
 use poe_queue_application::port::outbound::RepoError;
 use poe_queue_application::port::outbound::tracked_search_repo::{
-    LinkKey, TrackedSearchRepository,
+    SearchKey, SearchKind, TrackedSearchRepository,
 };
 use poe_queue_application::port::outbound::tracker::TrackerId;
 use poe_queue_domain::time::{Timestamp, to_db_string};
@@ -23,11 +23,15 @@ impl SqliteTrackedSearchRepository {
 
 #[async_trait]
 impl TrackedSearchRepository for SqliteTrackedSearchRepository {
-    async fn all_links(&self) -> Result<Vec<(LinkKey, TrackerId, Timestamp)>, RepoError> {
+    async fn all(
+        &self,
+        kind: SearchKind,
+    ) -> Result<Vec<(SearchKey, TrackerId, Timestamp)>, RepoError> {
         let rows = sqlx::query_as::<_, (String, String, String, String)>(
             "SELECT league, subject, tracker_id, registered_at FROM tracked_searches
-             WHERE kind = 'link'",
+             WHERE kind = ?",
         )
+        .bind(kind.as_str())
         .fetch_all(&self.pool)
         .await
         .map_err(|e| db_err(&e))?;
@@ -44,18 +48,20 @@ impl TrackedSearchRepository for SqliteTrackedSearchRepository {
             .collect())
     }
 
-    async fn save_link(
+    async fn save(
         &self,
-        link: &LinkKey,
+        kind: SearchKind,
+        link: &SearchKey,
         id: &TrackerId,
         at: Timestamp,
     ) -> Result<(), RepoError> {
         sqlx::query(
             "INSERT INTO tracked_searches (kind, league, subject, tracker_id, registered_at)
-             VALUES ('link', ?, ?, ?, ?)
+             VALUES (?, ?, ?, ?, ?)
              ON CONFLICT(kind, league, subject) DO UPDATE SET
                  tracker_id = excluded.tracker_id, registered_at = excluded.registered_at",
         )
+        .bind(kind.as_str())
         .bind(&link.0)
         .bind(&link.1)
         .bind(id.as_str())
@@ -66,12 +72,13 @@ impl TrackedSearchRepository for SqliteTrackedSearchRepository {
         Ok(())
     }
 
-    async fn forget(&self, links: &[LinkKey]) -> Result<(), RepoError> {
+    async fn forget(&self, kind: SearchKind, links: &[SearchKey]) -> Result<(), RepoError> {
         let mut tx = self.pool.begin().await.map_err(|e| db_err(&e))?;
         for (league, subject) in links {
             sqlx::query(
-                "DELETE FROM tracked_searches WHERE kind = 'link' AND league = ? AND subject = ?",
+                "DELETE FROM tracked_searches WHERE kind = ? AND league = ? AND subject = ?",
             )
+            .bind(kind.as_str())
             .bind(league)
             .bind(subject)
             .execute(&mut *tx)

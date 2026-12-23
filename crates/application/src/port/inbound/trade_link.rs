@@ -28,6 +28,8 @@ pub enum TradeLinkProblem {
     NotTracked,
     /// The tracker can't be reached, or hasn't answered lately.
     TrackerUnavailable,
+    /// The tracker answered in terms this version doesn't understand.
+    Unrecognised,
     /// The tracker's latest snapshot is days old.
     TooOld,
     /// The tracker priced it in a currency the board doesn't use.
@@ -71,9 +73,16 @@ pub trait RefreshTradeLinkPrices: Send + Sync {
     /// Register one link with the tracker if it is a trade search it doesn't
     /// have yet; announces new prices so live queues update.
     async fn refresh_one(&self, link: &str) -> Result<bool, TradeLinkServiceError>;
-    /// Register the links of open (queued or staged) entries and read their
-    /// prices. Returns how many links it registered.
-    async fn refresh_queued(&self) -> Result<usize, TradeLinkServiceError>;
+    /// Read the prices of the links of open (queued or staged) entries.
+    async fn read_queued(&self) -> Result<(), TradeLinkServiceError>;
+    /// Register the open entries' links the tracker hasn't been asked about.
+    /// Returns how many links it registered.
+    async fn register_queued(&self) -> Result<usize, TradeLinkServiceError>;
+    /// Both, reading first.
+    async fn refresh_queued(&self) -> Result<usize, TradeLinkServiceError> {
+        self.read_queued().await?;
+        self.register_queued().await
+    }
 }
 
 /// Both halves of trade link pricing, for what holds one object of each.

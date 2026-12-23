@@ -1,9 +1,9 @@
 // A stand-in for the PoE2 Scout API, so browser tests don't depend on the live
 // service: a few leagues and a fixed catalogue.
-// It also stands in for the trade site's search API (ADR 0011), with fixed
-// listings of a few 21/20 gems, and for poe-trade-tracker (ADR 0018): a link
-// is registered by its search id, which holds the query, and priced from the
-// listings in LINKS.
+// It also stands in for the trade site's list of gem names, and for
+// poe-trade-tracker (ADR 0018): a link is registered by its search id, which
+// holds the query, and priced from the listings in LINKS; a 21/20 gem is
+// registered by its query and priced from the listings in TRADE.
 // Items and listings carry icons on the game's image server, as real ones do;
 // the browser tests answer those image requests themselves (item-images.js).
 const crypto = require("crypto");
@@ -60,10 +60,20 @@ const LINKS = {
   "Ruby Ring": [[1, "divine", false]],
   "Heavy Belt": [[300, "divine", true]],
 };
-// A listed item's image, on the game's image server like the real site's.
-const listingIcon = (type) => `https://web.poecdn.com/gen/image/${encodeURIComponent(type)}.png`;
 // What the tracker last said about each link search it was given, by its id.
 const tracked = new Map();
+
+/** The tracker's answer for a gem's query: the median of its 5 cheapest listings, in exalted. */
+function gemPrice(query) {
+  const base = { taken_at: Math.floor(Date.now() / 1000), currency: "exalted", cheapest: null, median: null, total: 0 };
+  const rate = { divine: 300, exalted: 1 };
+  const asks = (TRADE[query?.type] ?? [])
+    .map(([amount, cur]) => amount * rate[cur])
+    .sort((a, b) => a - b);
+  if (asks.length === 0) return { ...base, outcome: "no_listings" };
+  const five = asks.slice(0, 5);
+  return { ...base, outcome: "priced", median: five[Math.floor(five.length / 2)], cheapest: five[0], total: asks.length };
+}
 
 /** The tracker's answer for a link: the median of the 5 cheapest instant buyout listings, in exalted. */
 function trackerPrice(link) {
@@ -87,11 +97,6 @@ function trackerPrice(link) {
   const five = asks.slice(0, 5);
   return { ...base, outcome: "priced", median: five[Math.floor(five.length / 2)], cheapest: five[0], total: asks.length };
 }
-const RATE_LIMIT = {
-  "x-rate-limit-rules": "Ip",
-  "x-rate-limit-ip": "100:10:60",
-  "x-rate-limit-ip-state": "1:10:0",
-};
 const items = [
   ...currency.map(([api, text, price]) => ({
     CategoryApiId: "currency", Text: text, Name: null, Type: null,
@@ -106,42 +111,20 @@ http
   .createServer((req, res) => {
     const url = decodeURIComponent(req.url.split("?")[0]);
     const json = (body, status = 200) => {
-      res.writeHead(status, { "content-type": "application/json", ...RATE_LIMIT });
+      res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     };
     if (url === "/api/trade2/data/items") {
       return json({ result: [{ id: "gem", entries: Object.keys(TRADE).map((type) => ({ type })) }] });
     }
-    if (req.method === "POST" && url.startsWith("/api/trade2/search/poe2/")) {
-      let body = "";
-      req.on("data", (c) => (body += c));
-      req.on("end", () => {
-        const { query } = JSON.parse(body);
-        const gem = query.type;
-        const listings = TRADE[gem];
-        if (!listings) return json({ error: { code: 2, message: "Unknown item base type" } }, 400);
-        json({ id: encodeURIComponent(gem), total: listings.length, result: listings.map((_, i) => `${gem}-${i}`) });
-      });
-      return;
-    }
-    const fetched = url.match(/^\/api\/trade2\/fetch\/(.+)$/)?.[1];
-    if (fetched) {
-      return json({
-        result: fetched.split(",").map((id) => {
-          const [search, i] = [id.slice(0, id.lastIndexOf("-")), Number(id.slice(id.lastIndexOf("-") + 1))];
-          const [amount, currency] = TRADE[search][i];
-          const item = { rarity: "Gem", name: "", typeLine: search, properties: [] };
-          return { id, listing: { price: { type: "~b/o", amount, currency } }, item: { ...item, icon: listingIcon(search) } };
-        }),
-      });
-    }
     if (req.method === "POST" && url === "/api/v1/searches") {
       let body = "";
       req.on("data", (c) => (body += c));
       req.on("end", () => {
-        const link = JSON.parse(body).link ?? "";
-        const id = crypto.createHash("md5").update(link).digest("hex");
-        tracked.set(id, trackerPrice(link));
+        const asked = JSON.parse(body);
+        const link = asked.link ?? "";
+        const id = crypto.createHash("md5").update(link || JSON.stringify(asked.query)).digest("hex");
+        tracked.set(id, link ? trackerPrice(link) : gemPrice(asked.query));
         json({ id, realm: "poe2", league: "E2E League", label: "x", state: "pending", refresh_interval_s: 900, latest: null, next_refresh_at: null }, 201);
       });
       return;

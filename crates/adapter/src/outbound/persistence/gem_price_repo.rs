@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use poe_queue_domain::time::{Timestamp, to_db_string};
 use sqlx::SqlitePool;
 
 use poe_queue_application::port::outbound::RepoError;
@@ -67,43 +66,6 @@ impl GemPriceRepository for SqliteGemPriceRepository {
                 r.into_record(league).map(|rec| (key, rec))
             })
             .collect()
-    }
-
-    async fn save(&self, r: &GemPriceRecord) -> Result<(), RepoError> {
-        sqlx::query(
-            "INSERT INTO gem_prices
-                 (league, gem, name, known, kind, price_exalted, listings, search_url,
-                  icon_url, fetched_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(league, gem) DO UPDATE SET
-                 name = excluded.name, known = excluded.known, kind = excluded.kind,
-                 price_exalted = excluded.price_exalted, listings = excluded.listings,
-                 search_url = excluded.search_url, icon_url = COALESCE(excluded.icon_url, gem_prices.icon_url),
-                 fetched_at = excluded.fetched_at",
-        )
-        .bind(r.league.as_str())
-        .bind(r.target.key())
-        .bind(r.target.name())
-        .bind(r.known)
-        .bind(r.kind.map(GemKind::as_str))
-        .bind(r.price_exalted)
-        .bind(i64::from(r.listings))
-        .bind(&r.search_url)
-        .bind(r.icon.as_ref().map(ItemIcon::as_str))
-        .bind(to_db_string(r.fetched_at))
-        .execute(&self.pool)
-        .await
-        .map_err(|e| db_err(&e))?;
-        Ok(())
-    }
-
-    async fn delete_unknown_before(&self, cutoff: Timestamp) -> Result<(), RepoError> {
-        sqlx::query("DELETE FROM gem_prices WHERE known = 0 AND fetched_at < ?")
-            .bind(to_db_string(cutoff))
-            .execute(&self.pool)
-            .await
-            .map_err(|e| db_err(&e))?;
-        Ok(())
     }
 }
 
