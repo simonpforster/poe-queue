@@ -1,6 +1,6 @@
 {#- The signed-in name and logout button; `or_login` offers a login link to visitors. -#}
 {%- macro signed_in(name) -%}
-<span class="nav-name">{{ name }}</span>
+<span class="nav-name" title="{{ name }}">{{ name }}</span>
 <form method="post" action="/logout" class="inline">
   <button type="submit" class="btn btn-secondary btn-sm">Logout</button>
 </form>
