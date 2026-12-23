@@ -192,7 +192,28 @@ impl ViewReporter {
             )
         };
         self.send(views, true).await;
+        // A refusal or a request for quiet on the views call holds for this one.
+        if self.halted() {
+            self.keep_waiting(keepalives);
+            return;
+        }
         self.send(keepalives, false).await;
+    }
+
+    fn halted(&self) -> bool {
+        let q = self.queue();
+        q.refused || q.quiet_until.is_some_and(|t| Instant::now() < t)
+    }
+
+    /// Keep-alives not sent because the tracker said to stop: they wait if it
+    /// asked for quiet, and are dropped if the token was refused.
+    fn keep_waiting(&self, keepalives: Vec<Queued>) {
+        let mut q = self.queue();
+        if q.refused {
+            return;
+        }
+        q.keepalives.splice(0..0, keepalives);
+        q.keepalives.truncate(MOST_PENDING);
     }
 
     async fn send(&self, queued: Vec<Queued>, views: bool) {
@@ -280,6 +301,7 @@ mod tests {
         keepalives: Mutex<Vec<Vec<ViewReport>>>,
         fail: Mutex<Option<TrackerError>>,
         calls: Mutex<usize>,
+        keepalive_calls: Mutex<usize>,
         fail_from: Mutex<Option<usize>>,
     }
 
@@ -334,6 +356,7 @@ mod tests {
             Ok(u32::try_from(v.len()).unwrap())
         }
         async fn report_keepalives(&self, v: &[ViewReport]) -> Result<u32, TrackerError> {
+            *self.keepalive_calls.lock().unwrap() += 1;
             self.keepalives.lock().unwrap().push(v.to_vec());
             Ok(u32::try_from(v.len()).unwrap())
         }
@@ -486,5 +509,24 @@ mod tests {
         let q = r.queue();
         assert!(q.seen_views.contains(&(first.report.client, first.key)));
         assert!(!q.seen_views.contains(&(last.report.client, last.key)));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_or_quiet_on_the_views_call_holds_back_the_keepalives_too() {
+        for error in [
+            TrackerError::Unauthorized,
+            TrackerError::RateLimited {
+                retry_after_secs: 3600,
+            },
+        ] {
+            let (r, tracker) = reporter();
+            let (alice, id) = (UserId::new(), TrackerId::parse(ID).unwrap());
+            r.viewed(&alice, &key(), &id);
+            r.board_loaded(&alice, &[LINK.to_string()]).await;
+            *tracker.fail.lock().unwrap() = Some(error);
+            r.flush().await;
+            assert_eq!(*tracker.calls.lock().unwrap(), 1);
+            assert_eq!(*tracker.keepalive_calls.lock().unwrap(), 0);
+        }
     }
 }
