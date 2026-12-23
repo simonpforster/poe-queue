@@ -7,7 +7,7 @@ use poe_queue_application::port::outbound::user_repo::{RepoError, UserRepository
 use poe_queue_domain::user::entity::User;
 use poe_queue_domain::user::value::UserId;
 
-use super::{db_err, parse_db_string, parse_uuid};
+use super::{db_err, parse_db_string, parse_uuid, placeholders};
 use poe_queue_domain::time::to_db_string;
 
 pub struct SqliteUserRepository {
@@ -67,9 +67,8 @@ impl UserRepository for SqliteUserRepository {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let placeholders = vec!["?"; ids.len()].join(",");
-        let sql = format!("SELECT id, display_name FROM users WHERE id IN ({placeholders})");
-        // Only `?` placeholders are interpolated; values are bound.
+        let in_list = placeholders(ids.len(), 0);
+        let sql = format!("SELECT id, display_name FROM users WHERE id IN ({in_list})");
         let mut query = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sql));
         for id in ids {
             query = query.bind(id.as_uuid().to_string());

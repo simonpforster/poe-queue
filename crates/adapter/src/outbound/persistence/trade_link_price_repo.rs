@@ -64,12 +64,13 @@ impl TradeLinkPriceRepository for SqliteTradeLinkPriceRepository {
             query = query.bind(l.league().as_str()).bind(l.search_id());
         }
         let rows = query.fetch_all(&self.pool).await.map_err(|e| db_err(&e))?;
+        let by_key: HashMap<(&str, &str), &TradeSearchLink> = links
+            .iter()
+            .map(|l| ((l.league().as_str(), l.search_id()), l))
+            .collect();
         let mut found = HashMap::new();
         for row in rows {
-            let Some(link) = links
-                .iter()
-                .find(|l| l.league().as_str() == row.league && l.search_id() == row.search_id)
-            else {
+            let Some(&link) = by_key.get(&(row.league.as_str(), row.search_id.as_str())) else {
                 continue;
             };
             found.insert(link.clone(), row.into_record(link)?);
