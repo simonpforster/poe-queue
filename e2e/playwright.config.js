@@ -56,7 +56,7 @@ module.exports = defineConfig({
         POE2SCOUT_URL: `http://127.0.0.1:${STUB_PORT}`,
         TRADE_URL: `http://127.0.0.1:${STUB_PORT}`,
         TRACKER_URL: `http://127.0.0.1:${STUB_PORT}`,
-        TRACKER_SYNC_INTERVAL: "1s",
+        TRACKER_SYNC_INTERVAL: "5s",
         TRACKER_TOKEN: "",
         TRACKER_CLIENT_KEY_SECRET: "",
         TRADE_CONTACT: "",

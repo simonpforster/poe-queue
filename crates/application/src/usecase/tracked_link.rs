@@ -66,6 +66,8 @@ struct Memory {
     rejected: HashMap<LinkKey, Timestamp>,
     /// Whether the tracker's last answer was an outage.
     down: bool,
+    /// How many prices were fresh at the last pass.
+    fresh_seen: usize,
 }
 
 impl Memory {
@@ -246,10 +248,9 @@ impl TrackedLinkPrices {
                     confirmed_at: at,
                     registered_at,
                 };
-                changed |= memory
-                    .prices
-                    .get(&item.id)
-                    .is_none_or(|old| !old.same_as(&seen));
+                changed |= memory.prices.get(&item.id).is_none_or(|old| {
+                    !old.same_as(&seen) || at - old.confirmed_at >= self.fresh_for
+                });
                 memory.prices.insert(item.id, seen);
             }
             let gone: HashSet<&TrackerId> = latest.not_found.iter().collect();
@@ -296,6 +297,7 @@ impl TrackedLinkPrices {
                 // Another link may stand for the same search.
                 if !memory.ids.values().any(|other| other == id) {
                     memory.prices.remove(id);
+                    memory.registered.remove(id);
                 }
             }
             gone.into_iter().map(|(k, _)| k).collect()
@@ -326,6 +328,7 @@ impl TrackedLinkPrices {
         let category = self.categories.category(&link);
         let at = now();
         let mut price = match memory.seen(&key(&link)) {
+            None if memory.rejected(&key(&link), at) => none(league, TradeLinkProblem::NotTracked),
             None if memory.down => none(league, TradeLinkProblem::TrackerUnavailable),
             Some(seen) if seen.state == TrackedState::Dormant => {
                 none(league, TradeLinkProblem::Dormant)
@@ -340,9 +343,11 @@ impl TrackedLinkPrices {
             Some(Seen {
                 latest: Some(latest),
                 ..
-            }) if at - latest.taken_at >= MAX_PRICE_AGE || latest.currency != "exalted" => {
-                none(league, TradeLinkProblem::TrackerUnavailable)
-            }
+            }) if latest.currency != "exalted" => none(league, TradeLinkProblem::OtherCurrency),
+            Some(Seen {
+                latest: Some(latest),
+                ..
+            }) if at - latest.taken_at >= MAX_PRICE_AGE => none(league, TradeLinkProblem::TooOld),
             Some(Seen {
                 latest: Some(latest),
                 ..
@@ -413,6 +418,31 @@ impl RefreshTradeLinkPrices for TrackedLinkPrices {
             }
         }
         self.prune(&seen).await;
+        let down_before = self.memory().down;
+        let mut changed = false;
+        // What is known is read first, so a slow registration can't leave the
+        // boards without an answer.
+        let ids: Vec<TrackerId> = {
+            let memory = self.memory();
+            let mut ids: Vec<TrackerId> = wanted
+                .iter()
+                .filter_map(|(_, l)| memory.ids.get(&key(l)).cloned())
+                .collect();
+            ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+            ids.dedup();
+            ids
+        };
+        if !ids.is_empty() {
+            match self.sync(ids).await {
+                Ok(c) => changed |= c,
+                Err(e) => {
+                    if tracker_is_out(&e) {
+                        self.memory().down = true;
+                    }
+                    warn!(error = %e, "tracker prices not read");
+                }
+            }
+        }
         let due: Vec<&(String, TradeSearchLink)> = {
             let memory = self.memory();
             let at = now();
@@ -429,9 +459,14 @@ impl RefreshTradeLinkPrices for TrackedLinkPrices {
                 .take(self.register_limit)
                 .collect()
         };
-        let mut changed = false;
+        // Within a fraction of the freshness window; the rest wait.
+        let started = std::time::Instant::now();
+        let budget = self.fresh_for.unsigned_abs() / 3;
         let mut registered = 0;
         for (url, link) in due {
+            if started.elapsed() >= budget {
+                break;
+            }
             match self.register(url, link).await {
                 Ok(c) => {
                     changed |= c;
@@ -445,24 +480,18 @@ impl RefreshTradeLinkPrices for TrackedLinkPrices {
                 }
             }
         }
-        let ids: Vec<TrackerId> = {
-            let memory = self.memory();
-            let mut ids: Vec<TrackerId> = wanted
-                .iter()
-                .filter_map(|(_, l)| memory.ids.get(&key(l)).cloned())
-                .collect();
-            ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-            ids.dedup();
-            ids
-        };
-        if !ids.is_empty() {
-            match self.sync(ids).await {
-                Ok(c) => changed |= c,
-                Err(e) => {
-                    self.memory().down = tracker_is_out(&e);
-                    warn!(error = %e, "tracker prices not read");
-                }
-            }
+        // Boards work a price's age out when they render, so a pass says when
+        // prices went stale or came back, or the tracker went or came back.
+        {
+            let mut memory = self.memory();
+            let at = now();
+            let fresh = memory
+                .prices
+                .values()
+                .filter(|s| at - s.confirmed_at < self.fresh_for)
+                .count();
+            changed |= fresh != memory.fresh_seen || down_before != memory.down;
+            memory.fresh_seen = fresh;
         }
         if changed {
             self.events.publish(DomainEvent::PricesRefreshed);
@@ -561,6 +590,10 @@ mod tests {
         latest: Mutex<Option<Result<LatestPrices, TrackerError>>>,
         register_calls: Mutex<Vec<String>>,
         latest_calls: Mutex<Vec<Vec<TrackerId>>>,
+        /// The order the tracker was called in.
+        order: Mutex<Vec<&'static str>>,
+        /// How long a registration takes.
+        register_delay: Mutex<Option<std::time::Duration>>,
     }
 
     #[async_trait]
@@ -573,6 +606,11 @@ mod tests {
             let TrackerQuery::Link(link) = query else {
                 unreachable!()
             };
+            self.order.lock().unwrap().push("register");
+            let delay = *self.register_delay.lock().unwrap();
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
             self.register_calls.lock().unwrap().push(link.clone());
             self.registers
                 .lock()
@@ -586,6 +624,7 @@ mod tests {
             ids: &[TrackerId],
             _: PriceUnit,
         ) -> Result<LatestPrices, TrackerError> {
+            self.order.lock().unwrap().push("latest");
             self.latest_calls.lock().unwrap().push(ids.to_vec());
             self.latest
                 .lock()
@@ -615,26 +654,37 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct MemTracked(Mutex<HashMap<LinkKey, TrackerId>>);
+    struct MemTracked(
+        Mutex<HashMap<LinkKey, TrackerId>>,
+        Mutex<HashMap<LinkKey, Timestamp>>,
+    );
 
     #[async_trait]
     impl TrackedSearchRepository for MemTracked {
         async fn all_links(&self) -> Result<Vec<(LinkKey, TrackerId, Timestamp)>, RepoError> {
+            let times = self.1.lock().unwrap();
             Ok(self
                 .0
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|(k, id)| (k.clone(), id.clone(), now()))
+                .map(|(k, id)| {
+                    (
+                        k.clone(),
+                        id.clone(),
+                        times.get(k).copied().unwrap_or_else(now),
+                    )
+                })
                 .collect())
         }
         async fn save_link(
             &self,
             link: &LinkKey,
             id: &TrackerId,
-            _: poe_queue_domain::time::Timestamp,
+            at: Timestamp,
         ) -> Result<(), RepoError> {
             self.0.lock().unwrap().insert(link.clone(), id.clone());
+            self.1.lock().unwrap().insert(link.clone(), at);
             Ok(())
         }
         async fn forget(&self, links: &[LinkKey]) -> Result<(), RepoError> {
@@ -661,6 +711,10 @@ mod tests {
     }
 
     fn fixture(limit: usize) -> Fixture {
+        fixture_with(limit, Duration::minutes(15))
+    }
+
+    fn fixture_with(limit: usize, fresh_for: Duration) -> Fixture {
         let tracker = Arc::new(FakeTracker::default());
         let stored = Arc::new(MemTracked::default());
         let queues = Arc::new(MemQueues::default());
@@ -673,7 +727,7 @@ mod tests {
                 events.clone(),
                 Arc::new(Rings),
                 limit,
-                Duration::minutes(15),
+                fresh_for,
             ),
             tracker,
             stored,
@@ -831,12 +885,9 @@ mod tests {
         assert_eq!(f.problem("ended").await, Some(TradeLinkProblem::Ended));
         assert_eq!(
             f.problem("divine").await,
-            Some(TradeLinkProblem::TrackerUnavailable)
+            Some(TradeLinkProblem::OtherCurrency)
         );
-        assert_eq!(
-            f.problem("old").await,
-            Some(TradeLinkProblem::TrackerUnavailable)
-        );
+        assert_eq!(f.problem("old").await, Some(TradeLinkProblem::TooOld));
         assert_eq!(f.price("dormant").await.exalted, None);
     }
 
@@ -873,6 +924,8 @@ mod tests {
             vec![],
         );
         assert_eq!(f.use_case.refresh_queued().await.unwrap(), 2);
+        assert_eq!(f.events.take(), [DomainEvent::PricesRefreshed]);
+        f.use_case.refresh_queued().await.unwrap();
         assert_eq!(f.tracker.latest_calls.lock().unwrap()[0].len(), 2);
         assert_eq!(f.events.take(), [DomainEvent::PricesRefreshed]);
         assert_eq!(f.price("a").await.exalted, Some(4.5));
@@ -917,8 +970,6 @@ mod tests {
             .insert(("Standard".into(), "a".into()), id(ID_A));
         f.latest_is(vec![], vec![id(ID_A)]);
         f.registers("a", Ok(searched(ID_B, TrackedState::Pending, None)));
-        f.use_case.refresh_queued().await.unwrap();
-        assert!(f.stored.0.lock().unwrap().is_empty());
         f.use_case.refresh_queued().await.unwrap();
         assert_eq!(f.registered(), 1);
         assert_eq!(f.stored.0.lock().unwrap().values().next(), Some(&id(ID_B)));
@@ -1027,5 +1078,125 @@ mod tests {
             Some(4.5),
             "the shared search stays"
         );
+    }
+
+    #[tokio::test]
+    async fn boards_are_told_when_an_outage_begins_and_ends_and_when_prices_go_stale() {
+        let f = fixture(10);
+        f.open("a");
+        f.registers(
+            "a",
+            Ok(searched(ID_A, TrackedState::Active, Some(priced(4.5)))),
+        );
+        f.latest_is(
+            vec![item(ID_A, TrackedState::Active, Some(priced(4.5)))],
+            vec![],
+        );
+        f.use_case.refresh_queued().await.unwrap();
+        f.use_case.refresh_queued().await.unwrap();
+        f.events.take();
+        // The same snapshot read again is nothing new.
+        f.use_case.refresh_queued().await.unwrap();
+        assert_eq!(f.events.take(), []);
+        // The tracker goes quiet: the price ages out without a new answer.
+        *f.tracker.latest.lock().unwrap() = None;
+        f.use_case.refresh_queued().await.unwrap();
+        assert_eq!(
+            f.events.take(),
+            [DomainEvent::PricesRefreshed],
+            "the outage begins"
+        );
+        f.age(Duration::minutes(46));
+        f.use_case.refresh_queued().await.unwrap();
+        assert_eq!(
+            f.events.take(),
+            [DomainEvent::PricesRefreshed],
+            "the price went stale"
+        );
+        // It comes back with the very same snapshot.
+        f.latest_is(
+            vec![item(ID_A, TrackedState::Active, Some(priced(4.5)))],
+            vec![],
+        );
+        f.use_case.refresh_queued().await.unwrap();
+        assert_eq!(
+            f.events.take(),
+            [DomainEvent::PricesRefreshed],
+            "it is shown again"
+        );
+        assert_eq!(f.price("a").await.exalted, Some(4.5));
+    }
+
+    #[tokio::test]
+    async fn known_links_are_read_before_new_ones_are_registered() {
+        let f = fixture(10);
+        f.stored
+            .0
+            .lock()
+            .unwrap()
+            .insert(("Standard".into(), "a".into()), id(ID_A));
+        f.open("a");
+        f.open("b");
+        f.registers("b", Ok(searched(ID_B, TrackedState::Pending, None)));
+        f.latest_is(
+            vec![item(ID_A, TrackedState::Active, Some(priced(4.5)))],
+            vec![],
+        );
+        f.use_case.refresh_queued().await.unwrap();
+        assert_eq!(*f.tracker.order.lock().unwrap(), ["latest", "register"]);
+    }
+
+    #[tokio::test]
+    async fn slow_registrations_stop_at_the_budget_and_the_rest_wait() {
+        // A budget of a millisecond, and registrations that take longer.
+        let f = fixture_with(10, Duration::milliseconds(3));
+        *f.tracker.register_delay.lock().unwrap() = Some(std::time::Duration::from_millis(20));
+        for s in ["a", "b", "c"] {
+            f.open(s);
+            f.registers(s, Ok(searched(ID_A, TrackedState::Pending, None)));
+        }
+        f.use_case.refresh_queued().await.unwrap();
+        assert_eq!(f.registered(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_refused_link_says_it_is_not_tracked() {
+        let f = fixture(10);
+        f.registers("a", Err(TrackerError::Rejected("unknown league".into())));
+        f.use_case.refresh_one(&url("a")).await.unwrap();
+        assert_eq!(f.problem("a").await, Some(TradeLinkProblem::NotTracked));
+    }
+
+    #[tokio::test]
+    async fn an_ended_search_is_never_woken_and_a_dormant_one_stored_long_ago_is() {
+        let f = fixture(10);
+        let long_ago = now() - Duration::hours(30);
+        for (search, id_, state) in [
+            ("end", ID_A, TrackedState::Ended),
+            ("doze", ID_B, TrackedState::Dormant),
+        ] {
+            f.open(search);
+            f.stored
+                .0
+                .lock()
+                .unwrap()
+                .insert(("Standard".into(), search.into()), id(id_));
+            f.stored
+                .1
+                .lock()
+                .unwrap()
+                .insert(("Standard".into(), search.into()), long_ago);
+            f.registers(search, Ok(searched(id_, state, Some(priced(4.5)))));
+        }
+        f.latest_is(
+            vec![
+                item(ID_A, TrackedState::Ended, Some(priced(4.5))),
+                item(ID_B, TrackedState::Dormant, Some(priced(4.5))),
+            ],
+            vec![],
+        );
+        f.use_case.refresh_queued().await.unwrap();
+        f.use_case.refresh_queued().await.unwrap();
+        assert_eq!(*f.tracker.register_calls.lock().unwrap(), [url("doze")]);
     }
 }

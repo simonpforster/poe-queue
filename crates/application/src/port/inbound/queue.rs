@@ -53,9 +53,6 @@ pub struct EntryView {
     /// What kind of item it is, as far as anything tells: pictures entries
     /// without an image.
     pub category: Option<ItemCategory>,
-    /// The unique's name from the trade link's listings, for custom entries
-    /// (no catalogue item) whose link lists a unique.
-    pub listed_name: Option<String>,
     /// What the entry is worth, when anything prices it.
     pub value: Option<EntryValue>,
     pub added_by_name: String,

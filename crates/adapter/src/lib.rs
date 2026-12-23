@@ -40,7 +40,6 @@ use crate::outbound::persistence::gem_price_repo::SqliteGemPriceRepository;
 use crate::outbound::persistence::group_repo::SqliteGroupRepository;
 use crate::outbound::persistence::item_repo::SqliteItemRepository;
 use crate::outbound::persistence::league_repo::SqliteLeagueRepository;
-use crate::outbound::persistence::price_history_repo::SqlitePriceHistoryRepository;
 use crate::outbound::persistence::queue_repo::SqliteQueueRepository;
 use crate::outbound::persistence::tracked_search_repo::SqliteTrackedSearchRepository;
 use crate::outbound::persistence::user_repo::SqliteUserRepository;
@@ -82,8 +81,7 @@ pub struct App {
     pub router: Router,
     pub items: Arc<ItemUseCase>,
     pub crafting: Arc<GemCraftUseCase>,
-    /// Prices trade links: from the tracker when `TRACKER_URL` is set,
-    /// else (and for what it can't take) from the trade site.
+    /// Prices trade links from the tracker; `None` when `TRACKER_URL=off`.
     pub trade_links: Option<Arc<dyn LinkPrices>>,
     pub icons: Arc<EntryIconUseCase>,
     pub limits: Arc<AuthLimits>,
@@ -185,17 +183,16 @@ async fn prepare_leagues(items: &ItemUseCase) {
     }
 }
 
-/// The price history store and the charts read from it (ADR 0016).
-fn price_history(out: &Outbound, pool: &SqlitePool) -> Arc<PriceHistoryUseCase> {
+/// The price history of link entries (ADR 0016), empty until PR 5 of ADR 0018.
+fn price_history(out: &Outbound) -> Arc<PriceHistoryUseCase> {
     Arc::new(PriceHistoryUseCase::new(
         out.group_repo.clone(),
         out.queue_repo.clone(),
         out.item_repo.clone(),
-        Arc::new(SqlitePriceHistoryRepository::new(pool.clone())),
     ))
 }
 
-/// Trade link prices, from the tracker only (ADR 0018). Without `TRACKER_URL`
+/// Trade link prices, from the tracker only (ADR 0018). With `TRACKER_URL=off`
 /// links stay unpriced.
 fn trade_links(
     config: &AppConfig,
@@ -204,7 +201,7 @@ fn trade_links(
     events: &Arc<GroupBroadcaster>,
 ) -> Result<Option<Arc<dyn LinkPrices>>, BuildError> {
     let Some(url) = &config.tracker.url else {
-        tracing::warn!("TRACKER_URL is not set: trade links are not priced");
+        tracing::warn!("TRACKER_URL is off: trade links are not priced");
         return Ok(None);
     };
     Ok(Some(Arc::new(TrackedLinkPrices::new(
@@ -229,7 +226,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
     let session_layer = session_layer(config, &session_store).await?;
 
     let out = Outbound::new(config, &pool)?;
-    let price_history_use_case = price_history(&out, &pool);
+    let price_history_use_case = price_history(&out);
     let password_hasher = Arc::new(Argon2PasswordHasher::new());
     let events = Arc::new(GroupBroadcaster::new());
     let trade_links = trade_links(config, &pool, &out, &events)?;

@@ -161,7 +161,6 @@ impl QueueUseCase {
         EntryView {
             icon_url,
             category,
-            listed_name: None,
             value: EntryValue::of(
                 trade_price.as_ref(),
                 item.as_ref(),

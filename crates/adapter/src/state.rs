@@ -18,7 +18,7 @@ pub struct AppState {
     pub groups: Arc<GroupUseCase>,
     pub items: Arc<ItemUseCase>,
     pub crafting: Arc<GemCraftUseCase>,
-    /// `None` without `TRACKER_URL`: trade links are not priced.
+    /// `None` when `TRACKER_URL=off`: trade links are not priced.
     pub trade_links: Option<Arc<dyn LinkPrices>>,
     pub leagues: Arc<LeagueUseCase>,
     pub queue: Arc<QueueUseCase>,

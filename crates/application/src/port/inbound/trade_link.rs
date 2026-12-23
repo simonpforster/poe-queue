@@ -24,8 +24,14 @@ pub enum TradeLinkProblem {
     Dormant,
     /// The tracker has ended the search.
     Ended,
-    /// The tracker can't be reached, or its price is too old or not in exalted.
+    /// The tracker refused or doesn't know the link (an unknown league, say).
+    NotTracked,
+    /// The tracker can't be reached, or hasn't answered lately.
     TrackerUnavailable,
+    /// The tracker's latest snapshot is days old.
+    TooOld,
+    /// The tracker priced it in a currency the board doesn't use.
+    OtherCurrency,
     /// The trade site can't run the search any more.
     Expired,
     /// The search has no instant buyout listings.
