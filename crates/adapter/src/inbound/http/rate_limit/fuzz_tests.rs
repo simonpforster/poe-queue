@@ -108,7 +108,6 @@ proptest! {
     }
 
     #[test]
-    #[ignore = "F-rate-mapped: IPv4 clients seen as ::ffff:a.b.c.d share one /64 key"]
     fn mapped_ipv4_clients_do_not_share_a_key(a in any::<u32>(), b in any::<u32>()) {
         prop_assume!(a != b);
         let (a, b) = (Ipv4Addr::from(a), Ipv4Addr::from(b));
@@ -140,8 +139,8 @@ proptest! {
             .flat_map(|l| if l.is_empty() { vec![&blank] } else { l.iter().rev().collect() })
             .collect();
         let want = match hops.checked_sub(1).and_then(|n| from_end.get(n)) {
-            Some(Entry::Ip(ip)) => *ip,
-            _ => peer,
+            Some(Entry::Ip(ip)) => ip.to_canonical(),
+            _ => peer.to_canonical(),
         };
         prop_assert_eq!(client_ip(peer, &headers, hops), want);
     }

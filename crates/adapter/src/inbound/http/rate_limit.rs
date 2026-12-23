@@ -107,10 +107,13 @@ pub struct Hit(Instant);
 
 /// The key an address is limited under. An IPv6 customer usually gets a whole
 /// /64, so it is the prefix that counts: otherwise one host has billions of
-/// addresses to spend.
+/// addresses to spend. A client of a dual-stack socket arrives as an IPv4
+/// address mapped into IPv6 (`::ffff:a.b.c.d`): it is keyed as that IPv4
+/// address, not lumped with every other mapped client in one /64. Only
+/// mapped addresses are unwrapped: NAT64 and 6to4 clients stay keyed by /64.
 #[must_use]
 pub fn rate_key(ip: IpAddr) -> String {
-    match ip {
+    match ip.to_canonical() {
         IpAddr::V4(v4) => v4.to_string(),
         IpAddr::V6(v6) => {
             let [a, b, c, d, ..] = v6.segments();
@@ -245,6 +248,7 @@ impl FromRequestParts<AppState> for ClientIp {
 }
 
 fn client_ip(peer: IpAddr, headers: &HeaderMap, hops: usize) -> IpAddr {
+    let peer = peer.to_canonical();
     let Some(from_end) = hops.checked_sub(1) else {
         return peer;
     };
@@ -257,8 +261,14 @@ fn client_ip(peer: IpAddr, headers: &HeaderMap, hops: usize) -> IpAddr {
         .rev()
         .flat_map(|line| line.as_bytes().rsplit(|b| *b == b','))
         .nth(from_end)
-        .and_then(|entry| std::str::from_utf8(entry).ok()?.trim().parse().ok())
-        .unwrap_or(peer)
+        .and_then(|entry| {
+            std::str::from_utf8(entry)
+                .ok()?
+                .trim()
+                .parse::<IpAddr>()
+                .ok()
+        })
+        .map_or(peer, |ip| ip.to_canonical())
 }
 
 /// "Try again in N minutes" text for a wait.
@@ -349,6 +359,29 @@ mod tests {
         assert_eq!(rate_key(a), rate_key(b));
         assert_ne!(rate_key(a), rate_key(other));
         assert_eq!(rate_key("203.0.113.7".parse().unwrap()), "203.0.113.7");
+    }
+
+    #[test]
+    fn a_mapped_ipv4_client_is_limited_as_that_ipv4_address() {
+        let mapped: IpAddr = "::ffff:203.0.113.7".parse().unwrap();
+        let other: IpAddr = "::ffff:198.51.100.9".parse().unwrap();
+        assert_eq!(rate_key(mapped), "203.0.113.7");
+        assert_ne!(rate_key(mapped), rate_key(other));
+
+        let peer: IpAddr = "::ffff:10.0.0.1".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.append(
+            "x-forwarded-for",
+            HeaderValue::from_static("::ffff:6.6.6.6"),
+        );
+        assert_eq!(
+            client_ip(peer, &headers, 0),
+            "10.0.0.1".parse::<IpAddr>().unwrap()
+        );
+        assert_eq!(
+            client_ip(peer, &headers, 1),
+            "6.6.6.6".parse::<IpAddr>().unwrap()
+        );
     }
 
     #[test]
