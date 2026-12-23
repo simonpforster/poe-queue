@@ -1,6 +1,7 @@
 // Chrome aborts a view transition whose DOM update is slow and rejects its promises;
 // the swap must still be followed by fx:swapped, with no page error (fixi alone skips it).
 const { test, expect } = require("@playwright/test");
+const { jsLoaded } = require("../js-loaded");
 const { stubItemImages } = require("../item-images");
 
 test("an aborted view transition still swaps, clears the form and raises no page error", async ({ browser }) => {
@@ -24,7 +25,7 @@ test("an aborted view transition still swaps, clears the form and raises no page
   await Promise.all([page.waitForURL(/\/dashboard$/), page.click("button[type=submit]")]);
   await page.fill('input[name="name"]', "Aborts");
   await Promise.all([page.waitForURL(/\/groups\//), page.click('form[action="/groups"] button[type=submit]')]);
-  await expect(page.locator("html.js")).toHaveCount(1);
+  await jsLoaded(page);
 
   await page.focus('input[name="q"]');
   await page.evaluate(() => { document.querySelector("#add details.edit").open = true; });

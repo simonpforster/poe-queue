@@ -2,6 +2,7 @@
 // and without JavaScript, and the note a queue entry gets once its trade
 // price arrives. Trade listings come from the stub (stub-pricing.js).
 const { test, expect } = require("@playwright/test");
+const { jsLoaded } = require("../js-loaded");
 const { press } = require("../tiles");
 const { stubItemImages } = require("../item-images");
 
@@ -17,7 +18,7 @@ test.beforeAll(async ({ request }) => {
 
 /** fixi and app.js load after first paint; wait until they're running. */
 async function jsReady(page) {
-  await expect(page.locator("html.js")).toHaveCount(1);
+  await jsLoaded(page);
   await page.waitForFunction(() => document.readyState === "complete");
 }
 

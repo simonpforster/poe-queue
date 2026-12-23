@@ -1,6 +1,7 @@
 // Touch: a tap opens an entry's card as a bottom sheet, and the sheet survives
 // live updates. Tapping elsewhere, Close, or Escape closes it.
 const { test, expect } = require("@playwright/test");
+const { jsLoaded } = require("../js-loaded");
 const { stubItemImages } = require("../item-images");
 
 test.describe.configure({ mode: "serial" });
@@ -26,7 +27,7 @@ test.beforeAll(async ({ browser }) => {
     await phone.request.post(`${url}/entries`, { form: { custom_name: name, destination: "queue" } });
   }
   await phone.goto(url);
-  await expect(phone.locator("html.js")).toHaveCount(1);
+  await jsLoaded(phone);
   await phone.waitForFunction(() => !!window.dragula);
   // The activity log's view transition takes pointer input until it ends.
   await expect(phone.locator("#activity > ul.list")).toBeAttached();

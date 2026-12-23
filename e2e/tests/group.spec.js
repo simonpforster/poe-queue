@@ -4,6 +4,7 @@
 // without JavaScript.
 // Steps build on each other, so they run in order.
 const { test, expect } = require("@playwright/test");
+const { jsLoaded } = require("../js-loaded");
 const { press, openEdit } = require("../tiles");
 const { stubItemImages } = require("../item-images");
 
@@ -33,7 +34,7 @@ async function register(page, name, email) {
 
 /** fixi and app.js load after first paint; wait until they're running. */
 async function jsReady(page) {
-  await expect(page.locator("html.js")).toHaveCount(1);
+  await jsLoaded(page);
   await page.waitForFunction(() => document.readyState === "complete");
 }
 
