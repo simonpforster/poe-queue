@@ -98,6 +98,7 @@ async fn every_response_has_security_headers() {
         ("/dashboard", StatusCode::SEE_OTHER),
         ("/nowhere", StatusCode::NOT_FOUND),
         ("/static/app.js", StatusCode::OK),
+        ("/static/app.css", StatusCode::OK),
     ] {
         let res = app.get(path, None).await;
         assert_eq!(res.status(), status, "{path}");
@@ -144,6 +145,7 @@ async fn versioned_static_files_are_cached_for_good() {
     let app = spawn().await;
     for name in [
         "app.js",
+        "app.css",
         "ws.js",
         "fixi.js",
         "dragula.min.js",
@@ -157,13 +159,15 @@ async fn versioned_static_files_are_cached_for_good() {
             "public, max-age=31536000, immutable",
             "{url}"
         );
-        let expected = if std::path::Path::new(&name)
+        let extension = std::path::Path::new(&name)
             .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
-        {
-            "image/svg+xml"
-        } else {
-            "text/javascript"
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let expected = match extension.as_str() {
+            "svg" => "image/svg+xml",
+            "css" => "text/css",
+            _ => "text/javascript",
         };
         assert!(content_type(&res).starts_with(expected), "{url}");
     }

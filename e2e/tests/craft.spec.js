@@ -97,6 +97,8 @@ test("a 21/20 gem in the queue shows craft versus buy once priced", async ({ pag
   await expect(note).toContainText("buy 5");
   await expect(note).toContainText("craft ~7.85");
   await expect(note.locator("strong")).toHaveText("buy");
+  // The tile says so too, on its image.
+  await expect(page.locator("#queue-list li").filter({ hasText: "Arc 21/20" }).locator(".mp")).toHaveText("buy");
 
   // The entry is valued at the market price, and counts in the total.
   const arc = page.locator("#queue-list li").filter({ hasText: "Arc 21/20" });

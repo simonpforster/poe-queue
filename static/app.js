@@ -1,7 +1,7 @@
 // Glue loaded after fixi.js (see the loader in templates/base.html).
 (function(){
-  document.documentElement.classList.add("js");
   var urls = document.getElementById("loader").dataset;
+  document.documentElement.classList.add("js"); // the loader runs this only once app.css (if the page has one) is in
 
   document.addEventListener("click", function(e){
     if (!e.target.closest(".theme-toggle")) return;

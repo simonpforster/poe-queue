@@ -1,0 +1,10 @@
+/* Styles for what app.js adds to the page. Loaded alongside app.js, which sets html.js once this has applied. */
+.js #group{position:fixed;top:0;right:0;bottom:0;z-index:30;width:min(28rem,100vw);overflow:auto;padding:var(--s4);background:var(--bg);box-shadow:-10px 0 30px var(--shadow);visibility:hidden;transform:translateX(100%)}
+html[data-menu=open] #group{visibility:visible;transform:none}
+.js .drag-handle{cursor:grab;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+/* Presses land on the handle, so the browser never drags the image itself. */
+.js .drag-handle>*{pointer-events:none}
+.tile.dismissed .tip{visibility:hidden!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%)!important;white-space:nowrap!important}
+.gu-mirror .tip,.gu-unselectable .tip,.drag-armed .tip{display:none!important}
+@media not all and (max-width:800px){.tile.up .tip{top:auto;bottom:100%}}
+@media(min-width:1280px){html.dragging[data-staging=closed] #staging,html.dragging[data-purchased=closed] #purchased{position:relative;z-index:6;width:18rem}}

@@ -320,3 +320,101 @@ test("Escape from a field in the dropdown keeps focus in the search", async () =
   await expect(page.getByRole("searchbox", { name: "Search items to add" })).toBeFocused();
   await page.context().close();
 });
+
+test("the JS-only stylesheet arrives with app.js, and html.js waits for it", async ({ browser }) => {
+  const page = await open({ width: 1400, height: 900 });
+  await expect(page.locator("html.js")).toHaveCount(1);
+  expect(await page.locator('link[rel=stylesheet][href^="/static/app.css"]').count()).toBe(1);
+  expect(await page.evaluate(() => getComputedStyle(document.querySelector("#group")).position)).toBe("fixed");
+  await page.context().close();
+
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  await context.addCookies(cookies);
+  const plain = await context.newPage();
+  await plain.goto(url);
+  expect(await plain.locator('link[rel=stylesheet]').count()).toBe(0);
+  expect(await plain.evaluate(() => getComputedStyle(document.querySelector("#group")).position)).toBe("static");
+  await context.close();
+});
+
+test("tiles carry marks for notes, a trade link, and nothing when there is neither", async () => {
+  const page = await open({ width: 1400, height: 900 });
+  const post = (form) => page.request.post(`${url}/entries`, { form: { destination: "queue", ...form } });
+  await post({ custom_name: "Plain one" });
+  await post({ custom_name: "Noted one", notes: "Needs life" });
+  await post({ custom_name: "Linked one", trade_link: "https://www.pathofexile.com/trade2/search/poe2/Standard/abc" });
+  await post({ custom_name: "Both one", notes: "Both", trade_link: "https://www.pathofexile.com/trade2/search/poe2/Standard/abd" });
+  await page.reload();
+  const marks = async (name) => {
+    const tile = page.locator("#queue-list li.entry").filter({ hasText: name });
+    const mk = tile.locator(".tile-icon .mk");
+    return (await mk.count()) ? (await mk.textContent()).trim() : "";
+  };
+  expect(await marks("Plain one")).toBe("");
+  expect(await marks("Noted one")).toBe("\u2022");
+  expect(await marks("Linked one")).toBe("\u2197");
+  expect(await marks("Both one")).toBe("\u2022\u2197");
+  // Decorative: the card holds the same facts for assistive tech.
+  await expect(page.locator("#queue-list li.entry").filter({ hasText: "Both one" }).locator(".tile-icon")).toHaveAttribute("aria-hidden", "true");
+  await page.context().close();
+});
+
+for (const [what, handle] of [
+  ["is blocked", (route) => route.abort()],
+  ["is missing", (route) => route.fulfill({ status: 404, body: "" })],
+  ["takes longer than the loader waits", async (route) => { await new Promise((r) => setTimeout(r, 10800)); await route.continue(); }],
+]) {
+  test(`the page stays the plain page when app.css ${what}`, async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    await context.addCookies(cookies);
+    await context.route("**/static/app.css*", handle);
+    const page = await context.newPage();
+    await page.goto(url);
+    // The loader gives up: no scripts, and the layout is the one without JS.
+    await expect(page.locator("html:not(.jsl)")).toHaveCount(1, { timeout: 20_000 });
+    await page.waitForTimeout(800);
+    await expect(page.locator("html.js")).toHaveCount(0);
+    expect(await page.evaluate(() => !!window.dragula || !!document.querySelector("script[src*='app.js']"))).toBe(false);
+    expect(await page.evaluate(() => getComputedStyle(document.querySelector("#group")).position)).toBe("static");
+    await expect(page.locator("#group")).toBeVisible();
+    expect(await page.evaluate(() => [...document.querySelectorAll(".rail-toggle")].every((b) => !b.checkVisibility()))).toBe(true);
+    // Still works as plain HTML: the search is a form.
+    await page.getByRole("searchbox", { name: "Search items to add" }).fill("divine");
+    await Promise.all([page.waitForURL(/q=divine/), page.keyboard.press("Enter")]);
+    await expect(page.locator("#add-results li.item").first()).toBeVisible();
+    await context.close();
+  });
+}
+
+test("a page without a deferred stylesheet loads its scripts straight away", async ({ browser }) => {
+  const context = await browser.newContext();
+  await context.addCookies(cookies);
+  const page = await context.newPage();
+  await page.goto("/dashboard");
+  await expect(page.locator("html.js")).toHaveCount(1);
+  expect(await page.locator("link[rel=stylesheet]").count()).toBe(0);
+  await context.close();
+});
+
+test("a long purchased list is open without JavaScript, and when the stylesheet fails", async ({ browser }) => {
+  const owner = await open({ width: 1400, height: 900 });
+  for (let i = 1; i <= 6; i++) {
+    await owner.request.post(`${url}/entries`, { form: { custom_name: `Bought ${i}`, destination: "queue" } });
+    const html = await (await owner.request.get(url)).text();
+    const purchase = html.match(/"([^"]*\/purchase)"/)[1];
+    await owner.request.post(new URL(purchase, url).toString());
+  }
+  await owner.context().close();
+
+  for (const [what, options, blocked] of [["no JavaScript", { javaScriptEnabled: false }, false], ["a blocked stylesheet", {}, true]]) {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 900 }, ...options });
+    await context.addCookies(cookies);
+    if (blocked) await context.route("**/static/app.css*", (route) => route.abort());
+    const page = await context.newPage();
+    await page.goto(url);
+    if (blocked) await expect(page.locator("html:not(.jsl)")).toHaveCount(1, { timeout: 20_000 });
+    await expect(page.locator("#purchased .rail-body"), what).toBeVisible();
+    await expect(page.locator("#purchased li.entry").first(), what).toBeVisible();
+    await context.close();
+  }
+});

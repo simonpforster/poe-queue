@@ -84,3 +84,12 @@ Deliberately kept in the first response:
 - **Queue and staging**: the content people open the page for.
 - **Item icon URLs** (~2.4 KB): each is a long, unique PoE CDN URL that compresses poorly. Images already load lazily; only the `src` text costs bytes. Shortening it would need a redirect or proxy route per icon, adding a request per image, which costs more than it saves.
 - **Exact price tooltips** (~0.5 KB): useful on hover and for assistive technology.
+
+## Deferred stylesheet (`static/app.css`)
+
+Rules that only matter once app.js has run load after first paint, in `static/app.css`: the group menu drawer, drag handles, the dismissed card, `.up`, Dragula's classes and the dragging overlay. This frees about 290 bytes gzipped of the first round trip.
+
+- **Inline stays for** anything visible at first paint or reachable before app.js runs: layout, tiles and cards (pages without JS use them on hover and focus), the hidden search dropdown with its reveal rule, phone tabs, rail toggles and folding, the sticky bars. Moving those would shift the layout when the sheet arrived, or break the page without JS.
+- **Which pages:** only a page that sets `data-css` on the loader tag (the group page). The loader's body stays constant, so its CSP hash does too. `style-src 'self'` already allows the sheet.
+- **The gate:** the loader appends the stylesheet link after first paint and appends the scripts from its `load` event only, so app.js never runs ahead of its rules; app.js then sets `html.js`. On `error` or a timeout the page falls back (below).
+- **Fallback:** if the sheet fails, or hasn't arrived after 10 seconds, the scripts are not loaded and the loader takes `jsl` and the saved rail state off `<html>`. The page is then the page without JavaScript: the group menu sits at the foot, staging and purchased are open, drag and the buttons work as links and forms. Live updates are lost until the next load.

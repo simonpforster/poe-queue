@@ -28,6 +28,7 @@
 {% import "partials/leagues.html" as leagues %}
 {#- A long purchased list starts folded; a saved choice (the loader) wins. -#}
 {% block html_attrs %}{% if board.purchased_count > 5 %} data-purchased="closed"{% endif %}{% endblock %}
+{% block app_css %}{{ crate::inbound::http::assets::url("app.css") }}{% endblock %}
 {% block main_class %}container wide{% endblock %}
 {% block content %}
 <div class="row gap-bottom" data-live="/groups/{{ id }}/ws">
