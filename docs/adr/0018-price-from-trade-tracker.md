@@ -132,12 +132,12 @@ In the application layer, not the HTTP handlers: `PriceHistoryUseCase::entry_his
 
 ### The proposed tracker API
 
-Proposed by the tracker's coordinator on 2026-12-23 (not built; it stays **Proposed** until the owner confirms it):
+Agreed with the tracker's owners on 2026-12-23. Step (b) is API 1.2.0 (`feat/service-token`); `/status` (a) is API 1.1.0 (`feat/api-status`):
 
 - **Views:** `POST /api/v1/views`, `Authorization: Bearer <secret>`, body `{"views":[{"id":"<32 hex>","client":"<32 hex HMAC of the user id>","kind":"view"|"keepalive"}]}`, `kind` defaulting to `view`, up to about 500 items a call, answered 202 with counts of accepted and unknown ids. No day field: the tracker uses its own clock. The client key is `HMAC(secret, user_id)` truncated to 16 bytes, in hex. Each `view` counts as one distinct visitor a day for that search; a `keepalive` resets dormancy and wakes a dormant search with no score. An unknown or malformed token gets 401 problem+json, never an anonymous fallback: poe-queue maps it to a clear config error and logs it. poe-queue batches and flushes about once a minute (the `ViewReporter`'s job). `/history` and `/latest` are never views, so nothing is counted twice.
 - **Registration with the token:** exempt from every per-IP limit, and a valid token has **no caps** (no per-token, registration or wake limits). The body may carry `{"client": key}`, which counts as that user's view and wakes a dormant search. The first snapshot goes through the shared interactive lane (9 an hour); past that the search is `pending` until a background slot frees. `POST /searches/batch` (no immediate snapshot) is for rollout and restarts.
 - **Dormant and ended searches:** 200 with `state` `dormant` or `ended`, `latest` the last snapshot, `next_refresh_at` null. In `/latest` they appear in `items`, never in `not_found`. Ended searches never wake.
-- **`GET /api/v1/status`** (API 1.1.0, in review): `paused` and `paused_until`, so a board can show prices as degraded.
+- **`GET /api/v1/status`** (API 1.1.0, in review): `paused` and `paused_until` at the top, and `scheduler.stretch_factor` (above 1 when demand outruns the budget), so a board can show prices as degraded or slow.
 - **Item name, type line, icon and rarity** of the cheapest listing, on `latest` and on listings (tracker step d). **Gem names** from `GET /api/v1/items/{realm}` (step e).
 - **Tracker build order:** (a) status, (b) token, views and token registration, (c) batch registration, (d) icon and name, (e) item names.
 
@@ -165,19 +165,28 @@ Without it, a board load is no view, and an entry whose chart nobody opens goes 
 
 ## Configuration
 
-One setting, following `config.rs` conventions (there is no ADR on configuration; the rules live in `config.rs`, `.env.example` and the README table, which a test keeps in step with `SETTINGS`):
+Three settings, following `config.rs` conventions (there is no ADR on configuration; the rules live in `config.rs`, `.env.example` and the README table, which a test keeps in step with `SETTINGS`):
 
 - `TRACKER_URL`: http or https address like the other URLs, validated by `env.url` (no credentials, query or fragment), trailing slash trimmed. Default **none**, unlike `POE2SCOUT_URL` and `TRADE_URL`, whose defaults are the public services: the tracker has no canonical public address to put in a repo. Unset means no tracker prices (during the rollout, the old trade client keeps working). A blank value counts as unset; an invalid one stops startup. `.env.example` shows `# TRACKER_URL=http://armitage:8079`, which is where the tracker runs for now.
-- `TRACKER_SYNC_INTERVAL` (default `5m`, a duration like `PRICE_REFRESH_INTERVAL`): how often open searches are re-read from `/latest`.
-- With view forwarding: `TRACKER_TOKEN` (optional; the bearer token) and `TRACKER_CLIENT_KEY_SECRET` (the HMAC key for the per-user client keys). Both are secrets, so never logged or shown in the settings summary that `AppConfig` prints. Without them poe-queue still reads prices but reports no views.
-- `AppConfig` gets a `tracker: Tracker { url: Option<String>, sync_interval: Duration }` in place of `trade`. `Pricing` stays for Scout.
+- `TRACKER_TOKEN` (optional): the service token, sent as a bearer token on view reports and registrations only, never on the public price reads, so a wrong or rotated token can't break them. Made of letters, digits and `- . _ ~ + / =` (the tracker's charset). It needs a tracker of API 1.2.0: the 1.0.0 registration body refuses a `client` field.
+- `TRACKER_CLIENT_KEY_SECRET` (optional, at least 16 characters): the HMAC key for the per-user client keys.
+- Both secrets are checked but never echoed, logged or shown in the settings summary or `Debug` output. Without them poe-queue still reads prices but reports no views. A token or secret without `TRACKER_URL`, or only one of the two, starts with a warning and does nothing.
+- `AppConfig` gets `tracker: Tracker { url, token, client_key_secret }` beside `trade`. `Pricing` stays for Scout. A sync interval setting (`TRACKER_SYNC_INTERVAL`, default `5m`, how often open searches are re-read from `/latest`) comes with the sync job in PR 4, not before.
 
 ## Hexagonal fit
 
 Dependencies still point inward.
 
-- **New outbound port** `PriceTracker` in `application/port/outbound/tracker.rs`: `register(TrackerQuery) -> TrackedSearch`, `latest_many(&[TrackerId], Unit) -> Latest`, `history(&TrackerId, range, resolution, unit)`, `listings(&TrackerId)`. Errors: `Unavailable`, `RateLimited`, `Rejected` (unreadable query or unknown league), `NotFound`. Domain types: `TrackerId` (32 hex), `TrackedState`, mapped onto the existing `LinkSearchOutcome`.
-- **New adapter** `outbound/tracker.rs`: a reqwest client with short timeouts, ETag handling and a stable `type` switch on problems. One adapter implements the port; a stub in `application/testing.rs` serves the tests, and `e2e/` and `tests/support` stub the HTTP endpoints.
+- **New outbound port** `PriceTracker` in `application/port/outbound/tracker.rs`:
+  - `register(&TrackerQuery, Option<&ClientKey>) -> TrackedSearch`: by link or by query; with a viewer and a token it also counts as that user's view.
+  - `latest_many(&[TrackerId], PriceUnit) -> LatestPrices`.
+  - `history(&TrackerId, from, to, Resolution, PriceUnit) -> History`.
+  - `status() -> TrackerStatus` (`paused`, `paused_until`, `stretch_factor`).
+  - `report_views(&[ViewReport]) -> u32` and `report_keepalives(&[ViewReport]) -> u32`: the count the tracker accepted; 0 and no request without a token.
+  - Errors, seven: `Unavailable`, `InvalidResponse`, `RateLimited { retry_after_secs }`, `Rejected` (unreadable query, unknown league, a history range it can't serve), `NotFound` (only the tracker's `search-not-found`), `Unsupported` (`route-not-found`: an older tracker, so an endpoint missing is not an unknown search and no stored id is dropped), `Unauthorized` (the token was refused).
+  - Types: `TrackerId` and `ClientKey` (32 lowercase hex; a key can be made from 16 bytes), `TrackedState`, `TrackedOutcome` (mapped onto the existing `LinkSearchOutcome`).
+- **New adapter** `adapter/src/outbound/tracker.rs`, `HttpPriceTracker`: a reqwest client with a 10 second timeout per request, the chunks of a long call (100 ids, 500 views) sent one after another, and a switch on the problem `type`. A history range is widened to whole buckets and refused when empty or over 1,500 buckets. No `ETag` handling yet. One adapter implements the port; its tests run against a stand-in tracker written inline in `tests/tracker.rs`, and `e2e/` will stub the HTTP endpoints when something calls the client.
+- **The views queue** (the once-a-day set, the HMAC and the minute flush) lives in the application layer as the `ViewReporter`, which calls `report_views` and `report_keepalives`, so the adapter stays a plain HTTP client. It arrives with PR 5.
 - **Outbound ports that stay:** `PricingService`, `ItemRepository`, `QueueRepository`, `LeagueRepository`, `EventPublisher`. **Go:** `TradeSearch`, `GemPriceRepository`, `TradeLinkPriceRepository`, `PriceHistoryRepository`. **New:** `TrackedSearchRepository` for the id mapping.
 - **Use cases:** `TradeLinkPriceUseCase` becomes a thin `TrackedPriceUseCase` (register on add and edit, `sync` re-reads and publishes); `GemCraftUseCase` keeps its craft maths and takes its market price from the port; `PriceHistoryUseCase` reads `history`. Inbound ports (`PriceTradeLinks`, `RefreshTradeLinkPrices`) keep their shape where they can, so handlers change little.
 
@@ -236,7 +245,7 @@ Steps 3 to 6 can run beside the old client with the setting off, which is a safe
 
 ## As built / pending on the tracker
 
-- **Built (PR 3):** the `PriceTracker` port and its HTTP client (`/latest`, `/searches/{id}/history`, `POST /searches`, `/status`, `POST /views`), `TRACKER_URL`, `TRACKER_TOKEN` and `TRACKER_CLIENT_KEY_SECRET`. Nothing calls it yet.
+- **Built (PR 3):** the `PriceTracker` port and its HTTP client (`/latest`, `/searches/{id}/history`, `POST /searches`, `/status`, `POST /views`; the token goes only on the last two and on registrations), `TRACKER_URL`, `TRACKER_TOKEN` and `TRACKER_CLIENT_KEY_SECRET`. Nothing calls it yet.
 - **Pending on the tracker** (its order): (b) the service token, `POST /views` and token registration (API 1.2.0, `feat/service-token`); (c) `POST /searches/batch`; (d) icon, name and rarity on `latest` and listings; (e) `GET /api/v1/items/{realm}`, gem names. `GET /api/v1/status` (a) is in review. PR 4 needs (b) and (c), PR 5 needs (b), PR 6 (gems) needs (e).
 - **Not built in poe-queue:** everything after PR 3 in the PR plan.
 - A token or secret set without `TRACKER_URL` starts without a warning and does nothing; left as it is.

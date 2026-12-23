@@ -687,19 +687,33 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
     }
 
     fn tracker(&mut self) -> Tracker {
-        Tracker {
+        let tracker = Tracker {
             url: self.url("TRACKER_URL"),
             token: self.secret(
                 "TRACKER_TOKEN",
-                "visible ASCII characters without spaces",
-                |t| t.bytes().all(|b| b.is_ascii_graphic()),
+                "made of letters, digits and - . _ ~ + / =",
+                |t| {
+                    t.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(&b))
+                },
             ),
             client_key_secret: self.secret(
                 "TRACKER_CLIENT_KEY_SECRET",
                 "at least 16 characters",
                 |t| t.chars().count() >= MIN_SECRET_CHARS,
             ),
+        };
+        if tracker.url.is_none() && (tracker.token.is_some() || tracker.client_key_secret.is_some())
+        {
+            tracing::warn!(
+                "TRACKER_TOKEN or TRACKER_CLIENT_KEY_SECRET is set without TRACKER_URL, so the tracker stays off"
+            );
+        } else if tracker.token.is_some() != tracker.client_key_secret.is_some() {
+            tracing::warn!(
+                "TRACKER_TOKEN and TRACKER_CLIENT_KEY_SECRET go together; with only one, no views are reported"
+            );
         }
+        tracker
     }
 
     /// A value `valid` accepts. A bad one is refused without echoing it.
@@ -822,6 +836,7 @@ mod tests {
         );
         for (name, bad) in [
             ("TRACKER_TOKEN", "has space"),
+            ("TRACKER_TOKEN", "quote\"d"),
             ("TRACKER_TOKEN", "tab\there"),
             ("TRACKER_CLIENT_KEY_SECRET", "short"),
         ] {

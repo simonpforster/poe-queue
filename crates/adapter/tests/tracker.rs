@@ -3,7 +3,7 @@
 mod support;
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::{Request, State};
@@ -22,11 +22,20 @@ use support::serve;
 const ID: &str = "1e78fd4b61b6b51320a9c4d1aa774b54";
 const OTHER: &str = "512cd477ca5774eef3ddcbcafa922aef";
 const CLIENT: &str = "00112233445566778899aabbccddeeff";
+const TOKEN: &str = "s3cret-token.value";
+const LINK: &str = "https://www.pathofexile.com/trade2/search/poe2/Standard/x";
 
-type Answer = fn(&str, &Value) -> Response;
+/// One request the stand-in saw.
+struct Call {
+    method: String,
+    path: String,
+    bearer: Option<String>,
+    body: Value,
+}
 
-/// What the stand-in saw: method, path and query, the bearer header, the body.
-type Seen = Arc<Mutex<Vec<(String, String, Option<String>, Value)>>>;
+type Seen = Arc<Mutex<Vec<Call>>>;
+/// Answers the n-th request (from 0) with its path and body.
+type Answer = Arc<dyn Fn(usize, &str, &Value) -> Response + Send + Sync>;
 
 fn id(s: &str) -> TrackerId {
     TrackerId::parse(s).unwrap()
@@ -48,9 +57,20 @@ fn problem(status: StatusCode, kind: &str, detail: &str) -> Response {
         .into_response()
 }
 
+fn ok(answer: &str) -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        answer.to_string(),
+    )
+        .into_response()
+}
+
 /// A stand-in that records each request and answers with `answer`.
-async fn tracker(answer: Answer) -> (String, Seen) {
+async fn tracker(
+    answer: impl Fn(usize, &str, &Value) -> Response + Send + Sync + 'static,
+) -> (String, Seen) {
     let seen = Seen::default();
+    let answer: Answer = Arc::new(answer);
     let app =
         Router::new()
             .fallback(
@@ -70,34 +90,42 @@ async fn tracker(answer: Answer) -> (String, Seen) {
                         .await
                         .unwrap();
                     let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-                    seen.lock()
-                        .unwrap()
-                        .push((method, path.clone(), bearer, body.clone()));
-                    answer(&path, &body)
+                    let n = {
+                        let mut seen = seen.lock().unwrap();
+                        seen.push(Call {
+                            method,
+                            path: path.clone(),
+                            bearer,
+                            body: body.clone(),
+                        });
+                        seen.len() - 1
+                    };
+                    answer(n, &path, &body)
                 },
             )
             .with_state((seen.clone(), answer));
     (serve(app).await, seen)
 }
 
-fn ok(answer: &str) -> Response {
-    (
-        [(header::CONTENT_TYPE, "application/json")],
-        answer.to_string(),
-    )
-        .into_response()
+/// The ids a `/latest` call asked for, answered one item each, active.
+fn echo_latest(path: &str) -> Response {
+    let ids = path
+        .split("ids=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap();
+    let items: Vec<Value> = ids
+        .split(',')
+        .map(|i| json!({"id": i, "state": "active", "currency": "exalted", "latest": price(4.5)}))
+        .collect();
+    ok(&json!({"items": items, "not_found": []}).to_string())
 }
 
-fn working(path: &str, body: &Value) -> Response {
+fn working(_: usize, path: &str, body: &Value) -> Response {
     if path.starts_with("/api/v1/latest") {
-        ok(&json!({
-            "items": [
-                {"id": ID, "state": "active", "currency": "exalted", "latest": price(4.5)},
-                {"id": OTHER, "state": "dormant", "currency": "exalted", "latest": null},
-            ],
-            "not_found": ["ffffffffffffffffffffffffffffffff"]
-        })
-        .to_string())
+        echo_latest(path)
     } else if path.contains("/history") {
         ok(&json!({
             "id": ID, "currency": "exalted", "unit": "base", "resolution": "1h",
@@ -109,9 +137,17 @@ fn working(path: &str, body: &Value) -> Response {
         })
         .to_string())
     } else if path == "/api/v1/status" {
-        ok(r#"{"paused":true,"paused_until":1798035261,"stretch_factor":1.5}"#)
+        ok(&json!({"paused": true, "paused_until": 1_798_035_261,
+                   "scheduler": {"running": true, "stretch_factor": 1.5},
+                   "budget": {}, "queue": {}})
+        .to_string())
     } else if path == "/api/v1/views" {
-        (StatusCode::ACCEPTED, ok(r#"{"accepted":1,"unknown":0}"#)).into_response()
+        let n = body["views"].as_array().map_or(0, Vec::len);
+        (
+            StatusCode::ACCEPTED,
+            ok(&json!({"accepted": n, "unknown": 0}).to_string()),
+        )
+            .into_response()
     } else if path == "/api/v1/searches" {
         let status = if body.get("client").is_some() {
             StatusCode::OK
@@ -129,7 +165,7 @@ fn working(path: &str, body: &Value) -> Response {
         )
             .into_response()
     } else {
-        problem(StatusCode::NOT_FOUND, "x", "no")
+        problem(StatusCode::NOT_FOUND, "route-not-found", "no")
     }
 }
 
@@ -137,9 +173,43 @@ fn client(base: &str, token: Option<&str>) -> HttpPriceTracker {
     HttpPriceTracker::new(base, token).unwrap()
 }
 
+fn report() -> ViewReport {
+    ViewReport {
+        id: id(ID),
+        client: ClientKey::parse(CLIENT).unwrap(),
+    }
+}
+
+async fn history_error(base: &str) -> TrackerError {
+    client(base, None)
+        .history(
+            &id(ID),
+            from_unix_seconds(0).unwrap(),
+            from_unix_seconds(3600).unwrap(),
+            Resolution::Hour,
+            PriceUnit::Base,
+        )
+        .await
+        .unwrap_err()
+}
+
 #[tokio::test]
 async fn reads_the_latest_prices_of_many_searches() {
-    let (base, seen) = tracker(working).await;
+    let (base, seen) = tracker(|_, path, _| {
+        if path.starts_with("/api/v1/latest") {
+            ok(&json!({
+                "items": [
+                    {"id": ID, "state": "active", "currency": "exalted", "latest": price(4.5)},
+                    {"id": OTHER, "state": "dormant", "currency": "exalted", "latest": null},
+                ],
+                "not_found": ["ffffffffffffffffffffffffffffffff"]
+            })
+            .to_string())
+        } else {
+            unreachable!()
+        }
+    })
+    .await;
     let latest = client(&base, None)
         .latest_many(&[id(ID), id(OTHER)], PriceUnit::Divine)
         .await
@@ -154,21 +224,59 @@ async fn reads_the_latest_prices_of_many_searches() {
     assert!(latest.items[1].latest.is_none());
     assert_eq!(latest.not_found, [id("ffffffffffffffffffffffffffffffff")]);
     let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].method, "GET");
     assert_eq!(
-        seen[0].1,
+        seen[0].path,
         format!("/api/v1/latest?ids={ID},{OTHER}&unit=divine")
     );
 }
 
 #[tokio::test]
-async fn more_than_a_hundred_ids_go_in_several_calls() {
+async fn many_ids_go_in_calls_of_a_hundred_and_the_answers_merge() {
     let (base, seen) = tracker(working).await;
     let ids: Vec<_> = (0..250).map(|n| id(&format!("{n:032x}"))).collect();
-    client(&base, None)
+    let latest = client(&base, None)
         .latest_many(&ids, PriceUnit::Base)
         .await
         .unwrap();
-    assert_eq!(seen.lock().unwrap().len(), 3);
+    let sizes: Vec<usize> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            c.path
+                .split("ids=")
+                .nth(1)
+                .unwrap()
+                .split('&')
+                .next()
+                .unwrap()
+                .split(',')
+                .count()
+        })
+        .collect();
+    assert_eq!(sizes, [100, 100, 50]);
+    let got: Vec<_> = latest.items.iter().map(|i| i.id.clone()).collect();
+    assert_eq!(got, ids, "every chunk's items, in the order asked");
+}
+
+#[tokio::test]
+async fn a_failing_second_chunk_fails_the_read() {
+    let (base, seen) = tracker(|n, path, body| {
+        if n == 1 {
+            problem(StatusCode::INTERNAL_SERVER_ERROR, "storage", "down")
+        } else {
+            working(n, path, body)
+        }
+    })
+    .await;
+    let ids: Vec<_> = (0..150).map(|n| id(&format!("{n:032x}"))).collect();
+    let err = client(&base, None)
+        .latest_many(&ids, PriceUnit::Base)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, TrackerError::Unavailable(_)), "{err:?}");
+    assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -191,18 +299,78 @@ async fn reads_a_history() {
     assert_eq!(history.points[1].median, None);
     assert_eq!(history.points[1].outcome, TrackedOutcome::NoListings);
     assert_eq!(
-        seen.lock().unwrap()[0].1,
+        seen.lock().unwrap()[0].path,
         format!("/api/v1/searches/{ID}/history?from=0&to=7200&resolution=1h&unit=base")
     );
+}
+
+#[tokio::test]
+async fn a_history_range_is_widened_to_whole_buckets() {
+    let (base, seen) = tracker(working).await;
+    let tracker = client(&base, None);
+    for (resolution, name, bucket) in [
+        (Resolution::Minutes15, "15m", 900),
+        (Resolution::Hour, "1h", 3600),
+        (Resolution::Hours6, "6h", 21_600),
+        (Resolution::Day, "1d", 86_400),
+    ] {
+        let from = 10 * bucket + 5;
+        let to = 12 * bucket + 1;
+        tracker
+            .history(
+                &id(ID),
+                from_unix_seconds(from).unwrap(),
+                from_unix_seconds(to).unwrap(),
+                resolution,
+                PriceUnit::Base,
+            )
+            .await
+            .unwrap();
+        let path = seen.lock().unwrap().last().unwrap().path.clone();
+        assert!(
+            path.contains(&format!(
+                "from={}&to={}&resolution={name}",
+                10 * bucket,
+                13 * bucket
+            )),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_empty_or_huge_history_range_is_refused_without_asking() {
+    let (base, seen) = tracker(working).await;
+    let tracker = client(&base, None);
+    let at = |s| from_unix_seconds(s).unwrap();
+    let known = id(ID);
+    let ask = |from, to, resolution| {
+        tracker.history(&known, at(from), at(to), resolution, PriceUnit::Base)
+    };
+    assert!(matches!(
+        ask(7200, 7200, Resolution::Hour).await,
+        Err(TrackerError::Rejected(_))
+    ));
+    assert!(matches!(
+        ask(7200, 0, Resolution::Hour).await,
+        Err(TrackerError::Rejected(_))
+    ));
+    assert!(matches!(
+        ask(0, 1501 * 900, Resolution::Minutes15).await,
+        Err(TrackerError::Rejected(_))
+    ));
+    assert!(ask(0, 1500 * 900, Resolution::Minutes15).await.is_ok());
+    assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn registers_by_link_and_by_query() {
     let (base, seen) = tracker(working).await;
     let tracker = client(&base, None);
-    let link =
-        TrackerQuery::Link("https://www.pathofexile.com/trade2/search/poe2/Standard/x".into());
-    let found = tracker.register(&link, None).await.unwrap();
+    let found = tracker
+        .register(&TrackerQuery::Link(LINK.into()), None)
+        .await
+        .unwrap();
     assert_eq!(found.id, id(ID));
     assert_eq!(found.state, TrackedState::Pending);
     assert!(found.latest.is_none());
@@ -214,12 +382,9 @@ async fn registers_by_link_and_by_query() {
     };
     tracker.register(&query, None).await.unwrap();
     let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].body, json!({"link": LINK}));
     assert_eq!(
-        seen[0].3,
-        json!({"link": "https://www.pathofexile.com/trade2/search/poe2/Standard/x"})
-    );
-    assert_eq!(
-        seen[1].3,
+        seen[1].body,
         json!({"realm": "poe2", "league": "Standard", "query": {"type": "Exalted Orb"}})
     );
 }
@@ -241,68 +406,99 @@ async fn a_query_that_is_not_an_object_is_refused_without_asking() {
 }
 
 #[tokio::test]
-async fn a_registration_carries_the_viewer_only_with_a_token() {
+async fn the_token_goes_only_on_registrations_and_views() {
     let (base, seen) = tracker(working).await;
-    let link =
-        TrackerQuery::Link("https://www.pathofexile.com/trade2/search/poe2/Standard/x".into());
+    let tracker = client(&base, Some(TOKEN));
     let viewer = ClientKey::parse(CLIENT).unwrap();
-    client(&base, None)
-        .register(&link, Some(&viewer))
+    tracker
+        .register(&TrackerQuery::Link(LINK.into()), Some(&viewer))
         .await
         .unwrap();
-    client(&base, Some("s3cret"))
-        .register(&link, Some(&viewer))
+    tracker.report_views(&[report()]).await.unwrap();
+    tracker
+        .latest_many(&[id(ID)], PriceUnit::Base)
         .await
         .unwrap();
+    tracker
+        .history(
+            &id(ID),
+            from_unix_seconds(0).unwrap(),
+            from_unix_seconds(3600).unwrap(),
+            Resolution::Hour,
+            PriceUnit::Base,
+        )
+        .await
+        .unwrap();
+    tracker.status().await.unwrap();
     let seen = seen.lock().unwrap();
-    assert!(seen[0].3.get("client").is_none());
-    assert_eq!(seen[0].2, None);
-    assert_eq!(seen[1].3["client"], CLIENT);
-    assert_eq!(seen[1].2.as_deref(), Some("Bearer s3cret"));
+    let bearer = format!("Bearer {TOKEN}");
+    assert_eq!(seen[0].bearer.as_deref(), Some(bearer.as_str()));
+    assert_eq!(seen[0].body["client"], CLIENT);
+    assert_eq!(seen[1].bearer.as_deref(), Some(bearer.as_str()));
+    for read in &seen[2..] {
+        assert_eq!(read.bearer, None, "{}", read.path);
+    }
 }
 
 #[tokio::test]
-async fn views_and_keepalives_are_batched_with_their_kind() {
+async fn without_a_token_a_registration_has_no_viewer_and_nothing_is_reported() {
     let (base, seen) = tracker(working).await;
-    let report = ViewReport {
-        id: id(ID),
-        client: ClientKey::parse(CLIENT).unwrap(),
-    };
-    let tracker = client(&base, Some("s3cret"));
+    let tracker = client(&base, None);
+    let viewer = ClientKey::parse(CLIENT).unwrap();
     tracker
-        .report_views(std::slice::from_ref(&report))
+        .register(&TrackerQuery::Link(LINK.into()), Some(&viewer))
         .await
         .unwrap();
-    tracker
-        .report_keepalives(&vec![report.clone(); 501])
-        .await
-        .unwrap();
+    assert_eq!(tracker.report_views(&[report()]).await, Ok(0));
+    assert_eq!(tracker.report_keepalives(&[report()]).await, Ok(0));
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].body.get("client").is_none());
+    assert_eq!(seen[0].bearer, None);
+}
+
+#[tokio::test]
+async fn views_and_keepalives_are_batched_with_their_kind_and_counted() {
+    let (base, seen) = tracker(working).await;
+    let tracker = client(&base, Some(TOKEN));
+    assert_eq!(tracker.report_views(&[report()]).await, Ok(1));
+    assert_eq!(
+        tracker.report_keepalives(&vec![report(); 501]).await,
+        Ok(501)
+    );
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 3, "501 keep-alives are two calls");
-    assert_eq!(seen[0].1, "/api/v1/views");
+    assert_eq!(seen[0].path, "/api/v1/views");
     assert_eq!(
-        seen[0].3,
+        seen[0].body,
         json!({"views": [{"id": ID, "client": CLIENT, "kind": "view"}]})
     );
-    assert_eq!(seen[1].3["views"].as_array().unwrap().len(), 500);
-    assert_eq!(seen[1].3["views"][0]["kind"], "keepalive");
-    assert_eq!(seen[2].3["views"].as_array().unwrap().len(), 1);
+    assert_eq!(seen[1].body["views"].as_array().unwrap().len(), 500);
+    assert_eq!(seen[1].body["views"][0]["kind"], "keepalive");
+    assert_eq!(seen[2].body["views"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]
-async fn without_a_token_nothing_is_reported() {
-    let (base, seen) = tracker(working).await;
-    let report = ViewReport {
-        id: id(ID),
-        client: ClientKey::parse(CLIENT).unwrap(),
-    };
-    let tracker = client(&base, None);
-    tracker
-        .report_views(std::slice::from_ref(&report))
+async fn a_failing_second_views_call_fails_the_report() {
+    let (base, seen) = tracker(|n, path, body| {
+        if n == 1 {
+            problem(StatusCode::TOO_MANY_REQUESTS, "rate-limited", "slow down")
+        } else {
+            working(n, path, body)
+        }
+    })
+    .await;
+    let err = client(&base, Some(TOKEN))
+        .report_views(&vec![report(); 600])
         .await
-        .unwrap();
-    tracker.report_keepalives(&[report]).await.unwrap();
-    assert!(seen.lock().unwrap().is_empty());
+        .unwrap_err();
+    assert_eq!(
+        err,
+        TrackerError::RateLimited {
+            retry_after_secs: 60
+        }
+    );
+    assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -319,69 +515,166 @@ async fn reads_the_status() {
 
 #[tokio::test]
 async fn a_status_without_fields_means_running() {
-    let (base, _) = tracker(|_, _| ok("{}")).await;
+    let (base, _) = tracker(|_, _, _| ok("{}")).await;
     let status = client(&base, None).status().await.unwrap();
     assert!(!status.paused);
     assert_eq!(status.paused_until, None);
+    assert_eq!(status.stretch_factor, None);
 }
 
 #[tokio::test]
-async fn the_status_of_an_older_tracker_is_not_found() {
-    let (base, _) = tracker(|_, _| problem(StatusCode::NOT_FOUND, "x", "no")).await;
+async fn an_older_tracker_without_status_is_unsupported() {
+    let (base, _) =
+        tracker(|_, _, _| problem(StatusCode::NOT_FOUND, "route-not-found", "no")).await;
     assert_eq!(
         client(&base, None).status().await,
-        Err(TrackerError::NotFound)
+        Err(TrackerError::Unsupported)
     );
+}
+
+#[tokio::test]
+async fn only_a_missing_search_is_not_found() {
+    let (base, _) =
+        tracker(|_, _, _| problem(StatusCode::NOT_FOUND, "search-not-found", "no")).await;
+    assert_eq!(history_error(&base).await, TrackerError::NotFound);
+    // A wrong path, an old tracker or a proxy's page must not look like an
+    // unknown search: the caller would forget a search the tracker has.
+    let (base, _) =
+        tracker(|_, _, _| problem(StatusCode::NOT_FOUND, "route-not-found", "no")).await;
+    assert_eq!(history_error(&base).await, TrackerError::Unsupported);
+    let (base, _) =
+        tracker(|_, _, _| (StatusCode::NOT_FOUND, "<html>nginx</html>").into_response()).await;
+    assert!(matches!(
+        history_error(&base).await,
+        TrackerError::Unavailable(_)
+    ));
 }
 
 #[tokio::test]
 async fn problems_map_to_errors() {
-    let history = |base: String| async move {
-        client(&base, None)
-            .history(
-                &id(ID),
-                from_unix_seconds(0).unwrap(),
-                from_unix_seconds(1).unwrap(),
-                Resolution::Day,
-                PriceUnit::Base,
-            )
-            .await
-            .unwrap_err()
-    };
-    let (base, _) = tracker(|_, _| problem(StatusCode::NOT_FOUND, "search-not-found", "no")).await;
-    assert_eq!(history(base).await, TrackerError::NotFound);
-    let (base, _) = tracker(|_, _| problem(StatusCode::UNAUTHORIZED, "unauthorized", "no")).await;
-    assert_eq!(history(base).await, TrackerError::Unauthorized);
-    let (base, _) = tracker(|_, _| problem(StatusCode::BAD_REQUEST, "bad", "unknown league")).await;
+    let (base, _) =
+        tracker(|_, _, _| problem(StatusCode::BAD_REQUEST, "bad", "unknown league")).await;
     assert_eq!(
-        history(base).await,
+        history_error(&base).await,
         TrackerError::Rejected("unknown league".into())
     );
-    let (base, _) = tracker(|_, _| problem(StatusCode::INTERNAL_SERVER_ERROR, "x", "down")).await;
-    assert!(matches!(history(base).await, TrackerError::Unavailable(_)));
+    let (base, _) = tracker(|_, _, _| {
+        problem(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too-big",
+            "body over 256 KiB",
+        )
+    })
+    .await;
+    assert_eq!(
+        history_error(&base).await,
+        TrackerError::Rejected("body over 256 KiB".into())
+    );
     let (base, _) =
-        tracker(|_, _| (StatusCode::BAD_GATEWAY, "<html>nginx</html>").into_response()).await;
-    assert!(matches!(history(base).await, TrackerError::Unavailable(_)));
+        tracker(|_, _, _| problem(StatusCode::INTERNAL_SERVER_ERROR, "x", "down")).await;
+    assert!(matches!(
+        history_error(&base).await,
+        TrackerError::Unavailable(_)
+    ));
+    let (base, _) =
+        tracker(|_, _, _| (StatusCode::BAD_GATEWAY, "<html>nginx</html>").into_response()).await;
+    assert!(matches!(
+        history_error(&base).await,
+        TrackerError::Unavailable(_)
+    ));
+}
+
+#[tokio::test]
+async fn a_refused_token_is_unauthorized_after_one_request() {
+    for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+        let (base, seen) = tracker(move |_, _, _| problem(status, "unauthorized", "no")).await;
+        let tracker = client(&base, Some(TOKEN));
+        let err = tracker
+            .report_views(&vec![report(); 1000])
+            .await
+            .unwrap_err();
+        assert_eq!(err, TrackerError::Unauthorized);
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "no second chunk after a refusal"
+        );
+        let err = tracker
+            .register(&TrackerQuery::Link(LINK.into()), None)
+            .await
+            .unwrap_err();
+        assert_eq!(err, TrackerError::Unauthorized);
+        for shown in [format!("{err:?}"), err.to_string(), format!("{tracker:?}")] {
+            assert!(!shown.contains(TOKEN), "{shown}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_401_on_a_read_that_carries_no_token_is_not_blamed_on_the_token() {
+    let (base, _) =
+        tracker(|_, _, _| problem(StatusCode::UNAUTHORIZED, "unauthorized", "no")).await;
+    let err = client(&base, Some(TOKEN))
+        .latest_many(&[id(ID)], PriceUnit::Base)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, TrackerError::Unavailable(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_too_large_registration_is_rejected() {
+    let (base, _) =
+        tracker(|_, _, _| problem(StatusCode::PAYLOAD_TOO_LARGE, "too-big", "big")).await;
+    let err = client(&base, Some(TOKEN))
+        .register(&TrackerQuery::Link(LINK.into()), None)
+        .await
+        .unwrap_err();
+    assert_eq!(err, TrackerError::Rejected("big".into()));
 }
 
 #[tokio::test]
 async fn a_rate_limit_says_when_to_come_back() {
-    let (base, _) = tracker(|_, _| {
-        (
-            StatusCode::TOO_MANY_REQUESTS,
-            [(header::RETRY_AFTER, "42")],
-            "{}",
-        )
-            .into_response()
-    })
-    .await;
-    let err = client(&base, None).status().await.unwrap_err();
-    assert_eq!(
-        err,
-        TrackerError::RateLimited {
-            retry_after_secs: 42
+    let limited = |header: Option<&'static str>, body: &'static str| {
+        move |_: usize, _: &str, _: &Value| {
+            let mut response = (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::CONTENT_TYPE, "application/problem+json")],
+                body,
+            )
+                .into_response();
+            if let Some(v) = header {
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, v.parse().unwrap());
+            }
+            response
         }
+    };
+    let wait = |answer| async move {
+        let (base, _) = tracker(answer).await;
+        match client(&base, None).status().await.unwrap_err() {
+            TrackerError::RateLimited { retry_after_secs } => retry_after_secs,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(wait(limited(Some("42"), "{}")).await, 42, "the header");
+    assert_eq!(
+        wait(limited(None, r#"{"retry_after_s":17}"#)).await,
+        17,
+        "the body"
     );
+    assert_eq!(
+        wait(limited(Some("42"), r#"{"retry_after_s":17}"#)).await,
+        42,
+        "the header wins"
+    );
+    assert_eq!(wait(limited(None, "{}")).await, 60, "the default");
+    assert_eq!(
+        wait(limited(Some("0"), "{}")).await,
+        1,
+        "never an instant retry"
+    );
+    assert_eq!(wait(limited(None, "not json")).await, 60);
 }
 
 #[tokio::test]
@@ -393,15 +686,7 @@ async fn answers_that_are_not_understood_are_invalid_responses() {
         json!({"items": [{"id": ID, "state": "sleeping", "latest": null}], "not_found": []})
             .to_string(),
     ] {
-        let seen = Arc::new(answer);
-        let app = Router::new().route(
-            "/api/v1/latest",
-            get(move || {
-                let seen = seen.clone();
-                async move { ok(&seen) }
-            }),
-        );
-        let base = serve(app).await;
+        let (base, _) = tracker(move |_, _, _| ok(&answer)).await;
         let err = client(&base, None)
             .latest_many(&[id(ID)], PriceUnit::Base)
             .await
@@ -412,7 +697,7 @@ async fn answers_that_are_not_understood_are_invalid_responses() {
 
 #[tokio::test]
 async fn a_price_that_is_not_a_sensible_number_is_dropped() {
-    let (base, _) = tracker(|_, _| {
+    let (base, _) = tracker(|_, _, _| {
         ok(
             &json!({"items": [{"id": ID, "state": "active", "currency": "exalted",
             "latest": {"taken_at": 1, "outcome": "priced", "median": -2.0,
@@ -436,13 +721,13 @@ async fn a_slow_tracker_times_out_and_a_dead_one_is_unavailable() {
     let app = Router::new().route(
         "/api/v1/status",
         get(|| async {
-            tokio::time::sleep(Duration::from_secs(3600)).await;
+            std::future::pending::<()>().await;
             ok("{}")
         }),
     );
     let base = serve(app).await;
     let slow = HttpPriceTracker::with_timeout(&base, None, Duration::from_millis(100)).unwrap();
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let err = slow.status().await.unwrap_err();
     assert!(matches!(err, TrackerError::Unavailable(_)), "{err:?}");
     assert!(started.elapsed() < Duration::from_secs(30));
@@ -456,7 +741,8 @@ async fn a_slow_tracker_times_out_and_a_dead_one_is_unavailable() {
 
 #[tokio::test]
 async fn a_token_that_cannot_be_a_header_is_refused() {
-    assert!(HttpPriceTracker::new("http://x", Some("a\nb")).is_err());
+    let err = HttpPriceTracker::new("http://x", Some("a\nb")).unwrap_err();
+    assert!(!err.to_string().contains("a\nb"));
 }
 
 #[test]
@@ -477,4 +763,14 @@ fn ids_and_keys_are_32_lowercase_hex_characters() {
         format!("{:?}", ClientKey::parse(CLIENT).unwrap()),
         "ClientKey(..)"
     );
+}
+
+#[test]
+fn a_key_from_bytes_is_the_hex_of_them() {
+    let key = ClientKey::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    assert_eq!(key.as_str(), CLIENT);
+    assert_eq!(ClientKey::parse(key.as_str()), Some(key));
 }

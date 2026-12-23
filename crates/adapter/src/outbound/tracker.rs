@@ -1,9 +1,13 @@
 //! poe-trade-tracker client (ADR 0018): `GET /api/v1/latest`, `/searches/{id}/history`
 //! and `/status`, `POST /api/v1/searches` and `/api/v1/views`.
 //!
-//! Nothing in the app calls it yet. `/status` and `/views`, and the `client` field of a
-//! registration, are the proposed API 1.1.0 and not yet served; they need the service token.
+//! Nothing in the app calls it yet. `/status` is API 1.1.0; `/views` and the `client`
+//! field of a registration are API 1.2.0 and need the service token, which is sent on
+//! those calls only, so a wrong or rotated token can't break price reads. Requests time
+//! out after 10 s; the chunks of a long call go one after another. No `ETag` handling yet.
 
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -31,8 +35,21 @@ const DEFAULT_RETRY_SECS: u64 = 60;
 pub struct HttpPriceTracker {
     http: reqwest::Client,
     base_url: String,
-    /// Without it nothing is reported and registrations carry no viewer.
-    has_token: bool,
+    /// The service token, sent only where it matters: views and registrations.
+    /// Public reads go without it, so a wrong or rotated token can't break them.
+    token: Option<HeaderValue>,
+    /// Set once the tracker has refused the token, so that is logged once.
+    refusal_logged: AtomicBool,
+}
+
+// The token stays out of debug output.
+impl fmt::Debug for HttpPriceTracker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpPriceTracker")
+            .field("base_url", &self.base_url)
+            .field("token", &self.token.as_ref().map(|_| "set"))
+            .finish_non_exhaustive()
+    }
 }
 
 impl HttpPriceTracker {
@@ -54,26 +71,27 @@ impl HttpPriceTracker {
         token: Option<&str>,
         timeout: Duration,
     ) -> Result<Self, TrackerError> {
-        let mut builder = reqwest::Client::builder()
+        let token = token
+            .map(|token| {
+                let mut value =
+                    HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
+                        TrackerError::Unavailable("the service token isn't a header".into())
+                    })?;
+                // Kept out of debug output and HTTP/2 header compression tables.
+                value.set_sensitive(true);
+                Ok::<_, TrackerError>(value)
+            })
+            .transpose()?;
+        let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
-            .timeout(timeout);
-        if let Some(token) = token {
-            let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
-                TrackerError::Unavailable("the service token isn't a header".into())
-            })?;
-            // Kept out of debug output and HTTP/2 header compression tables.
-            value.set_sensitive(true);
-            let mut headers = reqwest::header::HeaderMap::new();
-            headers.insert(AUTHORIZATION, value);
-            builder = builder.default_headers(headers);
-        }
-        let http = builder
+            .timeout(timeout)
             .build()
             .map_err(|e| TrackerError::Unavailable(e.to_string()))?;
         Ok(Self {
             http,
             base_url: base_url.trim_end_matches('/').to_string(),
-            has_token: token.is_some(),
+            token,
+            refusal_logged: AtomicBool::new(false),
         })
     }
 
@@ -81,32 +99,44 @@ impl HttpPriceTracker {
         format!("{}/api/v1{path}", self.base_url)
     }
 
-    async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, TrackerError> {
-        let response = send(self.http.get(self.url(path))).await?;
-        read(response).await
+    /// A request with the service token, when there is one.
+    fn with_token(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.token {
+            Some(token) => request.header(AUTHORIZATION, token.clone()),
+            None => request,
+        }
     }
 
+    async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, TrackerError> {
+        let response = send(self.http.get(self.url(path))).await?;
+        read(check(response, false, &self.refusal_logged).await?).await
+    }
+
+    /// The accepted count of every call, added up. Nothing is sent without a
+    /// token, which the tracker would refuse.
     async fn post_views(
         &self,
         views: &[ViewReport],
         kind: &'static str,
-    ) -> Result<(), TrackerError> {
-        if !self.has_token {
-            return Ok(());
+    ) -> Result<u32, TrackerError> {
+        if self.token.is_none() {
+            return Ok(0);
         }
+        let mut accepted = 0;
         for chunk in views.chunks(VIEWS_PER_CALL) {
             let items: Vec<_> = chunk
                 .iter()
                 .map(|v| json!({ "id": v.id.as_str(), "client": v.client.as_str(), "kind": kind }))
                 .collect();
             let request = self
-                .http
-                .post(self.url("/views"))
+                .with_token(self.http.post(self.url("/views")))
                 .json(&json!({ "views": items }));
-            let response = send(request).await?;
-            check(response).await?;
+            let response = check(send(request).await?, true, &self.refusal_logged).await?;
+            // An answer that isn't the counts doesn't undo the views.
+            let counts: Option<ViewsDto> = response.json().await.ok();
+            accepted += counts.map_or(0, |c| c.accepted);
         }
-        Ok(())
+        Ok(accepted)
     }
 }
 
@@ -117,8 +147,13 @@ async fn send(request: reqwest::RequestBuilder) -> Result<Response, TrackerError
     })
 }
 
-/// A successful response, or the error its status stands for.
-async fn check(response: Response) -> Result<Response, TrackerError> {
+/// A successful response, or the error its status stands for. `with_token`
+/// says the request carried the service token.
+async fn check(
+    response: Response,
+    with_token: bool,
+    refusal_logged: &AtomicBool,
+) -> Result<Response, TrackerError> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
@@ -129,6 +164,11 @@ async fn check(response: Response) -> Result<Response, TrackerError> {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<u64>().ok());
     let problem: Option<Problem> = response.json().await.ok();
+    let kind = problem
+        .as_ref()
+        .and_then(|p| p.kind.as_deref())
+        .and_then(|k| k.rsplit_once("problem-"))
+        .map(|(_, name)| name.to_string());
     let detail = problem
         .as_ref()
         .map(|p| {
@@ -140,11 +180,24 @@ async fn check(response: Response) -> Result<Response, TrackerError> {
         .unwrap_or_else(|| status.to_string());
     Err(match status {
         StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE => TrackerError::Rejected(detail),
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-            tracing::error!(%status, "the price service refused TRACKER_TOKEN: check the setting");
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN if with_token => {
+            if !refusal_logged.swap(true, Ordering::Relaxed) {
+                tracing::error!(%status, "the price service refused TRACKER_TOKEN: check the setting");
+            }
             TrackerError::Unauthorized
         }
-        StatusCode::NOT_FOUND => TrackerError::NotFound,
+        // A tracker that wants no token for this call isn't refusing ours.
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            TrackerError::Unavailable(format!("{status}: {detail}"))
+        }
+        // Only a missing search says the id is unknown. A missing route (a
+        // wrong path, an older tracker) must not look like one: the caller
+        // would forget a search the tracker still has.
+        StatusCode::NOT_FOUND => match kind.as_deref() {
+            Some("search-not-found") => TrackerError::NotFound,
+            Some("route-not-found") => TrackerError::Unsupported,
+            _ => TrackerError::Unavailable(format!("{status}: {detail}")),
+        },
         StatusCode::TOO_MANY_REQUESTS => TrackerError::RateLimited {
             retry_after_secs: retry_after
                 .or(problem.and_then(|p| p.retry_after_s))
@@ -156,8 +209,7 @@ async fn check(response: Response) -> Result<Response, TrackerError> {
 }
 
 async fn read<T: serde::de::DeserializeOwned>(response: Response) -> Result<T, TrackerError> {
-    check(response)
-        .await?
+    response
         .json()
         .await
         .map_err(|e| TrackerError::InvalidResponse(e.without_url().to_string()))
@@ -190,10 +242,16 @@ impl PriceTracker for HttpPriceTracker {
                 json!({ "realm": realm, "league": league, "query": query })
             }
         };
-        if let (true, Some(viewer)) = (self.has_token, viewer) {
+        if let (Some(_), Some(viewer)) = (&self.token, viewer) {
             body["client"] = json!(viewer.as_str());
         }
-        let response = send(self.http.post(self.url("/searches")).json(&body)).await?;
+        let request = self.with_token(self.http.post(self.url("/searches")).json(&body));
+        let response = check(
+            send(request).await?,
+            self.token.is_some(),
+            &self.refusal_logged,
+        )
+        .await?;
         let search: SearchDto = read(response).await?;
         search.into_domain()
     }
@@ -230,10 +288,9 @@ impl PriceTracker for HttpPriceTracker {
         resolution: Resolution,
         unit: PriceUnit,
     ) -> Result<History, TrackerError> {
+        let (from, to) = aligned(from, to, resolution)?;
         let path = format!(
-            "/searches/{id}/history?from={}&to={}&resolution={}&unit={}",
-            to_unix_seconds(from),
-            to_unix_seconds(to),
+            "/searches/{id}/history?from={from}&to={to}&resolution={}&unit={}",
             resolution_name(resolution),
             unit_name(unit),
         );
@@ -254,15 +311,15 @@ impl PriceTracker for HttpPriceTracker {
         Ok(TrackerStatus {
             paused: dto.paused,
             paused_until: dto.paused_until.map(time_of).transpose()?,
-            stretch_factor: dto.stretch_factor,
+            stretch_factor: dto.scheduler.and_then(|s| sensible(s.stretch_factor)),
         })
     }
 
-    async fn report_views(&self, views: &[ViewReport]) -> Result<(), TrackerError> {
+    async fn report_views(&self, views: &[ViewReport]) -> Result<u32, TrackerError> {
         self.post_views(views, "view").await
     }
 
-    async fn report_keepalives(&self, views: &[ViewReport]) -> Result<(), TrackerError> {
+    async fn report_keepalives(&self, views: &[ViewReport]) -> Result<u32, TrackerError> {
         self.post_views(views, "keepalive").await
     }
 }
@@ -293,6 +350,35 @@ fn resolution_of(name: &str) -> Result<Resolution, TrackerError> {
     .into_iter()
     .find(|r| resolution_name(*r) == name)
     .ok_or_else(|| unknown("resolution", name))
+}
+
+/// The tracker wants a history range of whole buckets, at most this many.
+const MAX_BUCKETS: i64 = 1500;
+
+/// `from` rounded down and `to` rounded up to the bucket, as the tracker
+/// requires, or why the range can't be asked for.
+fn aligned(
+    from: Timestamp,
+    to: Timestamp,
+    resolution: Resolution,
+) -> Result<(i64, i64), TrackerError> {
+    let bucket = match resolution {
+        Resolution::Minutes15 => 900,
+        Resolution::Hour => 3600,
+        Resolution::Hours6 => 21_600,
+        Resolution::Day => 86_400,
+    };
+    let from = to_unix_seconds(from).div_euclid(bucket) * bucket;
+    let to = (to_unix_seconds(to) + bucket - 1).div_euclid(bucket) * bucket;
+    if to <= from {
+        return Err(TrackerError::Rejected("the range is empty".into()));
+    }
+    if (to - from) / bucket > MAX_BUCKETS {
+        return Err(TrackerError::Rejected(format!(
+            "the range has more than {MAX_BUCKETS} buckets: ask for a coarser resolution"
+        )));
+    }
+    Ok((from, to))
 }
 
 fn unknown(what: &str, value: &str) -> TrackerError {
@@ -335,6 +421,8 @@ fn sensible(price: Option<f64>) -> Option<f64> {
 
 #[derive(Deserialize)]
 struct Problem {
+    #[serde(rename = "type")]
+    kind: Option<String>,
     title: Option<String>,
     detail: Option<String>,
     retry_after_s: Option<u64>,
@@ -425,12 +513,23 @@ struct HistoryDto {
     points: Vec<HistoryPointDto>,
 }
 
-/// Proposed (API 1.1.0): every field is optional, so an older answer reads as
-/// "running".
+/// `GET /status` (API 1.1.0). Only what poe-queue shows is read; every field is
+/// optional, so a missing one reads as "running".
 #[derive(Deserialize)]
 struct StatusDto {
     #[serde(default)]
     paused: bool,
     paused_until: Option<i64>,
+    scheduler: Option<SchedulerDto>,
+}
+
+#[derive(Deserialize)]
+struct SchedulerDto {
     stretch_factor: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct ViewsDto {
+    #[serde(default)]
+    accepted: u32,
 }

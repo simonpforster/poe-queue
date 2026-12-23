@@ -194,7 +194,12 @@ proptest! {
                 for d in [c.pricing.refresh_interval, c.trade.page_wait, c.trade.cache_ttl] {
                     prop_assert!(!d.is_zero());
                 }
-                let urls = [Some(&c.pricing.poe2scout_url), Some(&c.trade.url), c.server.public_url.as_ref()];
+                let urls = [
+                    Some(&c.pricing.poe2scout_url),
+                    Some(&c.trade.url),
+                    c.server.public_url.as_ref(),
+                    c.tracker.url.as_ref(),
+                ];
                 for u in urls.into_iter().flatten() {
                     let parsed = reqwest::Url::parse(u).unwrap();
                     prop_assert!(matches!(parsed.scheme(), "http" | "https"), "{u}");
@@ -208,6 +213,14 @@ proptest! {
                 for p in e.problems() {
                     let named = SETTINGS.iter().map(|s| s.name).chain(LEGACY.iter().copied()).any(|n| p.contains(n));
                     prop_assert!(named, "problem names no setting: {p}");
+                }
+                // A rejected secret is never echoed back.
+                for key in ["TRACKER_TOKEN", "TRACKER_CLIENT_KEY_SECRET"] {
+                    if let Some(v) = vars.get(key) {
+                        for p in e.problems() {
+                            prop_assert!(v.trim().is_empty() || !p.contains(v.trim()), "{key} echoed");
+                        }
+                    }
                 }
                 // Credentials in an address are never echoed back.
                 for key in ["PUBLIC_URL", "POE2SCOUT_URL", "TRADE_URL", "TRACKER_URL"] {

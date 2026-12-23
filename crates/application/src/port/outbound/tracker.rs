@@ -46,6 +46,17 @@ impl ClientKey {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The key of 16 bytes, such as a truncated HMAC of a user id.
+    #[must_use]
+    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+        use fmt::Write as _;
+        let mut hex = String::with_capacity(32);
+        for b in bytes {
+            let _ = write!(hex, "{b:02x}");
+        }
+        Self(hex)
+    }
 }
 
 // A user's key is a pseudonym, kept out of logs.
@@ -200,8 +211,13 @@ pub enum TrackerError {
     /// an unknown league, an account filter.
     #[error("the price service refused the search: {0}")]
     Rejected(String),
+    /// The tracker answered that no such search exists (and not merely that
+    /// no such address exists, which is [`Self::Unsupported`]).
     #[error("the price service does not know that search")]
     NotFound,
+    /// The tracker has no such endpoint: an older version.
+    #[error("the price service doesn't offer that")]
+    Unsupported,
     /// The service token is missing or wrong.
     #[error("the price service refused our token")]
     Unauthorized,
@@ -225,7 +241,9 @@ pub trait PriceTracker: Send + Sync {
     ) -> Result<LatestPrices, TrackerError>;
 
     /// A search's price history in buckets, `from` inclusive to `to`
-    /// exclusive. Not a view.
+    /// exclusive. Not a view. The adapter widens the range to whole buckets
+    /// (the tracker's rule) and refuses an empty one or one of over 1,500
+    /// buckets, as [`TrackerError::Rejected`].
     async fn history(
         &self,
         id: &TrackerId,
@@ -238,13 +256,14 @@ pub trait PriceTracker: Send + Sync {
     async fn status(&self) -> Result<TrackerStatus, TrackerError>;
 
     /// Tell the tracker that people looked at searches, which keeps them
-    /// refreshed. Without a service token this does nothing. A large batch
-    /// goes in several calls, so after an error some views may already have
-    /// been counted: don't resend the whole batch.
-    async fn report_views(&self, views: &[ViewReport]) -> Result<(), TrackerError>;
+    /// refreshed; the count the tracker accepted. Without a service token this
+    /// does nothing and counts 0. A large batch goes in several calls, so after
+    /// an error some views may already have been counted: don't resend the
+    /// whole batch.
+    async fn report_views(&self, views: &[ViewReport]) -> Result<u32, TrackerError>;
 
     /// Tell the tracker that people saw searches on a board: it resets their
-    /// dormancy clock without adding to their demand. Without a service token
-    /// this does nothing.
-    async fn report_keepalives(&self, views: &[ViewReport]) -> Result<(), TrackerError>;
+    /// dormancy clock without adding to their demand; the count accepted.
+    /// Without a service token this does nothing and counts 0.
+    async fn report_keepalives(&self, views: &[ViewReport]) -> Result<u32, TrackerError>;
 }
