@@ -52,10 +52,6 @@ impl Seen {
     fn same_as(&self, other: &Seen) -> bool {
         self.state == other.state && self.latest == other.latest
     }
-
-    fn asleep(&self) -> bool {
-        matches!(self.state, TrackedState::Dormant | TrackedState::Ended)
-    }
 }
 
 #[derive(Default)]
@@ -64,6 +60,8 @@ struct Memory {
     loaded: bool,
     ids: HashMap<LinkKey, TrackerId>,
     prices: HashMap<TrackerId, Seen>,
+    /// When each stored search was registered, as read from storage.
+    registered: HashMap<TrackerId, Timestamp>,
     /// Links the tracker refused, and when; they are not offered again at once.
     rejected: HashMap<LinkKey, Timestamp>,
     /// Whether the tracker's last answer was an outage.
@@ -146,7 +144,10 @@ impl TrackedLinkPrices {
         let stored = self.searches.all_links().await?;
         let mut memory = self.memory();
         if !memory.loaded {
-            memory.ids.extend(stored);
+            for (key, id, at) in stored {
+                memory.registered.insert(id.clone(), at);
+                memory.ids.insert(key, id);
+            }
             memory.loaded = true;
         }
         Ok(())
@@ -164,7 +165,7 @@ impl TrackedLinkPrices {
         }
         let known = {
             let memory = self.memory();
-            memory.seen(&key(&link)).is_some() || memory.rejected(&key(&link), now())
+            memory.ids.contains_key(&key(&link)) || memory.rejected(&key(&link), now())
         };
         if known {
             return false;
@@ -185,7 +186,9 @@ impl TrackedLinkPrices {
 
     fn note_failure(&self, link: &TradeSearchLink, e: &TrackerError) {
         warn!(search = link.search_id(), error = %e, "tracker did not take the link");
-        self.memory().down = tracker_is_out(e);
+        if tracker_is_out(e) {
+            self.memory().down = true;
+        }
         if !tracker_is_out(e) {
             self.memory().rejected.insert(key(link), now());
         }
@@ -234,7 +237,9 @@ impl TrackedLinkPrices {
                 let registered_at = memory
                     .prices
                     .get(&item.id)
-                    .map_or(at - WAKE_EVERY, |s| s.registered_at);
+                    .map(|s| s.registered_at)
+                    .or_else(|| memory.registered.get(&item.id).copied())
+                    .unwrap_or(at);
                 let seen = Seen {
                     state: item.state,
                     latest: item.latest,
@@ -415,7 +420,7 @@ impl RefreshTradeLinkPrices for TrackedLinkPrices {
                 .iter()
                 .filter(|(_, l)| match memory.seen(&key(l)) {
                     Some(s) => {
-                        s.asleep()
+                        s.state == TrackedState::Dormant
                             && at - s.registered_at >= WAKE_EVERY
                             && !memory.rejected(&key(l), at)
                     }
@@ -463,6 +468,44 @@ impl RefreshTradeLinkPrices for TrackedLinkPrices {
             self.events.publish(DomainEvent::PricesRefreshed);
         }
         Ok(registered)
+    }
+}
+
+/// Prices for when there is no tracker: every link says so.
+pub struct UnconfiguredLinks {
+    categories: Arc<dyn LinkCategories>,
+}
+
+impl UnconfiguredLinks {
+    pub fn new(categories: Arc<dyn LinkCategories>) -> Self {
+        Self { categories }
+    }
+}
+
+#[async_trait]
+impl PriceTradeLinks for UnconfiguredLinks {
+    async fn cached_many(
+        &self,
+        links: &[&str],
+    ) -> Result<Vec<TradeLinkPrice>, TradeLinkServiceError> {
+        Ok(links
+            .iter()
+            .map(|url| {
+                let link = TradeSearchLink::parse(url).ok();
+                TradeLinkPrice {
+                    league: link.as_ref().map(|l| l.league().clone()),
+                    exalted: None,
+                    listings: 0,
+                    fetched_at: None,
+                    category: link.as_ref().and_then(|l| self.categories.category(l)),
+                    problem: Some(if link.is_some() {
+                        TradeLinkProblem::NoTracker
+                    } else {
+                        TradeLinkProblem::NotASearch
+                    }),
+                }
+            })
+            .collect())
     }
 }
 
@@ -576,8 +619,14 @@ mod tests {
 
     #[async_trait]
     impl TrackedSearchRepository for MemTracked {
-        async fn all_links(&self) -> Result<Vec<(LinkKey, TrackerId)>, RepoError> {
-            Ok(self.0.lock().unwrap().clone().into_iter().collect())
+        async fn all_links(&self) -> Result<Vec<(LinkKey, TrackerId, Timestamp)>, RepoError> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(k, id)| (k.clone(), id.clone(), now()))
+                .collect())
         }
         async fn save_link(
             &self,

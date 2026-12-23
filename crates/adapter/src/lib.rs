@@ -29,7 +29,7 @@ use poe_queue_application::usecase::item::ItemUseCase;
 use poe_queue_application::usecase::league::LeagueUseCase;
 use poe_queue_application::usecase::price_history::PriceHistoryUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
-use poe_queue_application::usecase::tracked_link::TrackedLinkPrices;
+use poe_queue_application::usecase::tracked_link::{TrackedLinkPrices, UnconfiguredLinks};
 
 use crate::config::AppConfig;
 use crate::inbound::http::middleware::security_headers;
@@ -233,6 +233,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
     let password_hasher = Arc::new(Argon2PasswordHasher::new());
     let events = Arc::new(GroupBroadcaster::new());
     let trade_links = trade_links(config, &pool, &out, &events)?;
+    let out_trade = out.trade.clone();
 
     // Wire use cases
     let auth_use_case = Arc::new(AuthUseCase::new(out.user_repo.clone(), password_hasher));
@@ -285,7 +286,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
     .with_icons(icon_use_case.clone());
     let queue_use_case = Arc::new(match &trade_links {
         Some(links) => queue_use_case.with_trade_links(links.clone()),
-        None => queue_use_case,
+        None => queue_use_case.with_trade_links(Arc::new(UnconfiguredLinks::new(out_trade))),
     });
 
     prepare_leagues(&item_use_case).await;

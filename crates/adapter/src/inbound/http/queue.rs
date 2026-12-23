@@ -209,6 +209,9 @@ fn trade_note(p: &TradeLinkPrice) -> Option<String> {
     Some(match p.problem.as_ref()? {
         TradeLinkProblem::NotASearch => "not a trade site search, so not priced".to_string(),
         TradeLinkProblem::NotSearched => "price pending".to_string(),
+        TradeLinkProblem::NoTracker => {
+            "no price service set up: trade links are not priced".to_string()
+        }
         TradeLinkProblem::Dormant => "price paused: nobody has looked at it lately".to_string(),
         TradeLinkProblem::Ended => "search ended on the tracker: no price".to_string(),
         TradeLinkProblem::TrackerUnavailable => "tracker unavailable: no price".to_string(),

@@ -31,7 +31,7 @@ Dependencies always point inward: adapter → application → domain.
 - `crates/application/src/usecase/entry_icon.rs` — the image each entry keeps (ADR 0013); categories in `crates/domain/src/item/category.rs`, their icons in `static/item-icons.svg`
 - `crates/application/src/port/outbound/tracker.rs` — the `PriceTracker` port for poe-trade-tracker (ADR 0018); its HTTP client is `crates/adapter/src/outbound/tracker.rs`, set by `TRACKER_URL`/`TRACKER_TOKEN`/`TRACKER_CLIENT_KEY_SECRET`. `usecase/tracked_link.rs` prices trade links from it and only from it, when `TRACKER_URL` is set (`TRACKER_SYNC_INTERVAL`), keeping search ids in `tracked_searches` (migration 014)
 - `crates/adapter/src/outbound/trade/queue.rs` — the FIFO queue every trade site request goes through, with the rate-limit state in `limits.rs` (ADR 0015)
-- `crates/application/src/usecase/price_history.rs` — the price history of trade searches (ADR 0016); one point per gem pricing (links record none since ADR 0018), stored by `persistence/price_history_repo.rs` (migration 013) and charted by `inbound/http/price_chart.rs`
+- `crates/application/src/usecase/price_history.rs` — the price history of trade searches (ADR 0016); nothing records points since ADR 0018 (PR 5 reads the history from the tracker), so it is read-only now, stored by `persistence/price_history_repo.rs` (migration 013) and charted by `inbound/http/price_chart.rs`
 - `crates/adapter/src/inbound/http/live.rs` — WebSocket handler pushing per-viewer group page updates (ADR 0008)
 - `templates/base.html` — Base template with inline CSS, dark/light mode, lazy-load bootstrap
 - `migrations/` — SQLite migrations (run automatically on startup)

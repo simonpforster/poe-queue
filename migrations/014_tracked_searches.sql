@@ -11,6 +11,3 @@ CREATE TABLE tracked_searches (
     registered_at TEXT NOT NULL,
     PRIMARY KEY (kind, league, subject)
 );
-
--- Forgetting an id the tracker no longer knows finds the rows by it.
-CREATE INDEX idx_tracked_searches_tracker_id ON tracked_searches(tracker_id);

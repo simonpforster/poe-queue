@@ -8,7 +8,7 @@ use poe_queue_application::port::outbound::tracked_search_repo::{
 use poe_queue_application::port::outbound::tracker::TrackerId;
 use poe_queue_domain::time::{Timestamp, to_db_string};
 
-use super::db_err;
+use super::{db_err, parse_db_string};
 
 pub struct SqliteTrackedSearchRepository {
     pool: SqlitePool,
@@ -23,17 +23,24 @@ impl SqliteTrackedSearchRepository {
 
 #[async_trait]
 impl TrackedSearchRepository for SqliteTrackedSearchRepository {
-    async fn all_links(&self) -> Result<Vec<(LinkKey, TrackerId)>, RepoError> {
-        let rows = sqlx::query_as::<_, (String, String, String)>(
-            "SELECT league, subject, tracker_id FROM tracked_searches WHERE kind = 'link'",
+    async fn all_links(&self) -> Result<Vec<(LinkKey, TrackerId, Timestamp)>, RepoError> {
+        let rows = sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT league, subject, tracker_id, registered_at FROM tracked_searches
+             WHERE kind = 'link'",
         )
         .fetch_all(&self.pool)
         .await
         .map_err(|e| db_err(&e))?;
-        // A row that isn't an id is skipped: it is registered again.
+        // A row that isn't readable is skipped: it is registered again.
         Ok(rows
             .into_iter()
-            .filter_map(|(league, subject, id)| Some(((league, subject), TrackerId::parse(&id)?)))
+            .filter_map(|(league, subject, id, at)| {
+                Some((
+                    (league, subject),
+                    TrackerId::parse(&id)?,
+                    parse_db_string(&at).ok()?,
+                ))
+            })
             .collect())
     }
 

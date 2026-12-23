@@ -18,6 +18,8 @@ pub enum TradeLinkProblem {
     NotASearch,
     /// The tracker has no price for it yet.
     NotSearched,
+    /// No tracker is set up, so links are not priced.
+    NoTracker,
     /// The tracker stopped refreshing it for want of interest.
     Dormant,
     /// The tracker has ended the search.

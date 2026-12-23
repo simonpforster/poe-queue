@@ -11,8 +11,8 @@ pub type LinkKey = (String, String);
 
 #[async_trait]
 pub trait TrackedSearchRepository: Send + Sync {
-    /// Every tracked link.
-    async fn all_links(&self) -> Result<Vec<(LinkKey, TrackerId)>, RepoError>;
+    /// Every tracked link, with when it was last registered.
+    async fn all_links(&self) -> Result<Vec<(LinkKey, TrackerId, Timestamp)>, RepoError>;
     /// Remember the tracker search of a link, replacing an older one.
     async fn save_link(
         &self,
