@@ -181,7 +181,7 @@ pub struct History {
     pub points: Vec<HistoryPoint>,
 }
 
-/// Whether the tracker is searching, from `GET /status` (API 1.1.0, proposed).
+/// Whether the tracker is searching, from `GET /status` (API 1.1.0).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TrackerStatus {
     /// The trade site restricted the tracker: prices are not being refreshed.

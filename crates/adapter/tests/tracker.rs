@@ -675,6 +675,11 @@ async fn a_rate_limit_says_when_to_come_back() {
         "never an instant retry"
     );
     assert_eq!(wait(limited(None, "not json")).await, 60);
+    assert_eq!(
+        wait(limited(Some("999999"), "{}")).await,
+        3600,
+        "never more than an hour"
+    );
 }
 
 #[tokio::test]

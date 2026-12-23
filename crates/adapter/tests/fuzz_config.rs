@@ -217,8 +217,11 @@ proptest! {
                 // A rejected secret is never echoed back.
                 for key in ["TRACKER_TOKEN", "TRACKER_CLIENT_KEY_SECRET"] {
                     if let Some(v) = vars.get(key) {
-                        for p in e.problems() {
-                            prop_assert!(v.trim().is_empty() || !p.contains(v.trim()), "{key} echoed");
+                        // A rejection that echoes the value ends in `got "<value>"`;
+                        // the fixed text can hold a short value by chance.
+                        let echo = format!("got {:?}", v.trim());
+                        for p in e.problems().iter().filter(|p| p.starts_with(key)) {
+                            prop_assert!(!p.contains(&echo), "{key} echoed");
                         }
                     }
                 }

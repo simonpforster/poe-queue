@@ -248,7 +248,6 @@ Steps 3 to 6 can run beside the old client with the setting off, which is a safe
 - **Built (PR 3):** the `PriceTracker` port and its HTTP client (`/latest`, `/searches/{id}/history`, `POST /searches`, `/status`, `POST /views`; the token goes only on the last two and on registrations), `TRACKER_URL`, `TRACKER_TOKEN` and `TRACKER_CLIENT_KEY_SECRET`. Nothing calls it yet.
 - **Pending on the tracker** (its order): (b) the service token, `POST /views` and token registration (API 1.2.0, `feat/service-token`); (c) `POST /searches/batch`; (d) icon, name and rarity on `latest` and listings; (e) `GET /api/v1/items/{realm}`, gem names. `GET /api/v1/status` (a) is in review. PR 4 needs (b) and (c), PR 5 needs (b), PR 6 (gems) needs (e).
 - **Not built in poe-queue:** everything after PR 3 in the PR plan.
-- A token or secret set without `TRACKER_URL` starts without a warning and does nothing; left as it is.
 
 ## Consequences
 

@@ -31,6 +31,8 @@ const LATEST_PER_CALL: usize = 100;
 const VIEWS_PER_CALL: usize = 500;
 /// When a 429 doesn't say how long to wait.
 const DEFAULT_RETRY_SECS: u64 = 60;
+/// The longest wait a 429 can ask for.
+const MAX_RETRY_SECS: u64 = 3600;
 
 pub struct HttpPriceTracker {
     http: reqwest::Client,
@@ -202,7 +204,7 @@ async fn check(
             retry_after_secs: retry_after
                 .or(problem.and_then(|p| p.retry_after_s))
                 .unwrap_or(DEFAULT_RETRY_SECS)
-                .max(1),
+                .clamp(1, MAX_RETRY_SECS),
         },
         _ => TrackerError::Unavailable(format!("{status}: {detail}")),
     })
