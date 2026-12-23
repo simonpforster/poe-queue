@@ -38,6 +38,14 @@
       cfg.drop = 0;
       cfg.transition = null;
     }
+    // Chrome aborts a slow view transition and fixi (still so upstream) then skips fx:swapped; wait for the update instead.
+    var start = cfg.transition;
+    if (start) cfg.transition = function(update){
+      var applied, ran = new Promise(function(done){ applied = done; });
+      var vt = start(function(){ try { return update(); } finally { applied(); } });
+      [vt.ready, vt.finished, vt.updateCallbackDone].forEach(function(p){ p.catch(function(){}); });
+      return { finished: ran };
+    };
   });
 
   // Errors that aren't HTML fragments (a lost session, a deleted group, a
