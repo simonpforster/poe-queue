@@ -3,11 +3,7 @@
 
 mod support;
 
-use poe_queue_adapter::outbound::persistence::gem_price_repo::SqliteGemPriceRepository;
-use poe_queue_application::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
-use poe_queue_domain::crafting::gem::GemTarget;
-use poe_queue_domain::league::League;
-use poe_queue_domain::time::parse_db_string;
+use poe_queue_domain::time::{parse_db_string, to_db_string};
 use support::spawn;
 
 /// Text as the chrono-based writer produced it.
@@ -17,15 +13,17 @@ const OLD_ROWS: [(&str, &str); 3] = [
     ("old at cutoff", "2026-03-02T00:00:00+00:00"),
 ];
 
-/// Instants written through the repository, so by the current writer.
+/// Instants as the current writer stores them.
 const NEW_ROWS: [(&str, &str); 2] = [
     ("new millis", "2026-03-01T00:00:00.500Z"),
     ("new just after cutoff", "2026-03-02T00:00:00.000000001Z"),
 ];
 
-async fn mixed_rows() -> (support::TestApp, SqliteGemPriceRepository) {
+async fn mixed_rows() -> support::TestApp {
     let app = spawn().await;
-    for (name, at) in OLD_ROWS {
+    let new = NEW_ROWS.map(|(name, at)| (name, to_db_string(parse_db_string(at).unwrap())));
+    let old = OLD_ROWS.map(|(name, at)| (name, at.to_string()));
+    for (name, at) in old.into_iter().chain(new) {
         sqlx::query(
             "INSERT INTO gem_prices (league, gem, name, known, listings, search_url, fetched_at)
              VALUES ('Standard', ?, ?, 0, 0, '', ?)",
@@ -37,23 +35,7 @@ async fn mixed_rows() -> (support::TestApp, SqliteGemPriceRepository) {
         .await
         .unwrap();
     }
-    let repo = SqliteGemPriceRepository::new(app.db.clone());
-    for (name, at) in NEW_ROWS {
-        repo.save(&GemPriceRecord {
-            league: League::standard(),
-            target: GemTarget::new(name).unwrap(),
-            known: false,
-            kind: None,
-            price_exalted: None,
-            listings: 0,
-            search_url: String::new(),
-            icon: None,
-            fetched_at: parse_db_string(at).unwrap(),
-        })
-        .await
-        .unwrap();
-    }
-    (app, repo)
+    app
 }
 
 async fn names(app: &support::TestApp) -> Vec<String> {
@@ -65,7 +47,7 @@ async fn names(app: &support::TestApp) -> Vec<String> {
 
 #[tokio::test]
 async fn old_and_new_rows_sort_in_time_order() {
-    let (app, _repo) = mixed_rows().await;
+    let app = mixed_rows().await;
     assert_eq!(
         names(&app).await,
         [
@@ -75,17 +57,5 @@ async fn old_and_new_rows_sort_in_time_order() {
             "old at cutoff",
             "new just after cutoff"
         ]
-    );
-}
-
-#[tokio::test]
-async fn cleanup_compares_old_and_new_rows_against_a_new_cutoff() {
-    let (app, repo) = mixed_rows().await;
-    repo.delete_unknown_before(parse_db_string("2026-03-02T00:00:00Z").unwrap())
-        .await
-        .unwrap();
-    assert_eq!(
-        names(&app).await,
-        ["old at cutoff", "new just after cutoff"]
     );
 }

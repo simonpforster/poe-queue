@@ -56,6 +56,13 @@ fn problem_text(problem: TradeProblem, target: &str) -> String {
         TradeProblem::Expired => "The trade site no longer accepts this search.".to_string(),
         TradeProblem::NoRates => "No exchange rate for the listings' currencies yet.".to_string(),
         TradeProblem::NoTracker => "No price service set up: gems are not priced.".to_string(),
+        TradeProblem::Unrecognised => {
+            "The price service answered in a way this version can't read: no price.".to_string()
+        }
+        TradeProblem::NamesUnavailable => {
+            "Gem names unavailable: the trade site's list of gems didn't load; try again later."
+                .to_string()
+        }
     }
 }
 

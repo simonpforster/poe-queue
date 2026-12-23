@@ -14,8 +14,8 @@ pub enum CraftServiceError {
 /// Whether a comparison may register the gem's search with the price service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TradeLookup {
-    /// Register a gem the price service hasn't been asked about, when a page
-    /// waits on the answer.
+    /// Resolve the gem and keep reading its price for a while, when a page
+    /// asks. Nothing is registered: the page does that without waiting.
     IfStale,
     /// Use only what is known: pages re-rendered on every change (the live
     /// queue) must not register anything.
@@ -58,6 +58,10 @@ pub enum TradeProblem {
     NoRates,
     /// No price service is set up (`TRACKER_URL=off`).
     NoTracker,
+    /// The price service answered in terms this version doesn't understand.
+    Unrecognised,
+    /// The trade site's list of gem names couldn't be loaded.
+    NamesUnavailable,
 }
 
 /// Why the craft side is missing.

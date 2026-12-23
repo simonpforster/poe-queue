@@ -12,8 +12,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use poe_queue_adapter::outbound::tracker::HttpPriceTracker;
 use poe_queue_application::port::outbound::tracker::{
-    ClientKey, PriceTracker, PriceUnit, Realm, Resolution, TrackedOutcome, TrackedState,
-    TrackerError, TrackerId, TrackerQuery, ViewReport,
+    BatchOutcome, ClientKey, PriceTracker, PriceUnit, Realm, Resolution, TrackedOutcome,
+    TrackedState, TrackerError, TrackerId, TrackerQuery, ViewReport,
 };
 use poe_queue_domain::time::from_unix_seconds;
 use serde_json::{Value, json};
@@ -693,7 +693,7 @@ async fn an_answer_that_is_not_json_is_an_invalid_response() {
 }
 
 #[tokio::test]
-async fn an_item_that_is_not_understood_is_skipped_and_the_rest_are_read() {
+async fn an_item_with_a_bad_id_is_skipped_and_the_rest_are_read() {
     let (base, _) = tracker(|_, _, _| {
         ok(&json!({"items": [
             {"id": "short", "state": "active", "latest": null},
@@ -707,9 +707,52 @@ async fn an_item_that_is_not_understood_is_skipped_and_the_rest_are_read() {
         .latest_many(&[id(ID)], PriceUnit::Base)
         .await
         .unwrap();
-    assert_eq!(got.items.len(), 1);
-    assert_eq!(got.items[0].id, id(ID));
+    assert_eq!(got.items.len(), 2);
+    assert_eq!(got.items[1].id, id(ID));
     assert_eq!(got.not_found, []);
+}
+
+#[tokio::test]
+async fn states_and_outcomes_a_newer_tracker_adds_are_read_as_unknown() {
+    let (base, _) = tracker(|_, _, _| {
+        ok(&json!({"items": [
+            {"id": ID, "state": "sleeping", "latest": null},
+            {"id": OTHER, "state": "active", "currency": "exalted",
+             "latest": {"taken_at": 1, "outcome": "frozen", "median": 5.0,
+                        "cheapest": 1.0, "total": 1, "currency": "exalted"}},
+        ], "not_found": []})
+        .to_string())
+    })
+    .await;
+    let got = client(&base, None)
+        .latest_many(&[id(ID), id(OTHER)], PriceUnit::Base)
+        .await
+        .unwrap();
+    assert_eq!(got.items.len(), 2, "nothing is dropped for being new");
+    assert_eq!(got.items[0].state, TrackedState::Unknown);
+    let price = got.items[1].latest.as_ref().unwrap();
+    assert_eq!(price.outcome, TrackedOutcome::Unknown);
+}
+
+#[tokio::test]
+async fn a_registration_answer_with_a_new_state_is_still_taken() {
+    let (base, _) = tracker(|_, _, _| {
+        (
+            StatusCode::CREATED,
+            [(header::CONTENT_TYPE, "application/json")],
+            json!({"id": ID, "realm": "poe2", "league": "Standard", "label": "x",
+                   "state": "sleeping", "refresh_interval_s": 900,
+                   "latest": null, "next_refresh_at": null})
+            .to_string(),
+        )
+            .into_response()
+    })
+    .await;
+    let found = client(&base, None)
+        .register(&TrackerQuery::Link(LINK.into()), None)
+        .await
+        .unwrap();
+    assert_eq!(found.state, TrackedState::Unknown);
 }
 
 #[tokio::test]
@@ -790,4 +833,91 @@ fn a_key_from_bytes_is_the_hex_of_them() {
     ]);
     assert_eq!(key.as_str(), CLIENT);
     assert_eq!(ClientKey::parse(key.as_str()), Some(key));
+}
+
+#[tokio::test]
+async fn a_batch_is_registered_in_one_call_and_answered_in_order() {
+    let (base, seen) = tracker(|_, _, _| {
+        ok(&json!({"results": [
+            {"index": 0, "result": "created", "id": ID, "state": "pending"},
+            {"index": 1, "result": "invalid", "problem": {"detail": "unknown league"}},
+            {"index": 2, "result": "existing", "id": OTHER, "state": "dormant"},
+            {"index": 3, "result": "teleported"},
+        ]})
+        .to_string())
+    })
+    .await;
+    let query = TrackerQuery::Query {
+        realm: Realm::Poe2,
+        league: "Standard".into(),
+        json: r#"{"type":"Spark"}"#.into(),
+    };
+    let outcomes = client(&base, Some(TOKEN))
+        .register_batch(&[
+            TrackerQuery::Link(LINK.into()),
+            query.clone(),
+            query.clone(),
+            query,
+        ])
+        .await
+        .unwrap();
+    assert_eq!(
+        outcomes,
+        [
+            BatchOutcome::Taken {
+                id: id(ID),
+                state: TrackedState::Pending
+            },
+            BatchOutcome::Invalid("unknown league".into()),
+            BatchOutcome::Taken {
+                id: id(OTHER),
+                state: TrackedState::Dormant
+            },
+            BatchOutcome::Unknown,
+        ]
+    );
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].path, "/api/v1/searches/batch");
+    assert_eq!(
+        seen[0].bearer.as_deref(),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
+    assert_eq!(seen[0].body["searches"][0]["link"], LINK);
+    assert_eq!(seen[0].body["searches"][1]["query"]["type"], "Spark");
+    assert!(seen[0].body["searches"][1].get("client").is_none());
+}
+
+#[tokio::test]
+async fn a_batch_needs_the_token_and_a_query_that_is_not_an_object_is_invalid() {
+    let (base, seen) = tracker(|_, _, _| {
+        ok(&json!({"results": [{"index": 0, "result": "created", "id": ID}]}).to_string())
+    })
+    .await;
+    let link = TrackerQuery::Link(LINK.into());
+    let err = client(&base, None)
+        .register_batch(std::slice::from_ref(&link))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, TrackerError::Unsupported), "{err:?}");
+    assert!(seen.lock().unwrap().is_empty());
+
+    let bad = TrackerQuery::Query {
+        realm: Realm::Poe2,
+        league: "Standard".into(),
+        json: "[1]".into(),
+    };
+    let outcomes = client(&base, Some(TOKEN))
+        .register_batch(&[bad, link])
+        .await
+        .unwrap();
+    assert!(matches!(outcomes[0], BatchOutcome::Invalid(_)));
+    assert!(matches!(outcomes[1], BatchOutcome::Taken { .. }));
+    assert_eq!(
+        seen.lock().unwrap()[0].body["searches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }

@@ -29,6 +29,7 @@ use poe_queue_application::usecase::item::ItemUseCase;
 use poe_queue_application::usecase::league::LeagueUseCase;
 use poe_queue_application::usecase::price_history::PriceHistoryUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
+use poe_queue_application::usecase::tracked::{Pacing, RegistrationGate};
 use poe_queue_application::usecase::tracked_gem::TrackedGemPrices;
 use poe_queue_application::usecase::tracked_link::{TrackedLinkPrices, UnconfiguredLinks};
 
@@ -209,14 +210,18 @@ fn tracked(
     let tracker = Arc::new(HttpPriceTracker::new(url, config.tracker.token.as_deref())?);
     let searches = Arc::new(SqliteTrackedSearchRepository::new(pool.clone()));
     let fresh_for = domain_duration(config.tracker.sync_interval) * 3;
+    let pacing = Pacing {
+        register_limit: config.trade.refresh_limit,
+        fresh_for,
+        gate: RegistrationGate::new(),
+    };
     let links = Arc::new(TrackedLinkPrices::new(
         tracker.clone(),
         searches.clone(),
         out.queue_repo.clone(),
         events.clone(),
         out.trade.clone(),
-        config.trade.refresh_limit,
-        fresh_for,
+        pacing.clone(),
     ));
     let gems = Arc::new(TrackedGemPrices::new(
         tracker,
@@ -224,8 +229,7 @@ fn tracked(
         out.trade.clone(),
         out.queue_repo.clone(),
         events.clone(),
-        config.trade.refresh_limit,
-        fresh_for,
+        pacing,
     ));
     Ok(TrackedPrices {
         links: Some(links),

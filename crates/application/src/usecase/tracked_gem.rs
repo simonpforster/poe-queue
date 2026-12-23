@@ -4,7 +4,7 @@
 //! registered with the tracker by query. Prices are read through the same
 //! sync as trade links; a gem the trade site doesn't know is never registered.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
@@ -13,7 +13,7 @@ use poe_queue_domain::league::League;
 use poe_queue_domain::time::{Duration, Timestamp, now};
 use tracing::warn;
 
-use super::tracked::{Standing, Tracked};
+use super::tracked::{Pacing, Standing, Tracked};
 use crate::port::inbound::crafting::{CraftServiceError, RefreshGemPrices, TradeProblem};
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::queue_repo::QueueRepository;
@@ -28,6 +28,8 @@ const UNKNOWN_FOR: Duration = Duration::hours(6);
 const MOST_NAMES: usize = 4096;
 /// How long a gem looked up on the price check page keeps being read.
 const LOOKED_UP_FOR: Duration = Duration::hours(1);
+/// How long a failed load of the gem names is shown as such.
+const NAMES_FAILED_FOR: Duration = Duration::minutes(10);
 
 /// A gem's buy price as the tracker has it, or why there is none.
 #[derive(Debug, Clone, PartialEq)]
@@ -52,8 +54,13 @@ pub struct TrackedGemPrices {
     gems: Arc<dyn GemSearches>,
     queues: Arc<dyn QueueRepository>,
     resolved: Mutex<HashMap<SearchKey, Resolved>>,
-    /// Gems asked about on a page, and the league and name to read them by.
-    looked_up: Mutex<HashMap<SearchKey, (Timestamp, League, GemTarget)>>,
+    /// Gems asked about on a page, and when.
+    looked_up: Mutex<HashMap<SearchKey, Timestamp>>,
+    /// Page registrations under way, so one gem asked for again and again
+    /// is registered once.
+    in_flight: Mutex<HashSet<SearchKey>>,
+    /// When the gem names last failed to load, if they have since not loaded.
+    names_failed: Mutex<Option<Timestamp>>,
 }
 
 fn key(league: &League, target: &GemTarget) -> SearchKey {
@@ -67,22 +74,16 @@ impl TrackedGemPrices {
         gems: Arc<dyn GemSearches>,
         queues: Arc<dyn QueueRepository>,
         events: Arc<dyn EventPublisher>,
-        register_limit: usize,
-        fresh_for: Duration,
+        pacing: Pacing,
     ) -> Self {
         Self {
-            tracked: Tracked::new(
-                SearchKind::Gem,
-                tracker,
-                searches,
-                events,
-                register_limit,
-                fresh_for,
-            ),
+            tracked: Tracked::new(SearchKind::Gem, tracker, searches, events, pacing),
             gems,
             queues,
             resolved: Mutex::new(HashMap::new()),
             looked_up: Mutex::new(HashMap::new()),
+            in_flight: Mutex::new(HashSet::new()),
+            names_failed: Mutex::new(None),
         }
     }
 
@@ -103,9 +104,17 @@ impl TrackedGemPrices {
         }
         match self.gems.find(league, target).await {
             Ok(found) => {
+                *self
+                    .names_failed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                 let mut resolved = self.resolved();
                 if resolved.len() >= MOST_NAMES {
-                    resolved.clear();
+                    // What people typed that isn't a gem goes; the gems stay.
+                    resolved.retain(|_, r| matches!(r, Resolved::Found(_)));
+                    if resolved.len() >= MOST_NAMES {
+                        resolved.clear();
+                    }
                 }
                 resolved.insert(
                     k,
@@ -117,6 +126,10 @@ impl TrackedGemPrices {
             }
             Err(e) => {
                 warn!(gem = %target, error = %e, "gem names not read");
+                *self
+                    .names_failed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(now());
                 None
             }
         }
@@ -147,6 +160,21 @@ impl TrackedGemPrices {
             }
             _ => (None, None),
         };
+        let names_failed = self
+            .names_failed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some_and(|at| now() - at < NAMES_FAILED_FOR);
+        if name.is_none() && names_failed {
+            return GemQuote {
+                name: None,
+                price_exalted: None,
+                listings: 0,
+                fetched_at: None,
+                search_url: None,
+                problem: Some(TradeProblem::NamesUnavailable),
+            };
+        }
         let none = |problem| GemQuote {
             name: name.clone(),
             price_exalted: None,
@@ -159,6 +187,7 @@ impl TrackedGemPrices {
             Standing::Refused => none(TradeProblem::NotTracked),
             Standing::TrackerDown | Standing::Silent => none(TradeProblem::Unavailable),
             Standing::Pending => none(TradeProblem::NotSearched),
+            Standing::Unrecognised => none(TradeProblem::Unrecognised),
             Standing::Dormant => none(TradeProblem::Dormant),
             Standing::Ended => none(TradeProblem::Ended),
             Standing::OtherCurrency => none(TradeProblem::OtherCurrency),
@@ -173,6 +202,7 @@ impl TrackedGemPrices {
                     TrackedOutcome::NoListings => Some(TradeProblem::NoListings),
                     TrackedOutcome::Expired => Some(TradeProblem::Expired),
                     TrackedOutcome::NoRates => Some(TradeProblem::NoRates),
+                    TrackedOutcome::Unknown => Some(TradeProblem::Unrecognised),
                 };
                 GemQuote {
                     name,
@@ -186,29 +216,21 @@ impl TrackedGemPrices {
         }
     }
 
-    /// Register a gem's search for a page that waits on it, unless a pass is
-    /// busy registering. Whether it registered.
-    pub async fn ensure(&self, league: &League, target: &GemTarget) -> bool {
-        let Some(search) = self.search_of(league, target).await else {
-            return false;
-        };
-        {
-            let mut looked_up = self
-                .looked_up
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if looked_up.len() >= MOST_NAMES {
-                looked_up.clear();
-            }
-            looked_up.insert(key(league, target), (now(), league.clone(), target.clone()));
+    /// A page asks about a gem: resolve its name and keep reading its price
+    /// for a while. Registers nothing: that is `register_for_page`, which a
+    /// page doesn't wait for.
+    pub async fn note_lookup(&self, league: &League, target: &GemTarget) {
+        if self.search_of(league, target).await.is_none() {
+            return;
         }
-        self.tracked
-            .register_new(
-                &key(league, target),
-                &Self::query_of(league, &search),
-                false,
-            )
-            .await
+        let mut looked_up = self
+            .looked_up
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if looked_up.len() >= MOST_NAMES {
+            looked_up.clear();
+        }
+        looked_up.insert(key(league, target), now());
     }
 }
 
@@ -223,14 +245,58 @@ impl RefreshGemPrices for TrackedGemPrices {
         let Some(search) = self.search_of(league, target).await else {
             return Ok(false);
         };
-        // An entry just added: wait for a pass that is registering.
         Ok(self
             .tracked
             .register_new(&key(league, target), &Self::query_of(league, &search), true)
             .await)
     }
 
-    async fn refresh_queued(&self) -> Result<usize, CraftServiceError> {
+    async fn register_for_page(
+        &self,
+        league: &League,
+        target: &GemTarget,
+    ) -> Result<bool, CraftServiceError> {
+        let k = key(league, target);
+        if !self
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(k.clone())
+        {
+            return Ok(false);
+        }
+        let done = async {
+            let Some(search) = self.search_of(league, target).await else {
+                return false;
+            };
+            self.tracked
+                .register_for_page(&k, &Self::query_of(league, &search))
+                .await
+        }
+        .await;
+        self.in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&k);
+        Ok(done)
+    }
+
+    async fn read_queued(&self) -> Result<(), CraftServiceError> {
+        let mark = self.tracked.mark();
+        let wanted = self.wanted().await?;
+        Ok(self.tracked.read_pass(mark, &wanted).await?)
+    }
+
+    async fn register_queued(&self) -> Result<usize, CraftServiceError> {
+        let wanted = self.wanted().await?;
+        Ok(self.tracked.register_pass(&wanted).await?)
+    }
+}
+
+impl TrackedGemPrices {
+    /// The gems to keep: those of open entries first, with their queries,
+    /// then those page lookups asked about lately, which only pages register.
+    async fn wanted(&self) -> Result<Vec<(SearchKey, Option<TrackerQuery>)>, CraftServiceError> {
         let mut seen = std::collections::HashSet::new();
         let mut wanted = Vec::new();
         for (league, name) in self.queues.open_custom_names().await? {
@@ -253,22 +319,15 @@ impl RefreshGemPrices for TrackedGemPrices {
                 .looked_up
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            looked_up.retain(|_, (at, ..)| now() - *at < LOOKED_UP_FOR);
-            looked_up
-                .iter()
-                .map(|(k, (_, l, t))| (k.clone(), l.clone(), t.clone()))
-                .collect()
+            looked_up.retain(|_, at| now() - *at < LOOKED_UP_FOR);
+            looked_up.keys().cloned().collect()
         };
-        for (k, league, target) in looked_up {
+        for k in looked_up {
             if !seen.insert(k.clone()) {
                 continue;
             }
-            let query = self
-                .search_of(&league, &target)
-                .await
-                .map(|s| Self::query_of(&league, &s));
-            wanted.push((k, query));
+            wanted.push((k, None));
         }
-        Ok(self.tracked.pass(wanted).await?)
+        Ok(wanted)
     }
 }

@@ -84,7 +84,13 @@ async fn price_check_compares_crafting_with_buying() {
     seed_trade(&app, "Spark").await;
 
     // Any case, with or without the 21/20 suffix.
-    let page = app.page("/items?gem=spark+21%2F20", None).await;
+    let page = page_with(
+        &app,
+        "/items?gem=spark+21%2F20",
+        None,
+        "<strong>Craft it</strong>",
+    )
+    .await;
     assert!(
         page.contains(r#"<details class="card" id="craft" open>"#),
         "panel open"
@@ -178,7 +184,7 @@ async fn price_check_explains_a_missing_price() {
     let stack = gem_stack(vec![gem("Arc", Some(40.0), 3)]).await;
     let app = spawn_gems(&stack).await;
     seed_catalogue(&app).await;
-    let page = app.page("/items?gem=Arc", None).await;
+    let page = page_with(&app, "/items?gem=Arc", None, "3 listed").await;
     assert!(page.contains("3 listed"), "{page}");
     assert!(
         page.contains("Craft cost unknown"),
@@ -251,7 +257,11 @@ async fn purchased_gem_entries_keep_their_image_and_price() {
     assert!(price.contains("<img"), "priced while queued: {price}");
 
     let board = app.purchase_first(&alice, &board).await;
-    let pushed = next_html(&mut ws).await;
+    // Syncs push updates too: read on to the one the purchase made.
+    let mut pushed = next_html(&mut ws).await;
+    while !pushed.contains(r#"<li class="entry tile purchased""#) {
+        pushed = next_html(&mut ws).await;
+    }
     let full = app.page(&format!("/groups/{group}"), Some(&alice)).await;
     let page = app
         .page(&format!("/groups/{group}/purchased"), Some(&alice))

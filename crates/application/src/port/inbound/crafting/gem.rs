@@ -59,8 +59,23 @@ pub trait RefreshGemPrices: Send + Sync {
         league: &League,
         target: &GemTarget,
     ) -> Result<bool, CraftServiceError>;
+    /// Register a target a page asked about, if the price service hasn't
+    /// been asked about it. It can take as long as the price service does and
+    /// only a few an hour are taken, so a page starts it and doesn't wait.
+    async fn register_for_page(
+        &self,
+        league: &League,
+        target: &GemTarget,
+    ) -> Result<bool, CraftServiceError>;
     /// Read the prices of targets in open queues (queued or staged entries
-    /// named like `Spark 21/20`) and register the ones not yet asked about.
-    /// Returns how many were registered.
-    async fn refresh_queued(&self) -> Result<usize, CraftServiceError>;
+    /// named like `Spark 21/20`) and of those pages asked about lately.
+    async fn read_queued(&self) -> Result<(), CraftServiceError>;
+    /// Register the targets in open queues not yet asked about. Returns how
+    /// many were registered.
+    async fn register_queued(&self) -> Result<usize, CraftServiceError>;
+    /// Both, reading first.
+    async fn refresh_queued(&self) -> Result<usize, CraftServiceError> {
+        self.read_queued().await?;
+        self.register_queued().await
+    }
 }

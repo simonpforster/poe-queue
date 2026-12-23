@@ -34,7 +34,7 @@ Open http://127.0.0.1:8080 and register an account. The SQLite database is creat
 
 Set these as environment variables or in a `.env` file.
 
-A blank value counts as unset and takes the default. A value that is set but invalid stops startup, and every invalid setting is listed together. The old names of renamed settings (`DATABASE_URL`, `PRICE_REFRESH_MINUTES`, `TRADE_MIN_INTERVAL_MS`, `TRADE_PAGE_WAIT_SECS`, `TRADE_CACHE_MINUTES`) still work for now, with a warning.
+A blank value counts as unset and takes the default. A value that is set but invalid stops startup, and every invalid setting is listed together. The old names of renamed settings (`DATABASE_URL`, `PRICE_REFRESH_MINUTES`) still work for now, with a warning. The trade site settings that went with the request queue (`TRADE_MIN_INTERVAL`, `TRADE_RATE_MARGIN`, `TRADE_QUEUE_SIZE`, `TRADE_PAGE_WAIT`, `TRADE_CACHE_TTL` and the old `TRADE_MIN_INTERVAL_MS`, `TRADE_PAGE_WAIT_SECS`, `TRADE_CACHE_MINUTES`) are gone and ignored.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
@@ -48,7 +48,7 @@ A blank value counts as unset and takes the default. A value that is set but inv
 | `POE2SCOUT_URL` | `https://api.poe2scout.com` | PoE2 Scout API base URL: an `http(s)` address without credentials, query or fragment; startup fails on anything else |
 | `TRADE_URL` | `https://www.pathofexile.com` | Official trade site, asked once a day for the names of gems (ADR 0018); prices don't come from it. Same rules as `POE2SCOUT_URL` |
 | `TRADE_CONTACT` | (none) | Contact added to the trade site User-Agent, e.g. an email address, as GGG asks of API clients |
-| `TRADE_REFRESH_LIMIT` | `100` | Most searches (links and gems) registered with the price tracker in one sync pass; the rest wait for the next. A new search is priced by the tracker at its own pace, a few an hour at first |
+| `TRADE_REFRESH_LIMIT` | `100` | Most searches registered with the price tracker in one sync pass, for links and for gems each (so up to twice this in all); the rest wait for the next. A new search is priced by the tracker at its own pace, a few an hour at first |
 | `TRACKER_URL` | `http://armitage:8079` | poe-trade-tracker, the service that prices trade searches over time (ADR 0018). Same rules as `POE2SCOUT_URL`, or `off`: trade links and 21/20 gems then show no price. Their prices come only from it |
 | `TRACKER_SYNC_INTERVAL` | `5m` | How often open entries' trade link and 21/20 gem prices are read from the tracker and the ones not yet registered with it are registered. A price shows only while the tracker has answered within 3 intervals. A duration with a unit; startup fails on anything else |
 | `TRACKER_TOKEN` | (none) | The tracker's service token, sent as a bearer token on view reports and registrations only (price reads go without it): lets poe-queue report its users' views and register searches without the per-address limits. Needs a tracker of API 1.2.0 or later. Letters, digits and `- . _ ~ + / =`; startup fails otherwise, without echoing it |

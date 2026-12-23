@@ -382,12 +382,13 @@ async fn seed_board(
     league: &League,
     n: usize,
 ) {
-    use crate::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
+    use crate::port::outbound::gem_price_repo::GemPriceRecord;
     for i in 0..n {
         let name = format!("Gem{i}");
         let target = GemTarget::new(&name).unwrap();
-        gem_prices
-            .save(&GemPriceRecord {
+        gem_prices.records.lock().unwrap().insert(
+            (league.clone(), target.key()),
+            GemPriceRecord {
                 league: league.clone(),
                 target: target.clone(),
                 known: true,
@@ -397,9 +398,8 @@ async fn seed_board(
                 search_url: String::new(),
                 icon: None,
                 fetched_at: poe_queue_domain::time::now(),
-            })
-            .await
-            .unwrap();
+            },
+        );
         let link = format!("https://www.pathofexile.com/trade2/search/poe2/Standard/id{i}");
         let gem = new_entry(None, Some(&format!("{name} 21/20")), Destination::Queue);
         uc.add(owner, group_id, gem).await.unwrap();

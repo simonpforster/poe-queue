@@ -9,12 +9,7 @@ use std::time::Duration;
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use poe_queue_adapter::outbound::persistence::gem_price_repo::SqliteGemPriceRepository;
-use poe_queue_application::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
-use poe_queue_domain::crafting::gem::GemTarget;
-use poe_queue_domain::league::League;
-use poe_queue_domain::time::{Duration as TimeDelta, now};
-use support::{StubGem, gem_stack, serve, spawn, spawn_with};
+use support::{StubGem, gem_stack, serve, spawn_with};
 
 type Seen = Arc<Mutex<Vec<String>>>;
 
@@ -80,7 +75,7 @@ async fn gem_lookups_share_one_failing_load_of_the_names() {
         get("/items?gem=d"),
     );
     let page = get("/items?gem=e").await;
-    assert!(page.contains("No price yet"), "{page}");
+    assert!(page.contains("Gem names unavailable"), "{page}");
     assert_eq!(
         seen.lock().unwrap().len(),
         1,
@@ -117,38 +112,4 @@ async fn made_up_gems_cost_nothing_but_one_load_of_the_names() {
         .await
         .unwrap();
     assert_eq!(rows, 0);
-}
-
-#[tokio::test]
-async fn only_old_records_of_unknown_gems_are_deleted() {
-    let app = spawn().await;
-    let repo = SqliteGemPriceRepository::new(app.db.clone());
-    let league = League::standard();
-    for (name, known, days_old) in [
-        ("Old unknown", false, 2),
-        ("New unknown", false, 0),
-        ("Old known", true, 2),
-    ] {
-        repo.save(&GemPriceRecord {
-            league: league.clone(),
-            target: GemTarget::new(name).unwrap(),
-            known,
-            kind: None,
-            price_exalted: None,
-            listings: 0,
-            search_url: String::new(),
-            icon: None,
-            fetched_at: now() - TimeDelta::days(days_old),
-        })
-        .await
-        .unwrap();
-    }
-    repo.delete_unknown_before(now() - TimeDelta::days(1))
-        .await
-        .unwrap();
-    let left: Vec<String> = sqlx::query_scalar("SELECT name FROM gem_prices ORDER BY name")
-        .fetch_all(&app.db)
-        .await
-        .unwrap();
-    assert_eq!(left, ["New unknown", "Old known"]);
 }

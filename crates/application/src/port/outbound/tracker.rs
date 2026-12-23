@@ -99,6 +99,8 @@ pub enum TrackedState {
     Expired,
     /// The league is over; never refreshed again.
     Ended,
+    /// A state this client doesn't know (a newer tracker): shown as no price.
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +109,8 @@ pub enum TrackedOutcome {
     NoListings,
     Expired,
     NoRates,
+    /// An outcome this client doesn't know (a newer tracker): shown as no price.
+    Unknown,
 }
 
 /// The unit prices come in: exalted on `PoE2` (`Base`), or divine.
@@ -223,6 +227,17 @@ pub enum TrackerError {
     Unauthorized,
 }
 
+/// What the tracker said about one search of a batch registration.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BatchOutcome {
+    /// Registered now or already known.
+    Taken { id: TrackerId, state: TrackedState },
+    /// The tracker refused this search.
+    Invalid(String),
+    /// An answer this client doesn't know: nothing is taken or refused.
+    Unknown,
+}
+
 #[async_trait]
 pub trait PriceTracker: Send + Sync {
     /// Register a search; idempotent. With a `viewer` (and a service token) the
@@ -232,6 +247,15 @@ pub trait PriceTracker: Send + Sync {
         query: &TrackerQuery,
         viewer: Option<&ClientKey>,
     ) -> Result<TrackedSearch, TrackerError>;
+
+    /// Register up to 200 searches in one call, answered in order. Needs the
+    /// service token. Unlike [`Self::register`] it takes no snapshot at once
+    /// and wakes no dormant search, and spends none of the interactive lane.
+    /// [`TrackerError::Unsupported`] when the tracker or the token can't do it.
+    async fn register_batch(
+        &self,
+        queries: &[TrackerQuery],
+    ) -> Result<Vec<BatchOutcome>, TrackerError>;
 
     /// The newest price of up to 100 searches at once. Not a view.
     async fn latest_many(

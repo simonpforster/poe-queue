@@ -28,11 +28,19 @@ pub fn spawn_tracker_sync(
         loop {
             // The first tick completes at once: the startup sync.
             ticker.tick().await;
-            if let Err(e) = links.refresh_queued().await {
-                tracing::warn!(error = %e, "tracker sync of links failed");
+            // Every read first: a backlog of registrations must not push a
+            // read toward the freshness window.
+            if let Err(e) = links.read_queued().await {
+                tracing::warn!(error = %e, "tracker read of links failed");
             }
-            if let Err(e) = gems.refresh_queued().await {
-                tracing::warn!(error = %e, "tracker sync of gems failed");
+            if let Err(e) = gems.read_queued().await {
+                tracing::warn!(error = %e, "tracker read of gems failed");
+            }
+            if let Err(e) = links.register_queued().await {
+                tracing::warn!(error = %e, "tracker registration of links failed");
+            }
+            if let Err(e) = gems.register_queued().await {
+                tracing::warn!(error = %e, "tracker registration of gems failed");
             }
         }
     });

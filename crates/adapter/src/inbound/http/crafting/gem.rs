@@ -8,7 +8,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 
 use poe_queue_application::port::inbound::crafting::{
-    CompareGemCraft, GemCraftView, RefreshGemPrices, TradeLookup,
+    CompareGemCraft, GemCraftView, RefreshGemPrices, TradeLookup, TradeProblem,
 };
 use poe_queue_application::port::inbound::group::QueryGroups;
 use poe_queue_domain::crafting::gem::GemTarget;
@@ -152,6 +152,15 @@ pub(crate) async fn panel(
                 "internal error".to_string(),
             )
         })?;
+    // The price service can take its time: register the gem without the page.
+    if view.problem == Some(TradeProblem::NotSearched) {
+        let (crafting, league, target) = (state.crafting.clone(), league.clone(), target.clone());
+        tokio::spawn(async move {
+            if let Err(e) = crafting.register_for_page(&league, &target).await {
+                tracing::warn!(gem = %target, error = %e, "gem registration failed");
+            }
+        });
+    }
     Ok(GemCraftPanel {
         gem: view.target.name().to_string(),
         error: None,

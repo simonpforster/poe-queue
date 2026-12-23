@@ -8,11 +8,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use poe_queue_domain::time::Duration;
 use poe_queue_domain::trade::TradeSearchLink;
 use tracing::warn;
 
-use super::tracked::{Standing, Tracked};
+use super::tracked::{Pacing, Standing, Tracked};
 use crate::port::inbound::trade_link::{
     PriceTradeLinks, RefreshTradeLinkPrices, TradeLinkPrice, TradeLinkProblem,
     TradeLinkServiceError,
@@ -47,21 +46,28 @@ impl TrackedLinkPrices {
         queues: Arc<dyn QueueRepository>,
         events: Arc<dyn EventPublisher>,
         categories: Arc<dyn LinkCategories>,
-        register_limit: usize,
-        fresh_for: Duration,
+        pacing: Pacing,
     ) -> Self {
         Self {
-            tracked: Tracked::new(
-                SearchKind::Link,
-                tracker,
-                searches,
-                events,
-                register_limit,
-                fresh_for,
-            ),
+            tracked: Tracked::new(SearchKind::Link, tracker, searches, events, pacing),
             queues,
             categories,
         }
+    }
+
+    async fn wanted(
+        &self,
+    ) -> Result<Vec<(SearchKey, Option<TrackerQuery>)>, TradeLinkServiceError> {
+        Ok(self
+            .queues
+            .open_trade_links()
+            .await?
+            .into_iter()
+            .filter_map(|url| {
+                let link = TradeSearchLink::parse(&url).ok()?;
+                Some((key(&link), Some(TrackerQuery::Link(url))))
+            })
+            .collect())
     }
 
     /// What a board shows for a link: the tracker's price while it is usable,
@@ -85,6 +91,7 @@ impl TrackedLinkPrices {
                 none(league, TradeLinkProblem::TrackerUnavailable)
             }
             Standing::Pending => none(league, TradeLinkProblem::NotSearched),
+            Standing::Unrecognised => none(league, TradeLinkProblem::Unrecognised),
             Standing::Dormant => none(league, TradeLinkProblem::Dormant),
             Standing::Ended => none(league, TradeLinkProblem::Ended),
             Standing::OtherCurrency => none(league, TradeLinkProblem::OtherCurrency),
@@ -100,6 +107,7 @@ impl TrackedLinkPrices {
                     }
                     TrackedOutcome::NoListings => Some(TradeLinkProblem::NoListings),
                     TrackedOutcome::Expired => Some(TradeLinkProblem::Expired),
+                    TrackedOutcome::Unknown => Some(TradeLinkProblem::Unrecognised),
                     TrackedOutcome::NoRates => Some(TradeLinkProblem::NoRates {
                         league: link.league().clone(),
                     }),
@@ -142,18 +150,15 @@ impl RefreshTradeLinkPrices for TrackedLinkPrices {
         Ok(self.tracked.register_new(&key(&link), &query, true).await)
     }
 
-    async fn refresh_queued(&self) -> Result<usize, TradeLinkServiceError> {
-        let wanted = self
-            .queues
-            .open_trade_links()
-            .await?
-            .into_iter()
-            .filter_map(|url| {
-                let link = TradeSearchLink::parse(&url).ok()?;
-                Some((key(&link), Some(TrackerQuery::Link(url))))
-            })
-            .collect();
-        Ok(self.tracked.pass(wanted).await?)
+    async fn read_queued(&self) -> Result<(), TradeLinkServiceError> {
+        let mark = self.tracked.mark();
+        let wanted = self.wanted().await?;
+        Ok(self.tracked.read_pass(mark, &wanted).await?)
+    }
+
+    async fn register_queued(&self) -> Result<usize, TradeLinkServiceError> {
+        let wanted = self.wanted().await?;
+        Ok(self.tracked.register_pass(&wanted).await?)
     }
 }
 
@@ -198,6 +203,10 @@ impl PriceTradeLinks for UnconfiguredLinks {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+
+    use poe_queue_domain::time::Duration;
+
+    use crate::usecase::tracked::{Pacing, RegistrationGate};
     use std::sync::Mutex;
 
     use poe_queue_domain::league::League;
@@ -217,6 +226,7 @@ mod tests {
 
     const ID_A: &str = "1e78fd4b61b6b51320a9c4d1aa774b54";
     const ID_B: &str = "512cd477ca5774eef3ddcbcafa922aef";
+    const ID_C: &str = "7a2cd477ca5774eef3ddcbcafa922aef";
 
     fn url(search: &str) -> String {
         format!("https://www.pathofexile.com/trade2/search/poe2/Standard/{search}")
@@ -323,8 +333,11 @@ mod tests {
                 queues.clone(),
                 events.clone(),
                 Arc::new(Rings),
-                limit,
-                fresh_for,
+                Pacing {
+                    register_limit: limit,
+                    fresh_for,
+                    gate: RegistrationGate::new(),
+                },
             ),
             tracker,
             stored,
@@ -430,6 +443,100 @@ mod tests {
             f.problem("r").await,
             Some(TradeLinkProblem::NoRates { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn a_search_without_a_snapshot_is_dormant_or_ended_or_silent_before_it_is_pending() {
+        let f = fixture(10);
+        f.registers("doze", Ok(searched(ID_A, TrackedState::Dormant, None)));
+        f.registers("end", Ok(searched(ID_B, TrackedState::Ended, None)));
+        f.registers("quiet", Ok(searched(ID_C, TrackedState::Pending, None)));
+        for s in ["doze", "end", "quiet"] {
+            f.use_case.refresh_one(&url(s)).await.unwrap();
+        }
+        assert_eq!(f.problem("doze").await, Some(TradeLinkProblem::Dormant));
+        assert_eq!(f.problem("end").await, Some(TradeLinkProblem::Ended));
+        assert_eq!(
+            f.problem("quiet").await,
+            Some(TradeLinkProblem::NotSearched)
+        );
+        f.age(Duration::hours(1));
+        assert_eq!(
+            f.problem("quiet").await,
+            Some(TradeLinkProblem::TrackerUnavailable),
+            "a stale confirmation is the tracker's silence, not a pending price"
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_in_terms_this_client_does_not_know_show_no_price() {
+        let f = fixture(10);
+        f.registers("state", Ok(searched(ID_A, TrackedState::Unknown, None)));
+        f.registers(
+            "outcome",
+            Ok(searched(
+                ID_B,
+                TrackedState::Active,
+                Some(price(Some(4.5), TrackedOutcome::Unknown, 3)),
+            )),
+        );
+        for s in ["state", "outcome"] {
+            f.use_case.refresh_one(&url(s)).await.unwrap();
+        }
+        for s in ["state", "outcome"] {
+            assert_eq!(f.problem(s).await, Some(TradeLinkProblem::Unrecognised));
+            assert_eq!(f.price(s).await.exalted, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_search_registered_while_a_pass_was_working_out_what_is_wanted_is_kept() {
+        let f = fixture(10);
+        f.registers(
+            "late",
+            Ok(searched(ID_A, TrackedState::Active, Some(priced(4.5)))),
+        );
+        // The pass starts, and works out that nothing is wanted...
+        let mark = f.use_case.tracked.mark();
+        // ...an entry is added and registered meanwhile...
+        f.use_case.refresh_one(&url("late")).await.unwrap();
+        // ...and the pass goes on with what it worked out.
+        f.use_case.tracked.read_pass(mark, &[]).await.unwrap();
+        assert_eq!(f.price("late").await.exalted, Some(4.5));
+        assert_eq!(f.stored.0.lock().unwrap().len(), 1, "its id stays stored");
+        // The next pass, working out what is wanted afresh, may forget it.
+        let mark = f.use_case.tracked.mark();
+        f.use_case.tracked.read_pass(mark, &[]).await.unwrap();
+        assert_eq!(f.stored.0.lock().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_tracker_that_says_slow_down_is_obeyed_and_is_not_an_outage() {
+        let f = fixture(10);
+        f.open("a");
+        f.open("b");
+        f.registers(
+            "a",
+            Err(TrackerError::RateLimited {
+                retry_after_secs: 60,
+            }),
+        );
+        f.registers("b", Ok(searched(ID_B, TrackedState::Pending, None)));
+        f.use_case.refresh_queued().await.unwrap();
+        assert_eq!(f.registered(), 1, "the pass stops at the first refusal");
+        f.use_case.refresh_queued().await.unwrap();
+        assert_eq!(
+            f.registered(),
+            1,
+            "and nothing is registered while it waits"
+        );
+        assert!(!f.use_case.refresh_one(&url("b")).await.unwrap());
+        assert_eq!(f.registered(), 1);
+        assert_eq!(
+            f.problem("a").await,
+            Some(TradeLinkProblem::NotSearched),
+            "slowing down isn't the tracker being unavailable"
+        );
     }
 
     #[tokio::test]
@@ -744,6 +851,9 @@ mod tests {
     async fn slow_registrations_stop_at_the_budget_and_the_rest_wait() {
         // A budget of a millisecond, and registrations that take longer.
         let f = fixture_with(10, Duration::milliseconds(3));
+        f.tracker
+            .no_batch
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         *f.tracker.register_delay.lock().unwrap() = Some(std::time::Duration::from_millis(20));
         for s in ["a", "b", "c"] {
             f.open(s);
@@ -751,6 +861,54 @@ mod tests {
         }
         f.use_case.refresh_queued().await.unwrap();
         assert_eq!(f.registered(), 1);
+    }
+
+    #[tokio::test]
+    async fn new_links_register_in_one_batch_and_a_refused_one_is_not_tracked() {
+        let f = fixture(10);
+        for (s, answer) in [
+            ("a", Ok(searched(ID_A, TrackedState::Pending, None))),
+            ("b", Err(TrackerError::Rejected("unknown league".into()))),
+            ("c", Ok(searched(ID_C, TrackedState::Pending, None))),
+        ] {
+            f.open(s);
+            f.registers(s, answer);
+        }
+        assert_eq!(f.use_case.refresh_queued().await.unwrap(), 2);
+        assert_eq!(*f.tracker.batch_calls.lock().unwrap(), [3]);
+        assert_eq!(f.problem("a").await, Some(TradeLinkProblem::NotSearched));
+        assert_eq!(f.problem("b").await, Some(TradeLinkProblem::NotTracked));
+        assert_eq!(f.problem("c").await, Some(TradeLinkProblem::NotSearched));
+        f.use_case.refresh_queued().await.unwrap();
+        assert_eq!(f.tracker.batch_calls.lock().unwrap().len(), 1, "once");
+    }
+
+    #[tokio::test]
+    async fn a_tracker_without_batches_gets_single_registrations() {
+        let f = fixture(10);
+        f.tracker
+            .no_batch
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        for (s, id) in [("a", ID_A), ("b", ID_B)] {
+            f.open(s);
+            f.registers(s, Ok(searched(id, TrackedState::Pending, None)));
+        }
+        assert_eq!(f.use_case.refresh_queued().await.unwrap(), 2);
+        assert_eq!(f.registered(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_dormant_link_is_woken_by_a_single_registration_not_a_batch() {
+        let f = fixture(10);
+        f.open("a");
+        f.registers("a", Ok(searched(ID_A, TrackedState::Dormant, None)));
+        f.use_case.refresh_queued().await.unwrap();
+        assert_eq!(f.tracker.batch_calls.lock().unwrap().len(), 1);
+        f.age(Duration::hours(25));
+        f.latest_is(vec![item(ID_A, TrackedState::Dormant, None)], vec![]);
+        f.use_case.refresh_queued().await.unwrap();
+        assert_eq!(f.tracker.batch_calls.lock().unwrap().len(), 1, "no batch");
+        assert_eq!(f.registered(), 2, "woken by a single call");
     }
 
     #[tokio::test]

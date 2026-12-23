@@ -165,8 +165,7 @@ impl CompareGemCraft for GemCraftUseCase {
         if lookup == TradeLookup::IfStale
             && let Some(prices) = &self.prices
         {
-            // A page waits on this one.
-            prices.ensure(league, target).await;
+            prices.note_lookup(league, target).await;
         }
         let record = self.gem_prices.find(league, target).await?;
         let prices = self.load_prices(league).await?;
@@ -208,9 +207,27 @@ impl RefreshGemPrices for GemCraftUseCase {
         }
     }
 
-    async fn refresh_queued(&self) -> Result<usize, CraftServiceError> {
+    async fn register_for_page(
+        &self,
+        league: &League,
+        target: &GemTarget,
+    ) -> Result<bool, CraftServiceError> {
         match &self.prices {
-            Some(prices) => prices.refresh_queued().await,
+            Some(prices) => prices.register_for_page(league, target).await,
+            None => Ok(false),
+        }
+    }
+
+    async fn read_queued(&self) -> Result<(), CraftServiceError> {
+        match &self.prices {
+            Some(prices) => prices.read_queued().await,
+            None => Ok(()),
+        }
+    }
+
+    async fn register_queued(&self) -> Result<usize, CraftServiceError> {
+        match &self.prices {
+            Some(prices) => prices.register_queued().await,
             None => Ok(0),
         }
     }
@@ -233,6 +250,7 @@ mod tests {
     };
     use crate::port::outbound::trade::{GemSearch, GemSearches, TradeError};
     use crate::testing::{FakeTracker, MemGemPrices, MemItems, MemQueues, MemTrackedSearches};
+    use crate::usecase::tracked::{Pacing, RegistrationGate};
     use poe_queue_domain::league::League as L;
 
     const ID_SPARK: &str = "1e78fd4b61b6b51320a9c4d1aa774b54";
@@ -255,6 +273,7 @@ mod tests {
     #[derive(Default)]
     struct FakeGems {
         asked: std::sync::Mutex<u32>,
+        failing: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait]
@@ -265,14 +284,19 @@ mod tests {
             target: &GemTarget,
         ) -> Result<Option<GemSearch>, TradeError> {
             *self.asked.lock().unwrap() += 1;
-            Ok(["Spark", "Herald of Ice", "Arc"]
+            if self.failing.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(TradeError::Unavailable("down".into()));
+            }
+            let asked = target.name();
+            let canonical = ["Spark", "Herald of Ice", "Arc"]
                 .into_iter()
-                .find(|n| n.eq_ignore_ascii_case(target.name()))
-                .map(|name| GemSearch {
-                    name: name.into(),
-                    query: format!("query of {name}"),
-                    url: format!("https://trade.test/{name}"),
-                }))
+                .find(|n| n.eq_ignore_ascii_case(asked))
+                .or_else(|| asked.starts_with("Gem").then_some(asked));
+            Ok(canonical.map(|name| GemSearch {
+                name: name.into(),
+                query: format!("query of {name}"),
+                url: format!("https://trade.test/{name}"),
+            }))
         }
     }
 
@@ -372,8 +396,11 @@ mod tests {
                 names.clone(),
                 queues.clone(),
                 events.clone(),
-                100,
-                Duration::minutes(15),
+                Pacing {
+                    register_limit: 100,
+                    fresh_for: Duration::minutes(15),
+                    gate: RegistrationGate::new(),
+                },
             ))
         });
         let uc = GemCraftUseCase::new(items, gem_prices, on);
@@ -394,6 +421,20 @@ mod tests {
             );
         }
 
+        /// What a visitor's page does: look the gem up, which a background
+        /// task then registers, and show what is known.
+        async fn page(&self, name: &str) -> GemCraftView {
+            self.uc
+                .compare(&l(), &gem(name), TradeLookup::IfStale)
+                .await
+                .unwrap();
+            self.uc.register_for_page(&l(), &gem(name)).await.unwrap();
+            self.uc
+                .compare(&l(), &gem(name), TradeLookup::CachedOnly)
+                .await
+                .unwrap()
+        }
+
         fn registered(&self) -> usize {
             self.tracker.register_calls.lock().unwrap().len()
         }
@@ -407,10 +448,7 @@ mod tests {
             ID_SPARK,
             Some(price(Some(1950.0), TrackedOutcome::Priced, 3)),
         );
-        let v =
-            f.uc.compare(&l(), &gem("spark"), TradeLookup::IfStale)
-                .await
-                .unwrap();
+        let v = f.page("spark").await;
         assert_eq!(v.target.name(), "Spark", "the trade site's spelling");
         assert_eq!(v.kind, Some(GemKind::Skill));
         let e = v.estimate.unwrap();
@@ -469,10 +507,7 @@ mod tests {
             ID_HERALD,
             Some(price(Some(5000.0), TrackedOutcome::Priced, 2)),
         );
-        let v =
-            f.uc.compare(&l(), &gem("Herald of Ice"), TradeLookup::IfStale)
-                .await
-                .unwrap();
+        let v = f.page("Herald of Ice").await;
         assert_eq!(v.kind, Some(GemKind::Spirit));
         assert_eq!(v.estimate.unwrap().expected_cost, 182.0 * 8.0 + 980.0);
         assert_eq!(
@@ -491,10 +526,7 @@ mod tests {
             ID_ARC,
             Some(price(Some(40.0), TrackedOutcome::Priced, 9)),
         );
-        let v =
-            f.uc.compare(&l(), &gem("Arc"), TradeLookup::IfStale)
-                .await
-                .unwrap();
+        let v = f.page("Arc").await;
         assert_eq!(v.kind, None);
         assert_eq!(v.craft_problem, Some(CraftProblem::KindUnknown));
         assert_eq!(v.inputs, Vec::new());
@@ -516,30 +548,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_page_registers_a_gem_once() {
+    async fn rendering_a_page_registers_nothing_and_its_lookup_registers_a_gem_once() {
         let f = fixture(true, vec![]).await;
         f.lists("Spark", ID_SPARK, None);
+        f.uc.compare(&l(), &gem("Spark"), TradeLookup::IfStale)
+            .await
+            .unwrap();
+        assert_eq!(f.registered(), 0, "the page doesn't wait on the tracker");
         for _ in 0..3 {
-            f.uc.compare(&l(), &gem("Spark"), TradeLookup::IfStale)
+            f.uc.register_for_page(&l(), &gem("Spark")).await.unwrap();
+        }
+        assert_eq!(f.registered(), 1);
+        // Pending and silent for a while: a page doesn't ask again.
+        f.uc.register_for_page(&l(), &gem("Spark")).await.unwrap();
+        assert_eq!(f.registered(), 1);
+    }
+
+    #[tokio::test]
+    async fn page_lookups_register_only_a_few_gems_an_hour() {
+        let f = fixture(true, vec![]).await;
+        for i in 0..25 {
+            f.tracker.registers.lock().unwrap().insert(
+                format!("query of Gem{i}"),
+                Ok(found(&format!("{i:032x}"), TrackedState::Pending, None)),
+            );
+        }
+        for i in 0..25 {
+            f.uc.register_for_page(&l(), &gem(&format!("Gem{i}")))
                 .await
                 .unwrap();
         }
-        assert_eq!(f.registered(), 1);
+        assert_eq!(f.registered(), 20);
+    }
+
+    #[tokio::test]
+    async fn a_gem_names_failure_is_told_apart_from_a_price_still_coming() {
+        let f = fixture(true, vec![]).await;
+        f.gems
+            .failing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let v = f.page("Spark").await;
+        assert_eq!(v.problem, Some(TradeProblem::NamesUnavailable));
+        assert_eq!(f.registered(), 0);
     }
 
     #[tokio::test]
     async fn unknown_gems_are_reported_and_never_registered() {
         let f = fixture(true, vec![]).await;
-        let v =
-            f.uc.compare(&l(), &gem("Not A Gem"), TradeLookup::IfStale)
-                .await
-                .unwrap();
+        let v = f.page("Not A Gem").await;
         assert_eq!(v.problem, Some(TradeProblem::UnknownGem));
         assert_eq!(v.search_url, None);
         assert_eq!(f.registered(), 0);
-        f.uc.compare(&l(), &gem("Not A Gem"), TradeLookup::IfStale)
-            .await
-            .unwrap();
+        f.page("Not A Gem").await;
         assert_eq!(*f.gems.asked.lock().unwrap(), 1, "the answer is kept");
     }
 
@@ -551,10 +611,7 @@ mod tests {
             ID_SPARK,
             Some(price(None, TrackedOutcome::NoListings, 0)),
         );
-        let v =
-            f.uc.compare(&l(), &gem("Spark"), TradeLookup::IfStale)
-                .await
-                .unwrap();
+        let v = f.page("Spark").await;
         assert_eq!(v.problem, Some(TradeProblem::NoListings));
         assert_eq!(v.verdict, None);
 
@@ -562,10 +619,7 @@ mod tests {
             "query of Arc".into(),
             Err(TrackerError::Rejected("unknown league".into())),
         );
-        let v =
-            f.uc.compare(&l(), &gem("Arc"), TradeLookup::IfStale)
-                .await
-                .unwrap();
+        let v = f.page("Arc").await;
         assert_eq!(v.problem, Some(TradeProblem::NotTracked));
 
         let mut old = price(Some(5.0), TrackedOutcome::Priced, 3);
@@ -574,10 +628,7 @@ mod tests {
             "query of Herald of Ice".into(),
             Ok(found(ID_HERALD, TrackedState::Active, Some(old))),
         );
-        let v =
-            f.uc.compare(&l(), &gem("Herald of Ice"), TradeLookup::IfStale)
-                .await
-                .unwrap();
+        let v = f.page("Herald of Ice").await;
         assert_eq!(v.problem, Some(TradeProblem::TooOld));
         assert_eq!(v.buy, None);
     }
@@ -585,10 +636,7 @@ mod tests {
     #[tokio::test]
     async fn without_a_tracker_there_is_no_buy_price() {
         let f = fixture(false, vec![(l(), "Spark 21/20".into())]).await;
-        let v =
-            f.uc.compare(&l(), &gem("Spark"), TradeLookup::IfStale)
-                .await
-                .unwrap();
+        let v = f.page("Spark").await;
         assert_eq!(v.problem, Some(TradeProblem::NoTracker));
         assert_eq!(v.buy, None);
         assert!(v.estimate.is_some(), "the craft side needs no tracker");
@@ -649,9 +697,7 @@ mod tests {
     async fn a_gem_looked_up_on_a_page_is_still_read_by_the_next_passes() {
         let f = fixture(true, vec![]).await;
         f.lists("Spark", ID_SPARK, None);
-        f.uc.compare(&l(), &gem("Spark"), TradeLookup::IfStale)
-            .await
-            .unwrap();
+        f.page("Spark").await;
         *f.tracker.latest.lock().unwrap() = Some(Ok(LatestPrices {
             items: vec![LatestItem {
                 id: id(ID_SPARK),
