@@ -33,36 +33,6 @@ async fn seed_leagues(app: &TestApp) {
     }
 }
 
-/// A catalogue item with a price per league, in exalted.
-async fn seed_item(app: &TestApp, api_id: &str, name: &str, prices: &[(&str, f64)]) -> String {
-    let id = uuid::Uuid::new_v4().to_string();
-    let now = poe_queue_domain::time::to_db_string(poe_queue_domain::time::now());
-    sqlx::query(
-        "INSERT INTO poe_items (id, api_id, name, category, icon_url, is_currency, cached_at)
-         VALUES (?, ?, ?, 'currency', '', 1, ?)",
-    )
-    .bind(&id)
-    .bind(api_id)
-    .bind(name)
-    .bind(&now)
-    .execute(&app.db)
-    .await
-    .unwrap();
-    for (league, price) in prices {
-        sqlx::query(
-            "INSERT INTO item_prices (poe_item_id, league, price_exalted, updated_at) VALUES (?, ?, ?, ?)",
-        )
-        .bind(&id)
-        .bind(league)
-        .bind(price)
-        .bind(&now)
-        .execute(&app.db)
-        .await
-        .unwrap();
-    }
-    id
-}
-
 #[tokio::test]
 async fn groups_default_to_the_current_softcore_league_and_owners_change_it() {
     let app = spawn().await;
@@ -146,20 +116,15 @@ fn price(html: &str) -> &str {
 async fn prices_follow_the_groups_league() {
     let app = spawn().await;
     seed_leagues(&app).await;
-    seed_item(
-        &app,
+    app.seed_item(
         "divine",
         "Divine Orb",
         &[("Dawn", 400.0), ("Standard", 100.0)],
     )
     .await;
-    let chaos = seed_item(
-        &app,
-        "chaos",
-        "Chaos Orb",
-        &[("Dawn", 20.0), ("Standard", 5.0)],
-    )
-    .await;
+    let chaos = app
+        .seed_item("chaos", "Chaos Orb", &[("Dawn", 20.0), ("Standard", 5.0)])
+        .await;
     let alice = app.register("Alice", "alice@example.test").await;
     let group = app.create_group(&alice, "Raid").await;
 
@@ -206,7 +171,7 @@ async fn groups_from_before_leagues_get_the_default_league_once_known() {
     let app = spawn().await;
     let alice = app.register("Alice", "alice@example.test").await;
     let group = app.create_group(&alice, "Raid").await;
-    let chaos = seed_item(&app, "chaos", "Chaos Orb", &[("", 7.0)]).await;
+    let chaos = app.seed_item("chaos", "Chaos Orb", &[("", 7.0)]).await;
     // As migration 007 leaves an existing database.
     sqlx::query("UPDATE groups SET league = ''")
         .execute(&app.db)

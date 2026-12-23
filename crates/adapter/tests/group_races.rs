@@ -5,18 +5,17 @@ mod support;
 use std::sync::Arc;
 
 use reqwest::StatusCode;
-use reqwest::header::HeaderMap;
-use support::{TestApp, User, Via, location, session_cookie, spawn, spawn_with};
+use support::{Via, location, spawn, spawn_with};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_joins_all_count() {
     let app = Arc::new(spawn_with(|c| c.server.trusted_proxy_hops = 1).await);
-    let owner = register_from(&app, 0).await;
+    let owner = app.register_from(0).await;
     let group = app.create_group(&owner, "Raid").await;
     let code = app.invite_code(&owner, &group).await;
     let mut users = vec![];
     for i in 1..=8 {
-        users.push(register_from(&app, i).await);
+        users.push(app.register_from(i).await);
     }
     let joins: Vec<_> = users
         .into_iter()
@@ -110,21 +109,4 @@ async fn a_deleted_group_stays_deleted() {
         );
     }
     assert_eq!(back, 0, "rounds of 20 in which the deleted group came back");
-}
-
-/// Registers from an address of its own, past the per-address limit.
-async fn register_from(app: &TestApp, i: usize) -> User {
-    let mut h = HeaderMap::new();
-    h.insert("x-forwarded-for", format!("10.0.0.{i}").parse().unwrap());
-    let email = format!("user{i}@example.test");
-    let form = [
-        ("display_name", "User"),
-        ("email", &email),
-        ("password", support::PASSWORD),
-    ];
-    let res = app.post_with("/register", None, Via::Page, &form, h).await;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    User {
-        cookie: session_cookie(&res),
-    }
 }
