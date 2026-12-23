@@ -190,7 +190,6 @@
     summary{cursor:pointer}
     summary h2{display:inline}
     .crumb{margin-bottom:var(--s3)}
-    .narrow h1{text-align:center}
     {% block page_css %}{% endblock %}
   </style>
   {#- Loader notes: scripts load after first paint (ADR 0004); a page with app.css waits for it so app.js never runs ahead of its rules, and if it fails or takes over 10s the page stays as it is without JS. localStorage is read last because it throws where storage is blocked. -#}

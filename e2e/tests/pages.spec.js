@@ -4,7 +4,7 @@ const { test, expect } = require("@playwright/test");
 const { stubItemImages } = require("../item-images");
 
 test("the other pages fit a phone and keep their fields usable", async ({ browser }) => {
-  const context = await browser.newContext({ viewport: { width: 380, height: 800 } });
+  const context = await browser.newContext({ viewport: { width: 320, height: 800 } });
   await stubItemImages(context);
   const page = await context.newPage();
   await page.goto("/register");
@@ -15,9 +15,10 @@ test("the other pages fit a phone and keep their fields usable", async ({ browse
   await page.fill('input[name="name"]', "Phones");
   await Promise.all([page.waitForURL(/\/groups\//), page.click('form[action="/groups"] button[type=submit]')]);
   const url = page.url().split("#")[0];
-  await page.request.post(`${url}/entries`, { form: { custom_name: "Doom Visor", destination: "queue", notes: "x" } });
-  const edit = await (await page.request.get(url)).text();
-  const editPath = edit.match(/href="([^"]*\/edit)"/)[1];
+  const added = await page.request.post(`${url}/entries`, { form: { custom_name: "Doom Visor", destination: "queue", notes: "x" } });
+  expect(added.ok()).toBe(true);
+  await page.goto(url);
+  const editPath = await page.locator('a[href$="/edit"]').first().getAttribute("href");
 
   for (const path of ["/login", "/register", "/dashboard", "/items?q=divine", `${url}/activity`, `${url}/purchased`, editPath]) {
     await page.goto(path);

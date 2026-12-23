@@ -8,7 +8,7 @@
     .groups .card{margin:0;flex-direction:column;align-items:flex-start;gap:var(--s2);border-left:3px solid var(--border)}
     .groups .card:hover{border-color:var(--accent);box-shadow:0 4px 10px var(--shadow)}
     .groups .name{font-size:var(--t-lg);color:var(--accent)}
-    .forms{display:grid;grid-template-columns:repeat(auto-fit,minmax(20rem,1fr));gap:var(--s3)}
+    .forms{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(20rem,100%),1fr));gap:var(--s3)}
     .forms .card{margin:0}
     .forms .grow{flex:1 1 11rem}
 {% endblock %}

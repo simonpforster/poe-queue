@@ -5,7 +5,7 @@
 {% else if results.is_empty() %}
   <p class="dim">No items match &ldquo;{{ query }}&rdquo;.</p>
 {% else %}
-  <ul class="list">
+  <ul class="list item-grid">
     {% for item in results %}
     <li class="row item">
       {% call icons::icon(item.icon_url, item.fallback_icon) %}{% endcall %}
