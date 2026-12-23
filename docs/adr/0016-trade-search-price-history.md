@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed. Builds on ADR 0012 (trade link prices) and ADR 0015 (the trade request queue). The decisions under "Decision" were made by the project owner.
+Accepted. Builds on ADR 0012 (trade link prices) and ADR 0015 (the trade request queue). The decisions under "Decision" were made by the project owner.
 
 ## Context
 
