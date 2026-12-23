@@ -190,32 +190,41 @@
     summary{cursor:pointer}
     summary h2{display:inline}
   </style>
+  {#- Loader notes: scripts load after first paint (ADR 0004); a page with app.css waits for it so app.js never runs ahead of its rules, and if it fails or takes over 6s the page stays as it is without JS. localStorage is read last because it throws where storage is blocked. -#}
   {#- The only inline script. Keep its body constant (URLs go in attributes), so a
       strict CSP can allow it by hash. The confirm guard is here, not in app.js,
       so that deleting something asks first even before app.js has loaded. #}
-  <script id="loader" data-js="{{ crate::inbound::http::assets::url("fixi.js") }} {{ crate::inbound::http::assets::url("app.js") }}" data-dragula="{{ crate::inbound::http::assets::url("dragula.min.js") }}" data-ws="{{ crate::inbound::http::assets::url("ws.js") }}" data-css="{{ crate::inbound::http::assets::url("app.css") }}">
+  <script id="loader" data-js="{{ crate::inbound::http::assets::url("fixi.js") }} {{ crate::inbound::http::assets::url("app.js") }}" data-dragula="{{ crate::inbound::http::assets::url("dragula.min.js") }}" data-ws="{{ crate::inbound::http::assets::url("ws.js") }}" data-css="{% block app_css %}{% endblock %}">
     (function(){
-      var urls=document.currentScript.dataset.js.split(' '),css=document.currentScript.dataset.css;
-      document.documentElement.classList.add('jsl');
+      var d=document.currentScript.dataset,urls=d.js.split(' '),css=d.css,root=document.documentElement;
+      root.classList.add('jsl');
       document.addEventListener('submit',function(e){
         var m=(e.submitter&&e.submitter.dataset.confirm)||e.target.dataset.confirm;
         if(m&&!confirm(m)){e.preventDefault();e.stopImmediatePropagation()}
       },true);
-      // Load interactive JS after first paint (ADR 0004). Pages work without it.
       document.addEventListener('DOMContentLoaded',function(){
         requestAnimationFrame(function(){requestAnimationFrame(function(){
-          var c=document.createElement('link');c.rel='stylesheet';c.id='appcss';c.href=css;document.head.appendChild(c);
-          urls.forEach(function(src){
-            var s=document.createElement('script');s.src=src;s.async=false;document.head.appendChild(s);
-          });
+          var done;
+          function go(ok){
+            if(done)return;done=1;
+            if(!ok){root.classList.remove('jsl');delete root.dataset.staging;delete root.dataset.purchased;return}
+            urls.forEach(function(src){
+              var s=document.createElement('script');s.src=src;s.async=false;document.head.appendChild(s);
+            });
+          }
+          if(!css)return go(1);
+          var c=document.createElement('link');
+          c.rel='stylesheet';c.href=css;
+          c.onload=function(){go(1)};c.onerror=function(){go()};
+          document.head.appendChild(c);
+          setTimeout(go,6000);
         })});
       },{once:true});
-      // Last: this throws where storage is blocked.
       var t=localStorage.getItem('theme');
-      if(t)document.documentElement.setAttribute('data-theme',t);
+      if(t)root.setAttribute('data-theme',t);
       (localStorage.getItem('rails')||'').split(' ').forEach(function(p){
         var kv=p.split('=');
-        if(kv[0]=='staging'||kv[0]=='purchased')document.documentElement.dataset[kv[0]]=kv[1]=='open'?'open':'closed';
+        if(kv[0]=='staging'||kv[0]=='purchased')root.dataset[kv[0]]=kv[1]=='open'?'open':'closed';
       });
     })();
   </script>

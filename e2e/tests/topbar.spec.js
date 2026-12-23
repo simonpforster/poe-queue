@@ -358,3 +358,40 @@ test("tiles carry marks for notes, a trade link, and nothing when there is neith
   await expect(page.locator("#queue-list li.entry").filter({ hasText: "Both one" }).locator(".tile-icon")).toHaveAttribute("aria-hidden", "true");
   await page.context().close();
 });
+
+for (const [what, handle] of [
+  ["is blocked", (route) => route.abort()],
+  ["is missing", (route) => route.fulfill({ status: 404, body: "" })],
+  ["takes longer than the loader waits", async (route) => { await new Promise((r) => setTimeout(r, 6800)); await route.continue(); }],
+]) {
+  test(`the page stays the plain page when app.css ${what}`, async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    await context.addCookies(cookies);
+    await context.route("**/static/app.css*", handle);
+    const page = await context.newPage();
+    await page.goto(url);
+    // The loader gives up: no scripts, and the layout is the one without JS.
+    await expect(page.locator("html:not(.jsl)")).toHaveCount(1, { timeout: 15_000 });
+    await page.waitForTimeout(800);
+    await expect(page.locator("html.js")).toHaveCount(0);
+    expect(await page.evaluate(() => !!window.dragula || !!document.querySelector("script[src*='app.js']"))).toBe(false);
+    expect(await page.evaluate(() => getComputedStyle(document.querySelector("#group")).position)).toBe("static");
+    await expect(page.locator("#group")).toBeVisible();
+    expect(await page.evaluate(() => [...document.querySelectorAll(".rail-toggle")].every((b) => !b.checkVisibility()))).toBe(true);
+    // Still works as plain HTML: the search is a form.
+    await page.getByRole("searchbox", { name: "Search items to add" }).fill("divine");
+    await Promise.all([page.waitForURL(/q=divine/), page.keyboard.press("Enter")]);
+    await expect(page.locator("#add-results li.item").first()).toBeVisible();
+    await context.close();
+  });
+}
+
+test("a page without a deferred stylesheet loads its scripts straight away", async ({ browser }) => {
+  const context = await browser.newContext();
+  await context.addCookies(cookies);
+  const page = await context.newPage();
+  await page.goto("/dashboard");
+  await expect(page.locator("html.js")).toHaveCount(1);
+  expect(await page.locator("link[rel=stylesheet]").count()).toBe(0);
+  await context.close();
+});

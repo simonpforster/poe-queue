@@ -16,7 +16,7 @@ Dependencies always point inward: adapter → application → domain.
 
 - Rust (stable toolchain), Axum 0.8, SQLite via sqlx 0.9, Askama 0.16 templates
 - tower-sessions 0.15 + SQLite store for sessions, Argon2 for passwords
-- Frontend: server-rendered HTML, inline critical CSS, fixi.js + Dragula lazy-loaded after first paint
+- Frontend: server-rendered HTML, inline critical CSS (everything visible at first paint, and what pages without JS need), fixi.js + Dragula + `static/app.css` lazy-loaded after first paint (ADR 0004)
 - Real-time: WebSocket pushing server-rendered HTML fragments
 
 ## Key Files

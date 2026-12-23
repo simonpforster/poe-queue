@@ -1,12 +1,7 @@
 // Glue loaded after fixi.js (see the loader in templates/base.html).
 (function(){
   var urls = document.getElementById("loader").dataset;
-  // html.js waits for the stylesheet so nothing is hidden or moved before its rules are there.
-  var sheet = document.getElementById("appcss");
-  function ready(){ document.documentElement.classList.add("js"); }
-  if (!sheet || sheet.sheet) ready();
-  else ["load", "error"].forEach(function(t){ sheet.addEventListener(t, ready); });
-  setTimeout(ready, 3000); // a stalled stylesheet must not leave the page without html.js
+  document.documentElement.classList.add("js"); // the loader runs this only once app.css (if the page has one) is in
 
   document.addEventListener("click", function(e){
     if (!e.target.closest(".theme-toggle")) return;
