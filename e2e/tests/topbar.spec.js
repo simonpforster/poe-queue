@@ -391,19 +391,28 @@ test("a page whose stylesheet was too slow is reloaded, and the test says so", a
   const context = await browser.newContext();
   await context.addCookies(cookies);
   const page = await context.newPage();
-  let held = false;
+  // The first app.css request is held until the loader has given up on it.
+  let release;
+  const held = new Promise((done) => (release = done));
+  let first = true;
   await page.route("**/static/app.css*", async (route) => {
-    // The first request is held until the loader has given up on it, so the page stays without JS.
-    if (!held) {
-      held = true;
-      await page.waitForFunction(() => !document.documentElement.classList.contains("jsl"), null, { timeout: 30_000 });
+    if (first) {
+      first = false;
+      await held;
     }
-    await route.continue().catch(() => {}); // the page may be gone by then
+    await route.continue();
   });
-  await page.goto(url);
+  await page.goto(url, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => !document.documentElement.classList.contains("jsl"), null, { timeout: 30_000 });
+  await expect(page.locator("html.js")).toHaveCount(0);
+  release();
+
   await jsLoaded(page);
   const notes = test.info().annotations.filter((a) => a.type === "js-fallback");
-  expect(notes.map((n) => n.description)).toEqual([expect.stringMatching(/^app\.css fell back after \d+\.\ds, reloading \(1\/3\)$/)]);
+  expect(notes.map((n) => n.description)).toEqual([
+    expect.stringMatching(/^app\.css fell back after \d+\.\ds, reloading \(1\/3\)$/),
+  ]);
+  await page.unroute("**/static/app.css*");
   await context.close();
 });
 
