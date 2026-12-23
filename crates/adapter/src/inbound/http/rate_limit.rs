@@ -109,7 +109,8 @@ pub struct Hit(Instant);
 /// /64, so it is the prefix that counts: otherwise one host has billions of
 /// addresses to spend. A client of a dual-stack socket arrives as an IPv4
 /// address mapped into IPv6 (`::ffff:a.b.c.d`): it is keyed as that IPv4
-/// address, not lumped with every other mapped client in one /64.
+/// address, not lumped with every other mapped client in one /64. Only
+/// mapped addresses are unwrapped: NAT64 and 6to4 clients stay keyed by /64.
 #[must_use]
 pub fn rate_key(ip: IpAddr) -> String {
     match ip.to_canonical() {
