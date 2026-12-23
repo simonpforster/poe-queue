@@ -140,15 +140,36 @@ http
     if (url === "/api/trade2/data/items") {
       return json({ result: [{ id: "gem", entries: Object.keys(TRADE).map((type) => ({ type })) }] });
     }
+    // Registers a link or a query as the tracker does, answering its id.
+    const register = (asked) => {
+      const link = asked.link ?? "";
+      const id = crypto.createHash("md5").update(link || JSON.stringify(asked.query)).digest("hex");
+      const known = tracked.has(id);
+      tracked.set(id, link ? trackerPrice(link) : gemPrice(asked.query));
+      return { id, known };
+    };
     if (req.method === "POST" && url === "/api/v1/searches") {
       let body = "";
       req.on("data", (c) => (body += c));
       req.on("end", () => {
-        const asked = JSON.parse(body);
-        const link = asked.link ?? "";
-        const id = crypto.createHash("md5").update(link || JSON.stringify(asked.query)).digest("hex");
-        tracked.set(id, link ? trackerPrice(link) : gemPrice(asked.query));
+        const { id } = register(JSON.parse(body));
         json({ id, realm: "poe2", league: "E2E League", label: "x", state: "pending", refresh_interval_s: 900, latest: null, next_refresh_at: null }, 201);
+      });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/v1/searches/batch") {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        const results = (JSON.parse(body).searches ?? []).map((asked, index) => {
+          if (!asked || typeof asked !== "object" || "client" in asked || !(asked.link || asked.query)) {
+            const problem = { type: "/api/v1/docs#problem-invalid-search", title: "invalid-search", status: 400 };
+            return { index, result: "invalid", id: null, state: null, problem };
+          }
+          const { id, known } = register(asked);
+          return { index, result: known ? "existing" : "created", id, state: "pending", problem: null };
+        });
+        json({ results });
       });
       return;
     }

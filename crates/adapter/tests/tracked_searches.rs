@@ -107,3 +107,21 @@ async fn kinds_are_kept_apart() {
     assert_eq!(repo.all(SearchKind::Gem).await.unwrap(), vec![]);
     assert_eq!(repo.all(SearchKind::Link).await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn find_answers_for_the_asked_keys_of_the_asked_kind_only() {
+    let app = spawn().await;
+    let repo = SqliteTrackedSearchRepository::new(app.db.clone());
+    repo.save(SearchKind::Link, &link("a"), &id(A), now())
+        .await
+        .unwrap();
+    repo.save(SearchKind::Gem, &link("b"), &id(B), now())
+        .await
+        .unwrap();
+    let found = repo
+        .find(SearchKind::Link, &[link("a"), link("b"), link("c")])
+        .await
+        .unwrap();
+    assert_eq!(found, [(link("a"), id(A))]);
+    assert_eq!(repo.find(SearchKind::Link, &[]).await.unwrap(), []);
+}

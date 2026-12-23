@@ -35,6 +35,21 @@ pub trait TrackedSearchRepository: Send + Sync {
         &self,
         kind: SearchKind,
     ) -> Result<Vec<(SearchKey, TrackerId, Timestamp)>, RepoError>;
+    /// The tracker searches of these subjects, those that have one. A store
+    /// can answer without reading every row.
+    async fn find(
+        &self,
+        kind: SearchKind,
+        keys: &[SearchKey],
+    ) -> Result<Vec<(SearchKey, TrackerId)>, RepoError> {
+        Ok(self
+            .all(kind)
+            .await?
+            .into_iter()
+            .filter(|(k, ..)| keys.contains(k))
+            .map(|(k, id, _)| (k, id))
+            .collect())
+    }
     /// Remember the tracker search of a subject, replacing an older one.
     async fn save(
         &self,

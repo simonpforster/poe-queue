@@ -432,8 +432,20 @@ async fn a_board_load_is_a_keepalive_for_its_links_once_a_day() {
         )
         .await;
     s.app.page(&board, None).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(flushed(&s).await.len(), 1);
+    // A person who is signed in follows; theirs is the only report added.
+    let bob = s.app.register("Bob", "bob@example.test").await;
+    let code = s.app.invite_code(&s.alice, &s.group).await;
+    s.app.join(&bob, &code).await;
+    let until = Instant::now() + Duration::from_secs(5);
+    let sent = loop {
+        s.app.page(&board, Some(&bob)).await;
+        let sent = flushed(&s).await;
+        if sent.len() >= 2 || Instant::now() > until {
+            break sent;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    assert_eq!(sent.len(), 2, "{sent:?}");
 }
 
 #[tokio::test]
@@ -449,22 +461,110 @@ async fn without_a_token_and_secret_no_views_are_reported_and_charts_still_draw(
     assert_eq!(s.tracker.views().len(), 0);
 }
 
-#[tokio::test]
-async fn a_bought_entry_is_never_kept_alive_by_a_board_load() {
-    let s = setup().await;
+const SECOND_LINK: &str = "https://www.pathofexile.com/trade2/search/poe2/Standard/SecondSearchZz";
+
+/// A second link entry, registered with the tracker.
+async fn add_second(s: &Setup) {
+    let form = [("custom_name", "Second"), ("trade_link", SECOND_LINK)];
+    s.app
+        .post(
+            &format!("/groups/{}/entries", s.group),
+            Some(&s.alice),
+            Via::Fixi,
+            &form,
+        )
+        .await;
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracked_searches")
+            .fetch_one(&s.app.db)
+            .await
+            .unwrap();
+        if n >= 2 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the second link was never registered");
+}
+
+async fn purchase(s: &Setup, entry: &str) {
     let res = s
         .app
         .post(
-            &format!("/groups/{}/entries/{}/purchase", s.group, s.linked),
+            &format!("/groups/{}/entries/{entry}/purchase", s.group),
             Some(&s.alice),
             Via::Fixi,
             &[],
         )
         .await;
     assert!(res.status().is_success(), "{}", res.status());
-    s.app
-        .page(&format!("/groups/{}", s.group), Some(&s.alice))
+}
+
+#[tokio::test]
+async fn a_bought_entry_keeps_its_chart_and_is_never_kept_alive() {
+    let s = setup().await;
+    add_second(&s).await;
+    give_history(&s);
+    purchase(&s, &s.linked).await;
+    // Its chart still comes from the tracker, and looking at it is a view.
+    let html = s.app.page(&chart_url(&s, &s.linked), Some(&s.alice)).await;
+    assert!(html.contains("100 to 180"), "{html}");
+    let board = format!("/groups/{}", s.group);
+    let page = s.app.page(&board, Some(&s.alice)).await;
+    assert!(
+        page.matches("Price history").count() >= 2,
+        "both keep a link"
+    );
+    // The board's keep-alives are for the queued link alone; both come from
+    // one task, so once that one has arrived the bought one is not coming.
+    let until = Instant::now() + Duration::from_secs(5);
+    let sent = loop {
+        let sent = flushed(&s).await;
+        if sent.iter().any(|v| v["kind"] == "keepalive") || Instant::now() > until {
+            break sent;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    let kept: Vec<_> = sent.iter().filter(|v| v["kind"] == "keepalive").collect();
+    assert_eq!(kept.len(), 1, "{sent:?}");
+    assert_eq!(kept[0]["id"], StubTracker::id_of(SECOND_LINK));
+    let seen: Vec<_> = sent.iter().filter(|v| v["kind"] == "view").collect();
+    assert_eq!(seen.len(), 1, "{sent:?}");
+    assert_eq!(seen[0]["id"], StubTracker::id_of(LINK));
+}
+
+#[tokio::test]
+async fn when_the_divine_read_fails_the_chart_is_in_exalted() {
+    let s = setup().await;
+    s.tracker.set_history(
+        LINK,
+        vec![
+            bucket(30, Some(600.0), "priced"),
+            bucket(1, Some(900.0), "priced"),
+        ],
+    );
+    s.tracker.divine_goes_down();
+    let html = s.app.page(&chart_url(&s, &s.linked), Some(&s.alice)).await;
+    assert!(html.contains("600 to 900 ex, now 900"), "{html}");
+    let page = s
+        .app
+        .page(&history_url(&s, &s.linked), Some(&s.alice))
         .await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(flushed(&s).await.len(), 0);
+    assert!(page.contains("Median (ex)"), "{page}");
+}
+
+#[tokio::test]
+async fn when_only_the_exalted_read_fails_a_cheap_history_shows_in_divine() {
+    let s = setup().await;
+    s.tracker.set_history(
+        LINK,
+        vec![
+            bucket(30, Some(90.0), "priced"),
+            bucket(1, Some(150.0), "priced"),
+        ],
+    );
+    s.tracker.base_goes_down();
+    let html = s.app.page(&chart_url(&s, &s.linked), Some(&s.alice)).await;
+    assert!(html.contains("0.3 to 0.5 div, now 0.5"), "{html}");
 }

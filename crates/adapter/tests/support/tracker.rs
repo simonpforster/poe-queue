@@ -24,6 +24,10 @@ struct State_ {
     unknown: Vec<String>,
     divine_rate: f64,
     down: bool,
+    /// Answer 503 to `unit=divine` reads only.
+    divine_down: bool,
+    /// Answer 503 to `unit=base` reads only.
+    base_down: bool,
     views: Vec<Value>,
     history_queries: Vec<HashMap<String, String>>,
     view_tokens: Vec<Option<String>>,
@@ -121,6 +125,16 @@ impl StubTracker {
         self.state.lock().unwrap().down = true;
     }
 
+    /// Answer 503 to the divine reads only.
+    pub fn divine_goes_down(&self) {
+        self.state.lock().unwrap().divine_down = true;
+    }
+
+    /// Answer 503 to the exalted reads only.
+    pub fn base_goes_down(&self) {
+        self.state.lock().unwrap().base_down = true;
+    }
+
     /// Everything sent to `POST /views`, item by item.
     pub fn views(&self) -> Vec<Value> {
         self.state.lock().unwrap().views.clone()
@@ -145,6 +159,12 @@ async fn history(
     let mut s = s.lock().unwrap();
     s.history_queries.push(q.clone());
     if s.down {
+        return problem(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    }
+    if s.divine_down && q.get("unit").is_some_and(|u| u == "divine") {
+        return problem(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    }
+    if s.base_down && q.get("unit").is_none_or(|u| u == "base") {
         return problem(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
     }
     if s.unknown.contains(&id) {

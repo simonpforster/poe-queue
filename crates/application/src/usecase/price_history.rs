@@ -22,7 +22,7 @@ use crate::port::inbound::queue::QueueServiceError;
 use crate::port::outbound::group_repo::GroupRepository;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
-use crate::port::outbound::tracked_search_repo::{SearchKind, TrackedSearchRepository};
+use crate::port::outbound::tracked_search_repo::{SearchKey, SearchKind, TrackedSearchRepository};
 use crate::port::outbound::tracker::{
     History, HistoryPoint, PriceTracker, PriceUnit, Resolution, TrackedOutcome, TrackerError,
     TrackerId,
@@ -132,29 +132,26 @@ impl PriceHistoryUseCase {
         range: HistoryRange,
         at: Timestamp,
     ) -> Result<(History, PriceUnit), TrackerError> {
-        // A divine read that fails still leaves the exalted one to try.
-        if let Ok(divine) = self.read(tracker, id, range, PriceUnit::Divine, at).await {
-            let worth_one = divine
-                .points
-                .iter()
-                .rev()
-                .find_map(|p| p.median.filter(|m| valid(*m)))
-                .is_some_and(|m| m >= 1.0);
-            if worth_one {
-                return Ok((divine, PriceUnit::Divine));
-            }
+        // Whichever read fails, the other still shows the history.
+        let divine = self.read(tracker, id, range, PriceUnit::Divine, at).await;
+        if let Ok(h) = &divine
+            && worth_a_divine(h)
+        {
+            return Ok((divine?, PriceUnit::Divine));
         }
-        let base = self.read(tracker, id, range, PriceUnit::Base, at).await?;
-        Ok((base, PriceUnit::Base))
+        match self.read(tracker, id, range, PriceUnit::Base, at).await {
+            Ok(base) => Ok((base, PriceUnit::Base)),
+            Err(e) => divine.map(|h| (h, PriceUnit::Divine)).map_err(|_| e),
+        }
     }
 
-    async fn tracker_id(&self, link: &TradeSearchLink) -> Option<TrackerId> {
-        let key = link_key(link);
-        match self.searches.all(SearchKind::Link).await {
-            Ok(all) => all
-                .into_iter()
-                .find(|(k, ..)| *k == key)
-                .map(|(_, id, _)| id),
+    async fn tracker_id(&self, key: &SearchKey) -> Option<TrackerId> {
+        match self
+            .searches
+            .find(SearchKind::Link, std::slice::from_ref(key))
+            .await
+        {
+            Ok(found) => found.into_iter().next().map(|(_, id)| id),
             Err(e) => {
                 tracing::warn!(error = %e, "could not look up the tracked search");
                 None
@@ -163,14 +160,25 @@ impl PriceHistoryUseCase {
     }
 }
 
+/// Whether the newest price is worth a divine or more.
+fn worth_a_divine(history: &History) -> bool {
+    history
+        .points
+        .iter()
+        .rev()
+        .find_map(|p| p.median.filter(|m| valid(*m)))
+        .is_some_and(|m| m >= 1.0)
+}
+
 /// The prices the chart draws; an absurd one is no price.
 fn valid(m: f64) -> bool {
     m > 0.0 && m <= MOST_SHOWN_EXALTED
 }
 
 /// The change from the newest bucket to the last priced one at least `window`
-/// before `at`. Only for a newest bucket that is priced and within `window`
-/// of `at`, so an old price isn't called a day's change.
+/// before `at`, and no more than twice `window`: a price older than that says
+/// nothing of this window. Only for a newest bucket that is priced and within
+/// `window` of `at`, so an old price isn't called a day's change.
 fn change_over(points: &[HistoryPoint], window: Duration, at: Timestamp) -> Option<f64> {
     let last = points.last()?;
     let latest = last.median.filter(|m| valid(*m))?;
@@ -180,7 +188,8 @@ fn change_over(points: &[HistoryPoint], window: Duration, at: Timestamp) -> Opti
     let before = points
         .iter()
         .rev()
-        .find(|p| p.at <= at - window && p.median.is_some_and(valid))?
+        .find(|p| p.at <= at - window && p.median.is_some_and(valid))
+        .filter(|p| p.at > at - window * 2)?
         .median?;
     Some((latest - before) / before)
 }
@@ -253,14 +262,15 @@ impl ViewPriceHistory for PriceHistoryUseCase {
             shown.note = Some(HistoryNote::NoTracker);
             return Ok(shown);
         };
-        let Some(id) = self.tracker_id(&link).await else {
+        let key = link_key(&link);
+        let Some(id) = self.tracker_id(&key).await else {
             shown.note = Some(HistoryNote::NotTracked);
             return Ok(shown);
         };
         // Someone looking at the history is demand for the search; queued
         // here, sent by the flush job, only after the access check.
         if let (Some(user), Some(views)) = (viewer, &self.views) {
-            views.viewed(user, &id);
+            views.viewed(user, &key, &id);
         }
         let at = now();
         match self
@@ -337,6 +347,12 @@ mod tests {
         ];
         assert_eq!(change_over(&sold_out, Duration::hours(24), now()), None);
         assert_eq!(change_over(&[], Duration::hours(24), now()), None);
+    }
+
+    #[test]
+    fn a_base_price_far_older_than_the_window_is_no_base() {
+        let points = [priced(100, 80.0), priced(0, 150.0)];
+        assert_eq!(change_over(&points, Duration::hours(24), now()), None);
     }
 
     #[test]
