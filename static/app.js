@@ -38,6 +38,21 @@
       cfg.drop = 0;
       cfg.transition = null;
     }
+    // Chrome aborts slow view transitions and fixi then skips fx:swapped; wait for the update instead.
+    var start = cfg.transition;
+    if (start) cfg.transition = function(update){
+      var vt;
+      var finished = new Promise(function(done, fail){
+        vt = start(function(){
+          var out;
+          try { out = Promise.resolve(update()); } catch (err) { out = Promise.reject(err); }
+          out.then(done, fail);
+          return out;
+        });
+      });
+      [vt.ready, vt.finished, vt.updateCallbackDone].forEach(function(p){ p.catch(function(){}); });
+      return { finished: finished };
+    };
   });
 
   // Errors that aren't HTML fragments (a lost session, a deleted group, a
