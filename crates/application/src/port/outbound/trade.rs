@@ -102,3 +102,9 @@ pub trait TradeSearch: Send + Sync {
     /// without asking the site. `None` when it doesn't say.
     fn link_category(&self, link: &TradeSearchLink) -> Option<ItemCategory>;
 }
+
+/// The kind of item a saved search looks for, read from the link itself
+/// without asking the site. `None` when it doesn't say.
+pub trait LinkCategories: Send + Sync {
+    fn category(&self, link: &TradeSearchLink) -> Option<ItemCategory>;
+}

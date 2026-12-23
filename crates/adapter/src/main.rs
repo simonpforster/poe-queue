@@ -60,12 +60,11 @@ async fn main() {
     jobs::spawn_price_refresh(
         app.items.clone(),
         app.crafting.clone(),
-        app.trade_site.clone(),
         app.icons.clone(),
         refresh_every,
     );
-    if config.tracker.url.is_some() {
-        jobs::spawn_tracker_sync(app.trade_links.clone(), config.tracker.sync_interval);
+    if let Some(links) = &app.trade_links {
+        jobs::spawn_tracker_sync(links.clone(), config.tracker.sync_interval);
     }
     jobs::spawn_rate_limit_sweep(app.limits.clone());
     let session_cleanup = jobs::spawn_session_cleanup(

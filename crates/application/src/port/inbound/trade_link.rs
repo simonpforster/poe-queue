@@ -1,8 +1,7 @@
-//! Prices of queue entries' trade links (ADR 0012).
+//! Prices of queue entries' trade links, from poe-trade-tracker (ADR 0018).
 
 use async_trait::async_trait;
 use poe_queue_domain::item::category::ItemCategory;
-use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
 use poe_queue_domain::time::Timestamp;
 
@@ -17,8 +16,14 @@ pub enum TradeLinkServiceError {
 pub enum TradeLinkProblem {
     /// The link isn't a `PoE2` trade site search, so nothing can be searched.
     NotASearch,
-    /// Not searched yet (or the last attempt failed and will be retried).
+    /// The tracker has no price for it yet.
     NotSearched,
+    /// The tracker stopped refreshing it for want of interest.
+    Dormant,
+    /// The tracker has ended the search.
+    Ended,
+    /// The tracker can't be reached, or its price is too old or not in exalted.
+    TrackerUnavailable,
     /// The trade site can't run the search any more.
     Expired,
     /// The search has no instant buyout listings.
@@ -27,7 +32,7 @@ pub enum TradeLinkProblem {
     NoRates { league: League },
 }
 
-/// A trade link's price, from cached searches only.
+/// A trade link's price, as the tracker last said.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TradeLinkPrice {
     /// The league in the link; `None` when it isn't a trade search.
@@ -37,20 +42,16 @@ pub struct TradeLinkPrice {
     /// Instant buyout listings matching the search.
     pub listings: u32,
     pub fetched_at: Option<Timestamp>,
-    /// The item's image, from the cached search.
-    pub icon: Option<ItemIcon>,
     /// The kind of item the search looks for, when the link says.
     pub category: Option<ItemCategory>,
-    /// The unique's name, when the search lists a unique item.
-    pub unique_name: Option<String>,
     /// Set exactly when `exalted` is `None`.
     pub problem: Option<TradeLinkProblem>,
 }
 
 #[async_trait]
 pub trait PriceTradeLinks: Send + Sync {
-    /// The cached prices of trade links, in order, in one query. Never
-    /// searches, so pages that re-render on every change can call it.
+    /// The prices of trade links, in order, as last read from the tracker.
+    /// Never calls it, so pages that re-render on every change can use it.
     async fn cached_many(
         &self,
         links: &[&str],
@@ -59,11 +60,11 @@ pub trait PriceTradeLinks: Send + Sync {
 
 #[async_trait]
 pub trait RefreshTradeLinkPrices: Send + Sync {
-    /// Search one link if it is a trade search whose cached price is stale;
-    /// announces new prices so live queues update. Returns whether it searched.
+    /// Register one link with the tracker if it is a trade search it doesn't
+    /// have yet; announces new prices so live queues update.
     async fn refresh_one(&self, link: &str) -> Result<bool, TradeLinkServiceError>;
-    /// Refresh stale trade links of open (queued or staged) entries, one at
-    /// a time, stopping at the rate limit. Returns how many it searched.
+    /// Register the links of open (queued or staged) entries and read their
+    /// prices. Returns how many links it registered.
     async fn refresh_queued(&self) -> Result<usize, TradeLinkServiceError>;
 }
 

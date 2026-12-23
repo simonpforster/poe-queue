@@ -209,6 +209,9 @@ fn trade_note(p: &TradeLinkPrice) -> Option<String> {
     Some(match p.problem.as_ref()? {
         TradeLinkProblem::NotASearch => "not a trade site search, so not priced".to_string(),
         TradeLinkProblem::NotSearched => "price pending".to_string(),
+        TradeLinkProblem::Dormant => "price paused: nobody has looked at it lately".to_string(),
+        TradeLinkProblem::Ended => "search ended on the tracker: no price".to_string(),
+        TradeLinkProblem::TrackerUnavailable => "tracker unavailable: no price".to_string(),
         TradeLinkProblem::Expired => "search expired or unreadable: no price".to_string(),
         TradeLinkProblem::NoListings => "no instant buyout listings".to_string(),
         TradeLinkProblem::NoRates { league } => {
@@ -223,7 +226,9 @@ fn spawn_link_lookup(state: &AppState, link: Option<&str>) {
     let Some(link) = link.map(str::trim).filter(|l| !l.is_empty()) else {
         return;
     };
-    let (links, link) = (state.trade_links.clone(), link.to_string());
+    let (Some(links), link) = (state.trade_links.clone(), link.to_string()) else {
+        return;
+    };
     tokio::spawn(async move {
         if let Err(e) = links.refresh_one(&link).await {
             tracing::warn!(error = %e, "trade link lookup failed");

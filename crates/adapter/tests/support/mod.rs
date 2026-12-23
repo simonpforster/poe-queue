@@ -59,9 +59,9 @@ pub async fn spawn_with(configure: impl FnOnce(&mut AppConfig)) -> TestApp {
     configure(&mut config);
     let pool = connect_database(dir.path().join("test.db")).await.unwrap();
     let app = build_app(&config, pool.clone()).await.unwrap();
-    if config.tracker.url.is_some() {
+    if let Some(links) = &app.trade_links {
         poe_queue_adapter::inbound::jobs::spawn_tracker_sync(
-            app.trade_links.clone(),
+            links.clone(),
             config.tracker.sync_interval,
         );
     }

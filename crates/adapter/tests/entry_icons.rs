@@ -2,11 +2,6 @@
 
 mod support;
 
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use poe_queue_adapter::outbound::persistence::item_repo::SqliteItemRepository;
 use poe_queue_adapter::outbound::persistence::queue_repo::SqliteQueueRepository;
 use poe_queue_application::port::inbound::entry_icon::KeepEntryIcons;
@@ -17,9 +12,7 @@ use poe_queue_domain::league::League;
 use reqwest::StatusCode;
 use reqwest::header::CACHE_CONTROL;
 use serde_json::json;
-use support::{
-    Market, TestApp, User, Via, between, content_type, serve, spawn, spawn_with, trade_link,
-};
+use support::{TestApp, User, Via, between, content_type, spawn, spawn_with, trade_link};
 
 const CDN: &str = "https://web.poecdn.com/gen/image";
 
@@ -101,112 +94,6 @@ async fn member(app: &TestApp) -> (User, String) {
     let alice = app.register("Alice", "alice@example.test").await;
     let group = app.create_group(&alice, "Raid").await;
     (alice, group)
-}
-
-async fn trade_site(market: Arc<Mutex<Market>>) -> String {
-    let search = move || {
-        let market = *market.lock().unwrap();
-        async move {
-            match market {
-                Market::Selling => (
-                    StatusCode::OK,
-                    Json(json!({ "id": "s", "total": 1, "result": ["a"] })),
-                ),
-                Market::SoldOut => (
-                    StatusCode::OK,
-                    Json(json!({ "id": "s", "total": 0, "result": [] })),
-                ),
-                Market::Rejecting => (StatusCode::BAD_REQUEST, Json(json!({}))),
-            }
-        }
-    };
-    let fetch = || async {
-        Json(json!({ "result": [{
-            "listing": { "price": { "amount": 5, "currency": "exalted" } },
-            "item": { "icon": format!("{CDN}/Listed.png"), "rarity": "Rare" },
-        }]}))
-    };
-    let router = Router::new()
-        .route("/api/trade2/search/poe2/{league}", post(search))
-        .route("/api/trade2/fetch/{ids}", get(fetch));
-    serve(router).await
-}
-
-/// Wait for the background search to store `outcome`, then make it stale.
-async fn searched(app: &TestApp, outcome: &str) {
-    for _ in 0..100 {
-        let done = sqlx::query(
-            "UPDATE trade_link_prices SET fetched_at = '2020-01-01T00:00:00Z'
-             WHERE outcome = ? AND fetched_at > '2021'",
-        )
-        .bind(outcome)
-        .execute(&app.db)
-        .await
-        .unwrap();
-        if done.rows_affected() > 0 {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("no {outcome} search within 10s");
-}
-
-/// The stored image, once the lookup that finds it has finished.
-async fn stored_icon(app: &TestApp) -> Option<String> {
-    for _ in 0..30 {
-        let icon: Option<String> = sqlx::query_scalar("SELECT icon_url FROM queue_items")
-            .fetch_one(&app.db)
-            .await
-            .unwrap();
-        if icon.is_some() {
-            return icon;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    None
-}
-
-#[tokio::test]
-async fn an_image_survives_sold_out_and_expired_searches_and_losing_the_link() {
-    let market = Arc::new(Mutex::new(Market::Selling));
-    let trade_url = trade_site(market.clone()).await;
-    let app = spawn_with(|c| c.trade.url = trade_url).await;
-    let (alice, group) = member(&app).await;
-    app.add_entry(&alice, &group, "Doom Loop", false).await;
-    let url = edit_url(&app, &group).await;
-    let link = trade_link(&json!({ "type": "Sapphire Ring" }));
-
-    let board = edit(&app, &alice, &url, "Doom Loop", &link).await;
-    assert_picture(&board, "Doom Loop", "#ring");
-    // NoRates: no currency prices are seeded, but the listing has an image.
-    searched(&app, "no_rates").await;
-    assert_eq!(
-        stored_icon(&app).await,
-        Some(format!("{CDN}/Listed.png")),
-        "the search stores its image on the entry"
-    );
-
-    for (now, outcome) in [
-        (Market::SoldOut, "no_listings"),
-        (Market::Rejecting, "expired"),
-    ] {
-        *market.lock().unwrap() = now;
-        edit(&app, &alice, &url, "Doom Loop", &link).await;
-        searched(&app, outcome).await;
-        let board = app.page(&format!("/groups/{group}"), Some(&alice)).await;
-        assert_picture(&board, "Doom Loop", "Listed");
-        let cached: Option<String> = sqlx::query_scalar("SELECT icon_url FROM trade_link_prices")
-            .fetch_one(&app.db)
-            .await
-            .unwrap();
-        assert!(
-            cached.is_some(),
-            "the {outcome} search kept the cached image"
-        );
-    }
-
-    let board = edit(&app, &alice, &url, "Doom Loop", "").await;
-    assert_picture(&board, "Doom Loop", "Listed");
 }
 
 #[tokio::test]
@@ -325,7 +212,8 @@ async fn the_catalogue_keeps_icons_and_only_accepts_the_image_server() {
 
 #[tokio::test]
 async fn entries_without_an_image_show_their_category_or_a_placeholder() {
-    let app = spawn().await;
+    // Nothing listens at the tracker: a link still tells its category.
+    let app = spawn_with(|c| c.tracker.url = Some("http://127.0.0.1:9".into())).await;
     let (alice, group) = member(&app).await;
     for (name, want) in [
         ("Boots 35 ms", "#boots"),

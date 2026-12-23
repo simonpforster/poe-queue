@@ -1,12 +1,14 @@
 // A stand-in for the PoE2 Scout API, so browser tests don't depend on the live
 // service: a few leagues and a fixed catalogue.
 // It also stands in for the trade site's search API (ADR 0011), with fixed
-// listings of a few 21/20 gems, and runs searches saved behind trade links
-// (ADR 0012): the app decodes the query from the link's search id and sends
-// it here, and like the real site this stub has no saved-search lookup.
+// listings of a few 21/20 gems, and for poe-trade-tracker (ADR 0018): a link
+// is registered by its search id, which holds the query, and priced from the
+// listings in LINKS.
 // Items and listings carry icons on the game's image server, as real ones do;
 // the browser tests answer those image requests themselves (item-images.js).
+const crypto = require("crypto");
 const http = require("http");
+const zlib = require("zlib");
 
 const PORT = Number(process.env.PORT || 20001);
 // The running challenge league pair, then the permanent leagues.
@@ -58,13 +60,33 @@ const LINKS = {
   "Ruby Ring": [[1, "divine", false]],
   "Heavy Belt": [[300, "divine", true]],
 };
-// The unique each link search lists, by item type; others list rares.
-const UNIQUES = { "Heavy Belt": "Headhunter" };
 // A listed item's image, on the game's image server like the real site's.
 const listingIcon = (type) => `https://web.poecdn.com/gen/image/${encodeURIComponent(type)}.png`;
-// Item type and listings of each link search run, by search id, for the
-// fetch endpoint.
-const linkSearches = new Map();
+// What the tracker last said about each link search it was given, by its id.
+const tracked = new Map();
+
+/** The tracker's answer for a link: the median of the 5 cheapest instant buyout listings, in exalted. */
+function trackerPrice(link) {
+  const id = link.split("/").pop();
+  let query;
+  try {
+    query = JSON.parse(zlib.gunzipSync(Buffer.from(id, "base64url")).toString());
+  } catch {
+    query = null;
+  }
+  const base = { taken_at: Math.floor(Date.now() / 1000), currency: "exalted", cheapest: null, median: null, total: 0 };
+  if (!query || query.type === "Removed Item" || !(query.type in LINKS)) {
+    return { ...base, outcome: "expired" };
+  }
+  const rate = { divine: 300, exalted: 1 };
+  const asks = LINKS[query.type]
+    .filter(([, , buyout]) => buyout)
+    .map(([amount, cur]) => amount * rate[cur])
+    .sort((a, b) => a - b);
+  if (asks.length === 0) return { ...base, outcome: "no_listings" };
+  const five = asks.slice(0, 5);
+  return { ...base, outcome: "priced", median: five[Math.floor(five.length / 2)], cheapest: five[0], total: asks.length };
+}
 const RATE_LIMIT = {
   "x-rate-limit-rules": "Ip",
   "x-rate-limit-ip": "100:10:60",
@@ -95,17 +117,6 @@ http
       req.on("data", (c) => (body += c));
       req.on("end", () => {
         const { query } = JSON.parse(body);
-        if (query.type in LINKS) {
-          const instant = query.status?.option === "securable";
-          const listings = LINKS[query.type].filter(([, , buyout]) => buyout || !instant);
-          const id = `link~${linkSearches.size}`;
-          linkSearches.set(id, { type: query.type, listings });
-          return json({ id, total: listings.length, result: listings.map((_, i) => `${id}-${i}`) });
-        }
-        // A query the site can't run any more, e.g. an unknown stat.
-        if (query.type === "Removed Item") {
-          return json({ error: { code: 2, message: "Invalid query" } }, 400);
-        }
         const gem = query.type;
         const listings = TRADE[gem];
         if (!listings) return json({ error: { code: 2, message: "Unknown item base type" } }, 400);
@@ -118,14 +129,29 @@ http
       return json({
         result: fetched.split(",").map((id) => {
           const [search, i] = [id.slice(0, id.lastIndexOf("-")), Number(id.slice(id.lastIndexOf("-") + 1))];
-          const link = linkSearches.get(search);
-          const type = link?.type ?? search;
-          const [amount, currency] = (link?.listings ?? TRADE[search])[i];
-          const item = link
-            ? { rarity: UNIQUES[type] ? "Unique" : "Rare", name: UNIQUES[type] ?? "Doom Loop", typeLine: type }
-            : { rarity: "Gem", name: "", typeLine: type, properties: [] };
-          return { id, listing: { price: { type: "~b/o", amount, currency } }, item: { ...item, icon: listingIcon(type) } };
+          const [amount, currency] = TRADE[search][i];
+          const item = { rarity: "Gem", name: "", typeLine: search, properties: [] };
+          return { id, listing: { price: { type: "~b/o", amount, currency } }, item: { ...item, icon: listingIcon(search) } };
         }),
+      });
+    }
+    if (req.method === "POST" && url === "/api/v1/searches") {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        const link = JSON.parse(body).link ?? "";
+        const id = crypto.createHash("md5").update(link).digest("hex");
+        tracked.set(id, trackerPrice(link));
+        json({ id, realm: "poe2", league: "E2E League", label: "x", state: "pending", refresh_interval_s: 900, latest: null, next_refresh_at: null }, 201);
+      });
+      return;
+    }
+    if (url === "/api/v1/latest") {
+      const ids = (new URL(req.url, "http://x").searchParams.get("ids") ?? "").split(",");
+      const found = ids.filter((id) => tracked.has(id));
+      return json({
+        items: found.map((id) => ({ id, state: "active", currency: "exalted", latest: tracked.get(id) })),
+        not_found: ids.filter((id) => !tracked.has(id)),
       });
     }
     if (url === "/poe2/Leagues") return json(LEAGUES);

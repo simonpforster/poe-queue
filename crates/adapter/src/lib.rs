@@ -30,7 +30,6 @@ use poe_queue_application::usecase::league::LeagueUseCase;
 use poe_queue_application::usecase::price_history::PriceHistoryUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
 use poe_queue_application::usecase::tracked_link::TrackedLinkPrices;
-use poe_queue_application::usecase::trade_link::{RefreshPolicy, TradeLinkPriceUseCase};
 
 use crate::config::AppConfig;
 use crate::inbound::http::middleware::security_headers;
@@ -44,7 +43,6 @@ use crate::outbound::persistence::league_repo::SqliteLeagueRepository;
 use crate::outbound::persistence::price_history_repo::SqlitePriceHistoryRepository;
 use crate::outbound::persistence::queue_repo::SqliteQueueRepository;
 use crate::outbound::persistence::tracked_search_repo::SqliteTrackedSearchRepository;
-use crate::outbound::persistence::trade_link_price_repo::SqliteTradeLinkPriceRepository;
 use crate::outbound::persistence::user_repo::SqliteUserRepository;
 use crate::outbound::pricing::poe2scout::Poe2ScoutClient;
 use crate::outbound::realtime::GroupBroadcaster;
@@ -86,9 +84,7 @@ pub struct App {
     pub crafting: Arc<GemCraftUseCase>,
     /// Prices trade links: from the tracker when `TRACKER_URL` is set,
     /// else (and for what it can't take) from the trade site.
-    pub trade_links: Arc<dyn LinkPrices>,
-    /// The trade site's own sweep of open links, run by the price job.
-    pub trade_site: Arc<TradeLinkPriceUseCase>,
+    pub trade_links: Option<Arc<dyn LinkPrices>>,
     pub icons: Arc<EntryIconUseCase>,
     pub limits: Arc<AuthLimits>,
     pub sessions: SqliteStore,
@@ -189,64 +185,37 @@ async fn prepare_leagues(items: &ItemUseCase) {
     }
 }
 
-fn refresh_policy(config: &AppConfig) -> RefreshPolicy {
-    RefreshPolicy {
-        cache_for: domain_duration(config.trade.cache_ttl),
-        sweep_limit: config.trade.refresh_limit,
-    }
-}
-
 /// The price history store and the charts read from it (ADR 0016).
-fn price_history(
-    out: &Outbound,
-    pool: &SqlitePool,
-) -> (Arc<SqlitePriceHistoryRepository>, Arc<PriceHistoryUseCase>) {
-    let repo = Arc::new(SqlitePriceHistoryRepository::new(pool.clone()));
-    let use_case = Arc::new(PriceHistoryUseCase::new(
+fn price_history(out: &Outbound, pool: &SqlitePool) -> Arc<PriceHistoryUseCase> {
+    Arc::new(PriceHistoryUseCase::new(
         out.group_repo.clone(),
         out.queue_repo.clone(),
         out.item_repo.clone(),
-        repo.clone(),
-    ));
-    (repo, use_case)
+        Arc::new(SqlitePriceHistoryRepository::new(pool.clone())),
+    ))
 }
 
-type LinkPriceParts = (
-    Arc<SqliteTradeLinkPriceRepository>,
-    Arc<SqlitePriceHistoryRepository>,
-);
-
-/// The trade site's link prices, and what the boards use: the tracker's laid
-/// over them when `TRACKER_URL` is set (ADR 0018), else the same.
+/// Trade link prices, from the tracker only (ADR 0018). Without `TRACKER_URL`
+/// links stay unpriced.
 fn trade_links(
     config: &AppConfig,
     pool: &SqlitePool,
     out: &Outbound,
     events: &Arc<GroupBroadcaster>,
-    (prices, history): LinkPriceParts,
-) -> Result<(Arc<TradeLinkPriceUseCase>, Arc<dyn LinkPrices>), BuildError> {
-    let site = Arc::new(TradeLinkPriceUseCase::new(
-        out.item_repo.clone(),
-        prices,
-        history,
-        out.trade.clone(),
-        out.queue_repo.clone(),
-        events.clone(),
-        refresh_policy(config),
-    ));
+) -> Result<Option<Arc<dyn LinkPrices>>, BuildError> {
     let Some(url) = &config.tracker.url else {
-        return Ok((site.clone(), site));
+        tracing::warn!("TRACKER_URL is not set: trade links are not priced");
+        return Ok(None);
     };
-    let tracked = Arc::new(TrackedLinkPrices::new(
+    Ok(Some(Arc::new(TrackedLinkPrices::new(
         Arc::new(HttpPriceTracker::new(url, config.tracker.token.as_deref())?),
         Arc::new(SqliteTrackedSearchRepository::new(pool.clone())),
         out.queue_repo.clone(),
         events.clone(),
-        site.clone(),
+        out.trade.clone(),
         config.trade.refresh_limit,
         domain_duration(config.tracker.sync_interval) * 3,
-    ));
-    Ok((site, tracked))
+    ))))
 }
 
 /// Composition root: wire every port to its adapter and build the router.
@@ -260,12 +229,10 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
     let session_layer = session_layer(config, &session_store).await?;
 
     let out = Outbound::new(config, &pool)?;
-    let (history_repo, price_history_use_case) = price_history(&out, &pool);
+    let price_history_use_case = price_history(&out, &pool);
     let password_hasher = Arc::new(Argon2PasswordHasher::new());
     let events = Arc::new(GroupBroadcaster::new());
-    let link_price_repo = Arc::new(SqliteTradeLinkPriceRepository::new(pool.clone()));
-    let prices = (link_price_repo.clone(), history_repo.clone());
-    let (trade_site, trade_links) = trade_links(config, &pool, &out, &events, prices)?;
+    let trade_links = trade_links(config, &pool, &out, &events)?;
 
     // Wire use cases
     let auth_use_case = Arc::new(AuthUseCase::new(out.user_repo.clone(), password_hasher));
@@ -294,7 +261,6 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
         out.queue_repo.clone(),
         out.item_repo.clone(),
         gem_price_repo.clone(),
-        link_price_repo.clone(),
         events.clone(),
     ));
     let crafting_use_case = Arc::new(GemCraftUseCase::new(
@@ -306,20 +272,21 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
         domain_duration(config.trade.cache_ttl),
         config.trade.refresh_limit,
     ));
-    let queue_use_case = Arc::new(
-        QueueUseCase::new(
-            out.group_repo,
-            out.queue_repo,
-            out.item_repo,
-            out.user_repo,
-            out.audit_repo,
-            events.clone(),
-            stale_after,
-        )
-        .with_gem_craft(crafting_use_case.clone())
-        .with_trade_links(trade_links.clone())
-        .with_icons(icon_use_case.clone()),
-    );
+    let queue_use_case = QueueUseCase::new(
+        out.group_repo,
+        out.queue_repo,
+        out.item_repo,
+        out.user_repo,
+        out.audit_repo,
+        events.clone(),
+        stale_after,
+    )
+    .with_gem_craft(crafting_use_case.clone())
+    .with_icons(icon_use_case.clone());
+    let queue_use_case = Arc::new(match &trade_links {
+        Some(links) => queue_use_case.with_trade_links(links.clone()),
+        None => queue_use_case,
+    });
 
     prepare_leagues(&item_use_case).await;
 
@@ -349,7 +316,6 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
         items: item_use_case,
         crafting: crafting_use_case,
         trade_links,
-        trade_site,
         icons: icon_use_case,
         limits,
         sessions: session_store,

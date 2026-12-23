@@ -17,7 +17,6 @@ use poe_queue_domain::queue::aggregate::GroupQueue;
 use poe_queue_domain::queue::entity::{QueueItem, QueueItemRecord};
 use poe_queue_domain::queue::value::{Destination, EntryDetails, QueueItemId, QueueStatus};
 use poe_queue_domain::time::Timestamp;
-use poe_queue_domain::trade::TradeSearchLink;
 use poe_queue_domain::user::entity::User;
 use poe_queue_domain::user::value::UserId;
 
@@ -27,14 +26,10 @@ use crate::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
 use crate::port::outbound::group_repo::GroupRepository;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::league_repo::{KnownLeague, LeagueRepository};
-use crate::port::outbound::price_history_repo::{PriceHistoryRepository, PricePoint, SeriesKey};
 use crate::port::outbound::pricing::{
     ExternalLeague, ExternalPricedItem, PricingError, PricingService,
 };
 use crate::port::outbound::queue_repo::QueueRepository;
-use crate::port::outbound::trade_link_price_repo::{
-    TradeLinkPriceRecord, TradeLinkPriceRepository,
-};
 use crate::port::outbound::user_repo::UserRepository;
 
 /// Counts repository calls, one per method call, which is about one query
@@ -673,88 +668,6 @@ impl GemPriceRepository for MemGemPrices {
             .unwrap()
             .retain(|_, r| r.known || r.fetched_at >= cutoff);
         Ok(())
-    }
-}
-
-#[derive(Default)]
-pub struct MemLinkPrices {
-    pub records: Mutex<HashMap<TradeSearchLink, TradeLinkPriceRecord>>,
-    pub calls: Calls,
-    /// Runs as a save starts, to see what else has happened by then.
-    pub before_save: Mutex<Option<Box<dyn Fn() + Send>>>,
-}
-
-#[async_trait]
-impl TradeLinkPriceRepository for MemLinkPrices {
-    async fn find(
-        &self,
-        link: &TradeSearchLink,
-    ) -> Result<Option<TradeLinkPriceRecord>, RepoError> {
-        self.calls.hit();
-        Ok(self.records.lock().unwrap().get(link).cloned())
-    }
-    async fn find_many(
-        &self,
-        links: &[TradeSearchLink],
-    ) -> Result<HashMap<TradeSearchLink, TradeLinkPriceRecord>, RepoError> {
-        self.calls.hit();
-        let records = self.records.lock().unwrap();
-        Ok(links
-            .iter()
-            .filter_map(|l| Some((l.clone(), records.get(l)?.clone())))
-            .collect())
-    }
-    async fn save(&self, r: &TradeLinkPriceRecord) -> Result<(), RepoError> {
-        self.calls.hit();
-        if let Some(hook) = &*self.before_save.lock().unwrap() {
-            hook();
-        }
-        self.records
-            .lock()
-            .unwrap()
-            .insert(r.link.clone(), r.clone());
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-pub struct MemPriceHistory {
-    pub points: Mutex<Vec<PricePoint>>,
-}
-
-#[async_trait]
-impl PriceHistoryRepository for MemPriceHistory {
-    async fn record(&self, point: &PricePoint) -> Result<(), RepoError> {
-        let mut points = self.points.lock().unwrap();
-        let taken = |p: &PricePoint| p.series == point.series && p.recorded_at == point.recorded_at;
-        if !points.iter().any(taken) {
-            points.push(point.clone());
-        }
-        Ok(())
-    }
-    async fn latest(&self, key: &SeriesKey) -> Result<Option<PricePoint>, RepoError> {
-        let points = self.points.lock().unwrap();
-        Ok(points
-            .iter()
-            .filter(|p| &p.series == key)
-            .max_by_key(|p| p.recorded_at)
-            .cloned())
-    }
-    async fn series(
-        &self,
-        key: &SeriesKey,
-        since: Timestamp,
-    ) -> Result<Vec<PricePoint>, RepoError> {
-        let mut points: Vec<PricePoint> = self
-            .points
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|p| &p.series == key && p.recorded_at >= since)
-            .cloned()
-            .collect();
-        points.sort_by_key(|p| p.recorded_at);
-        Ok(points)
     }
 }
 

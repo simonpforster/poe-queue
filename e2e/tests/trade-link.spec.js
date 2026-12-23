@@ -1,7 +1,7 @@
-// Entries priced from their trade link (ADR 0012): the median of the 5
-// cheapest instant buyout listings of the linked search, counted in the
-// queue total, and a clear note for links that give no price. Listings come
-// from the stub (stub-pricing.js).
+// Entries priced from their trade link by poe-trade-tracker (ADR 0018): the
+// median of the 5 cheapest instant buyout listings of the linked search,
+// counted in the queue total, and a clear note for links that give no price.
+// The stub (stub-pricing.js) stands in for the tracker.
 const zlib = require("zlib");
 const { test, expect } = require("@playwright/test");
 const { jsLoaded } = require("../js-loaded");
@@ -62,23 +62,14 @@ test("an entry with a trade link is priced from its instant buyout listings", as
     "Sapphire Ring (ES)",
     tradeLink({ status: { option: "any" }, type: "Sapphire Ring" }),
   );
-  // The search runs in the background; the live board updates when it lands.
+  // The tracker is asked in the background; the live board updates when it answers.
   await expect(ring.locator(".price").first()).toHaveText(/^\s*2\s*$/);
   await expect(ring.locator(".price img").first()).toHaveAttribute("alt", "divine");
   await expect(ring.locator(".price").first()).toHaveAttribute("title", /instant buyout listings/);
+  await expect(ring.locator("svg.item-icon use")).toHaveAttribute("href", /#ring$/);
   await ring.hover();
   await expect(ring.getByRole("link", { name: /trade/ })).toBeVisible();
   await expect(page.locator(".board-bar")).toContainText("Total 2");
-
-  // The card draws its price history (ADR 0016) once it has been hovered for
-  // a moment; each search left a point behind. A live update that replaces
-  // the board starts over, so retry from outside the tile.
-  await expect(async () => {
-    await page.mouse.move(0, 0);
-    await ring.hover();
-    await expect(ring.locator(".pchart svg")).toBeAttached({ timeout: 1500 });
-  }).toPass();
-  await expect(ring.locator(".pchart figcaption")).toContainText("now 2");
 
   // Only the image drags: buttons and links keep their own clicks.
   await page.waitForFunction(() => !!window.dragula);
@@ -122,32 +113,14 @@ test("an entry with a trade link is priced from its instant buyout listings", as
     .poll(() => kind(inPerson).evaluate((use) => use.getBoundingClientRect().width))
     .toBeGreaterThan(0);
 
-  // Entries show the listed item's image, and the unique's name when theirs
-  // doesn't say it.
-  await expect(ring.locator("img.item-icon")).toHaveAttribute(
-    "src",
-    "https://web.poecdn.com/gen/image/Sapphire%20Ring.png",
-  );
-  await expect(ring).not.toContainText("Doom Loop"); // rare names are random
+  // Links give no image of their own: the entry keeps its kind's icon.
   const belt = await addEntry(page, "Chase belt", tradeLink({ type: "Heavy Belt" }));
-  await expect(belt.locator("img.item-icon")).toHaveAttribute(
-    "src",
-    "https://web.poecdn.com/gen/image/Heavy%20Belt.png",
-  );
-  await expect(belt.locator(".entry-main")).toContainText("Headhunter");
-  await expect
-    .poll(() => belt.locator("img.item-icon").evaluate((img) => img.naturalWidth))
-    .toBeGreaterThan(0);
-
-  // Once found, an image outlives the link it came from.
+  await expect(belt.locator("svg.item-icon use")).toHaveAttribute("href", /#belt$/);
+  await expect(belt.locator(".price").first()).toBeVisible();
   await openEdit(ring);
   await ring.locator('input[name="trade_link"]').fill("");
   await ring.getByRole("button", { name: "Save" }).click();
   await expect(ring.getByRole("link", { name: /trade/ })).toHaveCount(0);
-  await expect(ring.locator("img.item-icon")).toHaveAttribute(
-    "src",
-    "https://web.poecdn.com/gen/image/Sapphire%20Ring.png",
-  );
   expect(problems).toEqual([]);
 });
 
@@ -170,7 +143,7 @@ test("trade link prices render without JavaScript", async ({ browser }) => {
   await expect(page.locator("#custom_name")).toHaveValue(""); // the form clears once the entry is in
   const ring = page.locator("#queue-list li").filter({ hasText: "Plain Ring" });
   await expect(ring).toBeVisible();
-  // The search finishes in the background; a reload shows the cached price.
+  // The tracker answers in the background; a reload shows its price.
   await expect(async () => {
     await page.reload();
     await expect(ring.locator(".price").first()).toHaveText(/^\s*2\s*$/, { timeout: 1000 });

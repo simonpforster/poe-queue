@@ -11,7 +11,7 @@ use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
 use poe_queue_application::port::outbound::trade::{
-    GemListings, SearchListings, TradeError, TradePriority, TradeSearch,
+    GemListings, LinkCategories, SearchListings, TradeError, TradePriority, TradeSearch,
 };
 use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::item::category::ItemCategory;
@@ -403,6 +403,13 @@ impl<U: Upstream> TradeSearch for QueuedTradeSearch<U> {
     }
 
     fn link_category(&self, link: &TradeSearchLink) -> Option<ItemCategory> {
+        self.shared.upstream.link_category(link)
+    }
+}
+
+/// Read from the link itself; nothing is sent to the site.
+impl<U: Upstream> LinkCategories for QueuedTradeSearch<U> {
+    fn category(&self, link: &TradeSearchLink) -> Option<ItemCategory> {
         self.shared.upstream.link_category(link)
     }
 }

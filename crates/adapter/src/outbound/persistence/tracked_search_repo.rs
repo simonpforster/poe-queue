@@ -59,14 +59,17 @@ impl TrackedSearchRepository for SqliteTrackedSearchRepository {
         Ok(())
     }
 
-    async fn forget(&self, ids: &[TrackerId]) -> Result<(), RepoError> {
+    async fn forget(&self, links: &[LinkKey]) -> Result<(), RepoError> {
         let mut tx = self.pool.begin().await.map_err(|e| db_err(&e))?;
-        for id in ids {
-            sqlx::query("DELETE FROM tracked_searches WHERE kind = 'link' AND tracker_id = ?")
-                .bind(id.as_str())
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| db_err(&e))?;
+        for (league, subject) in links {
+            sqlx::query(
+                "DELETE FROM tracked_searches WHERE kind = 'link' AND league = ? AND subject = ?",
+            )
+            .bind(league)
+            .bind(subject)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| db_err(&e))?;
         }
         tx.commit().await.map_err(|e| db_err(&e))
     }

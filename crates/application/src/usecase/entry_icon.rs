@@ -13,14 +13,12 @@ use poe_queue_domain::item::name::closest_item;
 use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;
 use poe_queue_domain::queue::entity::QueueItem;
-use poe_queue_domain::trade::TradeSearchLink;
 
 use crate::port::inbound::entry_icon::{EntryIconError, KeepEntryIcons};
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::gem_price_repo::GemPriceRepository;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
-use crate::port::outbound::trade_link_price_repo::TradeLinkPriceRepository;
 use crate::port::outbound::{RepoError, internal_from_repo};
 
 internal_from_repo!(EntryIconError);
@@ -29,7 +27,6 @@ pub struct EntryIconUseCase {
     queues: Arc<dyn QueueRepository>,
     items: Arc<dyn ItemRepository>,
     gem_prices: Arc<dyn GemPriceRepository>,
-    link_prices: Arc<dyn TradeLinkPriceRepository>,
     events: Arc<dyn EventPublisher>,
 }
 
@@ -38,32 +35,22 @@ impl EntryIconUseCase {
         queues: Arc<dyn QueueRepository>,
         items: Arc<dyn ItemRepository>,
         gem_prices: Arc<dyn GemPriceRepository>,
-        link_prices: Arc<dyn TradeLinkPriceRepository>,
         events: Arc<dyn EventPublisher>,
     ) -> Self {
         Self {
             queues,
             items,
             gem_prices,
-            link_prices,
             events,
         }
     }
 
-    /// The image cached trade searches have for an entry.
+    /// The image cached gem searches have for an entry.
     async fn traded(
         &self,
         league: &League,
         entry: &QueueItem,
     ) -> Result<Option<ItemIcon>, RepoError> {
-        let link = entry
-            .trade_link()
-            .and_then(|l| TradeSearchLink::parse(l).ok());
-        if let Some(link) = link
-            && let Some(icon) = self.link_prices.find(&link).await?.and_then(|r| r.icon)
-        {
-            return Ok(Some(icon));
-        }
         match entry.custom_name().and_then(GemTarget::from_entry_name) {
             Some(gem) => Ok(self
                 .gem_prices

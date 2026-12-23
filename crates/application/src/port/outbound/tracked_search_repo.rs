@@ -20,6 +20,6 @@ pub trait TrackedSearchRepository: Send + Sync {
         id: &TrackerId,
         at: Timestamp,
     ) -> Result<(), RepoError>;
-    /// Forget the links of searches the tracker no longer knows.
-    async fn forget(&self, ids: &[TrackerId]) -> Result<(), RepoError>;
+    /// Forget the tracker searches of these links.
+    async fn forget(&self, links: &[LinkKey]) -> Result<(), RepoError>;
 }

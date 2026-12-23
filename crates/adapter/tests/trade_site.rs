@@ -13,7 +13,7 @@ use poe_queue_application::port::outbound::gem_price_repo::{GemPriceRecord, GemP
 use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::league::League;
 use poe_queue_domain::time::{Duration as TimeDelta, now};
-use support::{Via, serve, spawn, spawn_with};
+use support::{serve, spawn, spawn_with};
 
 type Seen = Arc<Mutex<Vec<String>>>;
 
@@ -129,33 +129,4 @@ async fn only_old_records_of_unknown_gems_are_deleted() {
         .await
         .unwrap();
     assert_eq!(left, ["New unknown", "Old known"]);
-}
-
-#[tokio::test]
-async fn trade_links_only_reach_the_search_endpoint() {
-    // `{}`, gzipped and encoded.
-    const EMPTY_QUERY: &str = "H4sIAAAAAAAAA6uuBQBDv6ajAgAAAA";
-    let (url, seen) = trade_site(Duration::ZERO, || r#"{"id":"x"}"#.into_response()).await;
-    let app = spawn_with(|c| c.trade.url = url).await;
-    let alice = app.register("Alice", "alice@example.test").await;
-    let group = app.create_group(&alice, "Raid").await;
-    // The second link is searched, so waiting for it covers the first.
-    for league in ["..", "Standard"] {
-        let link = format!("https://www.pathofexile.com/trade2/search/poe2/{league}/{EMPTY_QUERY}");
-        app.post(
-            &format!("/groups/{group}/entries"),
-            Some(&alice),
-            Via::Fixi,
-            &[("custom_name", "x"), ("trade_link", &link)],
-        )
-        .await;
-    }
-    let good = "/api/trade2/search/poe2/Standard";
-    for _ in 0..100 {
-        if seen.lock().unwrap().iter().any(|p| p == good) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(*seen.lock().unwrap(), [good]);
 }
