@@ -199,10 +199,8 @@ async fn history_routes_open_only_for_who_may_see_the_entry_in_its_own_group() {
                     ("222 to 222", "111 to 111")
                 };
                 if ok {
-                    assert!(
-                        body.contains(own),
-                        "{name} {path}: its own price is missing"
-                    );
+                    // Links show nothing the trade site stored (ADR 0018).
+                    assert!(!body.contains(own), "{name} {path}: an old price");
                 } else {
                     // Nothing about either entry or either search leaks.
                     assert!(!body.contains("EntryOneZz") && !body.contains("EntryTwoZz"));

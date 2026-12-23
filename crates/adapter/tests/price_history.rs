@@ -1,13 +1,7 @@
-//! Each priced trade search leaves a point behind (ADR 0016).
+//! The price history repository (ADR 0016).
 
 mod support;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use poe_queue_adapter::outbound::persistence::price_history_repo::SqlitePriceHistoryRepository;
 use poe_queue_application::port::outbound::price_history_repo::{
     PriceHistoryRepository, PricePoint, PriceSource, SeriesKey,
@@ -16,135 +10,7 @@ use poe_queue_application::port::outbound::trade::TradeListing;
 use poe_queue_application::port::outbound::trade_link_price_repo::LinkSearchOutcome;
 use poe_queue_domain::league::League;
 use poe_queue_domain::time::{Duration as TimeDelta, from_unix_seconds, now};
-use reqwest::StatusCode;
-use serde_json::json;
-use support::{Market, TestApp, Via, serve, spawn, spawn_with, trade_link};
-
-/// Answers searches by `market`, counting them.
-async fn trade_site(market: Arc<Mutex<Market>>, searches: Arc<AtomicUsize>) -> String {
-    let search = move || {
-        let market = *market.lock().unwrap();
-        searches.fetch_add(1, Ordering::SeqCst);
-        async move {
-            match market {
-                Market::Selling => (
-                    axum::http::StatusCode::OK,
-                    Json(json!({ "id": "s", "total": 42, "result": ["a", "b"] })),
-                ),
-                Market::SoldOut => (
-                    axum::http::StatusCode::OK,
-                    Json(json!({ "id": "s", "total": 0, "result": [] })),
-                ),
-                Market::Rejecting => (axum::http::StatusCode::BAD_REQUEST, Json(json!({}))),
-            }
-        }
-    };
-    let fetch = || async {
-        Json(json!({ "result": [
-            { "listing": { "price": { "amount": 7, "currency": "exalted" } }, "item": {} },
-            { "listing": { "price": { "amount": 2, "currency": "chaos" } }, "item": {} },
-        ]}))
-    };
-    let router = Router::new()
-        .route("/api/trade2/search/poe2/{league}", post(search))
-        .route("/api/trade2/fetch/{ids}", get(fetch));
-    serve(router).await
-}
-
-async fn point_outcomes(app: &TestApp) -> Vec<String> {
-    sqlx::query_scalar("SELECT outcome FROM price_points ORDER BY recorded_at")
-        .fetch_all(&app.db)
-        .await
-        .unwrap()
-}
-
-/// How many 100ms polls to wait for a background job: it runs on the same
-/// machine as everything else, so the budget is long.
-const POLLS: usize = 300;
-
-/// Wait until `count` points exist, then make the cached search stale and
-/// move every point back a minute, so the next one is a different second.
-async fn after_points(app: &TestApp, count: usize) {
-    for _ in 0..POLLS {
-        if point_outcomes(app).await.len() >= count {
-            sqlx::query("UPDATE trade_link_prices SET fetched_at = '2020-01-01T00:00:00Z'")
-                .execute(&app.db)
-                .await
-                .unwrap();
-            sqlx::query("UPDATE price_points SET recorded_at = recorded_at - 60")
-                .execute(&app.db)
-                .await
-                .unwrap();
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("fewer than {count} points within {}s", POLLS / 10);
-}
-
-#[tokio::test]
-async fn searching_a_link_records_a_point_for_every_outcome_but_expires_once() {
-    let market = Arc::new(Mutex::new(Market::Selling));
-    let searches = Arc::new(AtomicUsize::new(0));
-    let trade_url = trade_site(market.clone(), searches.clone()).await;
-    let app = spawn_with(|c| c.trade.url = trade_url).await;
-    let alice = app.register("Alice", "alice@example.test").await;
-    let group = app.create_group(&alice, "Raid").await;
-    app.add_entry(&alice, &group, "Doom Loop", false).await;
-    let id: String = sqlx::query_scalar("SELECT id FROM queue_items")
-        .fetch_one(&app.db)
-        .await
-        .unwrap();
-    let edit = format!("/groups/{group}/entries/{id}/edit");
-    let link = trade_link(&json!({ "type": "Sapphire Ring" }));
-    let submit = || async {
-        let form = [("custom_name", "Doom Loop"), ("trade_link", link.as_str())];
-        let res = app.post(&edit, Some(&alice), Via::Fixi, &form).await;
-        assert_eq!(res.status(), StatusCode::OK);
-    };
-
-    // No currency rates are seeded, so listings are found but can't be priced.
-    submit().await;
-    after_points(&app, 1).await;
-    *market.lock().unwrap() = Market::SoldOut;
-    submit().await;
-    after_points(&app, 2).await;
-    *market.lock().unwrap() = Market::Rejecting;
-    submit().await;
-    after_points(&app, 3).await;
-    // Still rejected: the end was already marked. Wait for that search to
-    // be stored, which is when a second point would follow.
-    submit().await;
-    for _ in 0..POLLS {
-        let stored: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM trade_link_prices WHERE fetched_at > '2021'")
-                .fetch_one(&app.db)
-                .await
-                .unwrap();
-        if searches.load(Ordering::SeqCst) == 4 && stored == 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(searches.load(Ordering::SeqCst), 4);
-    assert_eq!(
-        point_outcomes(&app).await,
-        ["no_rates", "no_listings", "expired"]
-    );
-
-    let (total, asks): (i64, Option<String>) =
-        sqlx::query_as("SELECT total, asks FROM price_points WHERE outcome = 'no_rates'")
-            .fetch_one(&app.db)
-            .await
-            .unwrap();
-    assert_eq!(total, 42, "the site's total, not the two listings fetched");
-    assert_eq!(asks.as_deref(), Some("7 exalted;2 chaos"));
-    let series: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM price_series")
-        .fetch_one(&app.db)
-        .await
-        .unwrap();
-    assert_eq!(series, 1, "one search, one series");
-}
+use support::spawn;
 
 fn point(subject: &str, secs_ago: i64, median: Option<f64>) -> PricePoint {
     PricePoint {

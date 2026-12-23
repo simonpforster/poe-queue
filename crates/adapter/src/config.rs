@@ -25,6 +25,9 @@ pub struct Setting {
     pub default: Option<&'static str>,
 }
 
+/// Where the tracker is unless `TRACKER_URL` says otherwise (or `off`).
+const DEFAULT_TRACKER_URL: &str = "http://armitage:8079";
+
 const fn setting(name: &'static str, default: Option<&'static str>) -> Setting {
     Setting { name, default }
 }
@@ -50,7 +53,8 @@ pub const SETTINGS: &[Setting] = &[
     setting("TRADE_PAGE_WAIT", Some("2m")),
     setting("TRADE_CACHE_TTL", Some("15m")),
     setting("TRADE_REFRESH_LIMIT", Some("100")),
-    setting("TRACKER_URL", None),
+    setting("TRACKER_URL", Some("http://armitage:8079")),
+    setting("TRACKER_SYNC_INTERVAL", Some("5m")),
     setting("TRACKER_TOKEN", None),
     setting("TRACKER_CLIENT_KEY_SECRET", None),
 ];
@@ -114,10 +118,13 @@ pub struct Pricing {
 }
 
 /// poe-trade-tracker, which prices trade searches over time (ADR 0018).
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Tracker {
     /// Where it runs, e.g. `http://armitage:8079`. `None` leaves it off.
     pub url: Option<String>,
+    /// How often open searches' prices are read from the tracker, and the
+    /// links not yet registered with it are registered.
+    pub sync_interval: Duration,
     /// The service token: lets poe-queue report its users' views and register
     /// searches without the per-address limits.
     pub token: Option<String>,
@@ -132,6 +139,7 @@ impl fmt::Debug for Tracker {
         let set = |o: &Option<String>| if o.is_some() { "set" } else { "unset" };
         f.debug_struct("Tracker")
             .field("url", &self.url)
+            .field("sync_interval", &self.sync_interval)
             .field("token", &set(&self.token))
             .field("client_key_secret", &set(&self.client_key_secret))
             .finish()
@@ -206,6 +214,17 @@ impl Default for Pricing {
             poe2scout_url: "https://api.poe2scout.com".into(),
             league: None,
             refresh_interval: minutes(30),
+        }
+    }
+}
+
+impl Default for Tracker {
+    fn default() -> Self {
+        Self {
+            url: None,
+            sync_interval: minutes(5),
+            token: None,
+            client_key_secret: None,
         }
     }
 }
@@ -316,7 +335,8 @@ impl AppConfig {
             format!("TRADE_PAGE_WAIT={}", show(trade.page_wait)),
             format!("TRADE_CACHE_TTL={}", show(trade.cache_ttl)),
             format!("TRADE_REFRESH_LIMIT={}", trade.refresh_limit),
-            format!("TRACKER_URL={}", tracker.url.as_deref().unwrap_or("unset")),
+            format!("TRACKER_URL={}", tracker.url.as_deref().unwrap_or("off")),
+            format!("TRACKER_SYNC_INTERVAL={}", show(tracker.sync_interval)),
             format!("TRACKER_TOKEN={}", set(&tracker.token)),
             format!(
                 "TRACKER_CLIENT_KEY_SECRET={}",
@@ -686,9 +706,25 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
         }
     }
 
+    /// `TRACKER_URL`: the owner's tracker unless set, `off` for none.
+    fn tracker_url(&mut self) -> Option<String> {
+        match self.text("TRACKER_URL") {
+            None => parse_url(DEFAULT_TRACKER_URL),
+            Some(v) if v.eq_ignore_ascii_case("off") => None,
+            Some(_) => self.url("TRACKER_URL"),
+        }
+    }
+
     fn tracker(&mut self) -> Tracker {
+        let defaults = Tracker::default();
         let tracker = Tracker {
-            url: self.url("TRACKER_URL"),
+            url: self.tracker_url(),
+            sync_interval: self.duration(
+                "TRACKER_SYNC_INTERVAL",
+                None,
+                defaults.sync_interval,
+                false,
+            ),
             token: self.secret(
                 "TRACKER_TOKEN",
                 "made of letters, digits and - . _ ~ + / =",
@@ -706,7 +742,7 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
         if tracker.url.is_none() && (tracker.token.is_some() || tracker.client_key_secret.is_some())
         {
             tracing::warn!(
-                "TRACKER_TOKEN or TRACKER_CLIENT_KEY_SECRET is set without TRACKER_URL, so the tracker stays off"
+                "TRACKER_TOKEN or TRACKER_CLIENT_KEY_SECRET is set while TRACKER_URL is off, so they are unused"
             );
         } else if tracker.token.is_some() != tracker.client_key_secret.is_some() {
             tracing::warn!(
@@ -813,9 +849,14 @@ mod tests {
     }
 
     #[test]
-    fn the_tracker_is_off_until_it_is_given_an_address() {
+    fn the_tracker_is_the_owners_unless_given_another_address_or_off() {
         let c = config(&[]).unwrap();
-        assert_eq!(c.tracker, super::Tracker::default());
+        assert_eq!(c.tracker.url.as_deref(), Some("http://armitage:8079"));
+        for off in ["off", " OFF "] {
+            let c = config(&[("TRACKER_URL", off)]).unwrap();
+            assert_eq!(c.tracker.url, None);
+            assert!(c.summary().contains("TRACKER_URL=off"));
+        }
         let c = config(&[("TRACKER_URL", " http://armitage:8079/ ")]).unwrap();
         assert_eq!(c.tracker.url.as_deref(), Some("http://armitage:8079"));
         assert!(error(&[("TRACKER_URL", "ftp://armitage")]).contains("TRACKER_URL"));
@@ -1122,7 +1163,11 @@ mod tests {
             vars.get(k).map(ToString::to_string)
         })
         .unwrap();
-        assert_eq!(config.summary(), AppConfig::default().summary());
+        // The test configuration leaves the tracker off, so tests don't call it.
+        let expected = AppConfig::default()
+            .summary()
+            .replace("TRACKER_URL=off", "TRACKER_URL=http://armitage:8079");
+        assert_eq!(config.summary(), expected);
         let asked = asked.into_inner();
         for name in &asked {
             let known = SETTINGS.iter().any(|s| s.name == name)

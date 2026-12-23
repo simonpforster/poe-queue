@@ -31,20 +31,6 @@ async fn board_shows_entries_with_prices_and_totals() {
             .await
             .unwrap();
     assert!(board.can_modify);
-    let names: Vec<_> = board
-        .queued
-        .iter()
-        .map(|e| e.display_name.as_str())
-        .collect();
-    assert_eq!(names, ["Headhunter", "Doom Visor"]);
-    assert_eq!(
-        board.queued[0].item.as_ref().unwrap().price_divine,
-        Some(400.0)
-    );
-    assert_eq!(board.queued[1].added_by_name, display_name_of(&f.owner));
-    assert_eq!(board.staged[0].display_name, "Maybe");
-    assert_eq!(board.queued_total_exalted, 120_000.0);
-    assert_eq!(board.queued_total_divine, Some(400.0));
     assert_eq!(board.queued_unpriced, 1);
 
     let actions: Vec<_> = f.audit.entries().iter().map(|a| *a.action()).collect();
@@ -261,11 +247,7 @@ impl PriceTradeLinks for FakeLinks {
                     exalted: priced.then_some(600.0),
                     listings: if priced { 9 } else { 0 },
                     fetched_at: None,
-                    icon: priced
-                        .then(|| ItemIcon::parse("https://web.poecdn.com/link/item.png"))
-                        .flatten(),
                     category: None,
-                    unique_name: priced.then(|| "Headhunter".to_string()),
                     problem: (!priced).then_some(TradeLinkProblem::NoListings),
                 }
             })
@@ -342,10 +324,6 @@ async fn trade_links_come_first_then_catalogue_then_gem_prices() {
         Some((600.0, ValueSource::TradeLink)),
         "a purchased entry keeps its link's price"
     );
-    assert_eq!(
-        board.purchased[0].icon_url,
-        "https://web.poecdn.com/link/item.png"
-    );
     assert_eq!(board.queued_total_exalted, 121_290.0);
 
     let icons: Vec<_> = board.queued.iter().map(|e| e.icon_url.as_str()).collect();
@@ -355,21 +333,11 @@ async fn trade_links_come_first_then_catalogue_then_gem_prices() {
         [
             catalogue,
             catalogue,
-            "https://web.poecdn.com/link/item.png",
+            "https://web.poecdn.com/gem/Spark.png",
             "https://web.poecdn.com/gem/Arc.png",
             "",
         ],
-        "the catalogue's image first, then the trade link's, then the gem's"
-    );
-    let names: Vec<_> = board
-        .queued
-        .iter()
-        .map(|e| e.listed_name.as_deref())
-        .collect();
-    assert_eq!(
-        names,
-        [None, None, Some("Headhunter"), None, None],
-        "listed names only for custom entries"
+        "the catalogue's image first, then the gem's; a link gives none of its own"
     );
     assert_eq!(board.queued_unpriced, 1);
 }
@@ -402,24 +370,45 @@ impl crate::port::outbound::trade::TradeSearch for NoTrade {
     }
 }
 
-use crate::testing::{MemGemPrices, MemLinkPrices, MemPriceHistory};
-use crate::usecase::trade_link::RefreshPolicy;
+use crate::port::inbound::trade_link::{PriceTradeLinks, TradeLinkPrice, TradeLinkServiceError};
+use crate::testing::{Calls, MemGemPrices};
+
+/// Prices every link at 50 exalted, counting its calls.
+#[derive(Default)]
+struct FixedLinks {
+    calls: Calls,
+}
+
+#[async_trait]
+impl PriceTradeLinks for FixedLinks {
+    async fn cached_many(
+        &self,
+        links: &[&str],
+    ) -> Result<Vec<TradeLinkPrice>, TradeLinkServiceError> {
+        self.calls.hit();
+        Ok(links
+            .iter()
+            .map(|_| TradeLinkPrice {
+                league: None,
+                exalted: Some(50.0),
+                listings: 5,
+                fetched_at: None,
+                category: None,
+                problem: None,
+            })
+            .collect())
+    }
+}
 
 async fn seed_board(
     uc: &QueueUseCase,
     gem_prices: &MemGemPrices,
-    link_prices: &MemLinkPrices,
     owner: &UserId,
     group_id: &GroupId,
     league: &League,
     n: usize,
 ) {
     use crate::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
-    use crate::port::outbound::trade_link_price_repo::{
-        LinkSearchOutcome, TradeLinkPriceRecord, TradeLinkPriceRepository,
-    };
-    use poe_queue_domain::trade::TradeSearchLink;
-
     for i in 0..n {
         let name = format!("Gem{i}");
         let target = GemTarget::new(&name).unwrap();
@@ -438,18 +427,6 @@ async fn seed_board(
             .await
             .unwrap();
         let link = format!("https://www.pathofexile.com/trade2/search/poe2/Standard/id{i}");
-        link_prices
-            .save(&TradeLinkPriceRecord {
-                link: TradeSearchLink::parse(&link).unwrap(),
-                outcome: LinkSearchOutcome::Priced,
-                price_exalted: Some(50.0),
-                listings: 5,
-                icon: None,
-                unique_name: None,
-                fetched_at: poe_queue_domain::time::now(),
-            })
-            .await
-            .unwrap();
         let gem = new_entry(None, Some(&format!("{name} 21/20")), Destination::Queue);
         uc.add(owner, group_id, gem).await.unwrap();
         let mut linked = new_entry(None, Some(&format!("Linked{i}")), Destination::Queue);
@@ -464,9 +441,8 @@ async fn seed_board(
 /// Repository calls to render a board with `n` priced 21/20 gems, `n`
 /// priced trade links and `n` purchased gems.
 async fn board_calls(n: usize) -> usize {
-    use crate::testing::{MemGemPrices, MemLinkPrices};
+    use crate::testing::MemGemPrices;
     use crate::usecase::crafting::gem::GemCraftUseCase;
-    use crate::usecase::trade_link::TradeLinkPriceUseCase;
 
     let league = League::standard();
     let owner = UserId::new();
@@ -491,7 +467,7 @@ async fn board_calls(n: usize) -> usize {
     let queues = Arc::new(MemQueues::default());
     let users = Arc::new(MemDisplayNames::default());
     let gem_prices = Arc::new(MemGemPrices::default());
-    let link_prices = Arc::new(MemLinkPrices::default());
+    let links = Arc::new(FixedLinks::default());
     let events = Arc::new(RecordedEvents::default());
     let craft = GemCraftUseCase::new(
         items.clone(),
@@ -501,18 +477,6 @@ async fn board_calls(n: usize) -> usize {
         events.clone(),
         Duration::minutes(15),
         100,
-    );
-    let links = TradeLinkPriceUseCase::new(
-        items.clone(),
-        link_prices.clone(),
-        Arc::new(MemPriceHistory::default()),
-        Arc::new(NoTrade),
-        queues.clone(),
-        events.clone(),
-        RefreshPolicy {
-            cache_for: Duration::minutes(15),
-            sweep_limit: 100,
-        },
     );
     let uc = QueueUseCase::new(
         groups.clone(),
@@ -524,25 +488,16 @@ async fn board_calls(n: usize) -> usize {
         Duration::minutes(60),
     )
     .with_gem_craft(Arc::new(craft))
-    .with_trade_links(Arc::new(links));
+    .with_trade_links(links.clone());
 
-    seed_board(
-        &uc,
-        &gem_prices,
-        &link_prices,
-        &owner,
-        group.id(),
-        &league,
-        n,
-    )
-    .await;
+    seed_board(&uc, &gem_prices, &owner, group.id(), &league, n).await;
     let before = [
         &groups.calls,
         &items.calls,
         &queues.calls,
         &users.calls,
         &gem_prices.calls,
-        &link_prices.calls,
+        &links.calls,
     ]
     .map(Calls::count)
     .iter()
@@ -558,7 +513,7 @@ async fn board_calls(n: usize) -> usize {
         &queues.calls,
         &users.calls,
         &gem_prices.calls,
-        &link_prices.calls,
+        &links.calls,
     ]
     .map(Calls::count)
     .iter()

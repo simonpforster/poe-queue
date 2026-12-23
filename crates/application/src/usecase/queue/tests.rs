@@ -28,13 +28,11 @@ use crate::port::inbound::crafting::{CompareGemCraft, GemCraftView};
 use crate::port::inbound::queue::{
     EntryEdit, EntryValue, ManageQueue, NewEntry, PurchasedShown, QueryQueue, QueueServiceError,
 };
-use crate::port::inbound::trade_link::{PriceTradeLinks, TradeLinkPrice};
+use crate::port::inbound::trade_link::PriceTradeLinks;
 use crate::port::outbound::events::RecordedEvents;
 use crate::port::outbound::group_repo::GroupRepository;
 use crate::port::outbound::item_repo::ItemRepository;
-use crate::testing::{
-    Calls, MemAudit, MemDisplayNames, MemGroups, MemItems, MemQueues, display_name_of,
-};
+use crate::testing::{MemAudit, MemDisplayNames, MemGroups, MemItems, MemQueues};
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
 

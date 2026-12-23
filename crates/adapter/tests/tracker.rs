@@ -683,21 +683,33 @@ async fn a_rate_limit_says_when_to_come_back() {
 }
 
 #[tokio::test]
-async fn answers_that_are_not_understood_are_invalid_responses() {
-    for answer in [
-        "not json".to_string(),
-        json!({"items": [{"id": "short", "state": "active", "latest": null}], "not_found": []})
-            .to_string(),
-        json!({"items": [{"id": ID, "state": "sleeping", "latest": null}], "not_found": []})
-            .to_string(),
-    ] {
-        let (base, _) = tracker(move |_, _, _| ok(&answer)).await;
-        let err = client(&base, None)
-            .latest_many(&[id(ID)], PriceUnit::Base)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, TrackerError::InvalidResponse(_)), "{err:?}");
-    }
+async fn an_answer_that_is_not_json_is_an_invalid_response() {
+    let (base, _) = tracker(|_, _, _| ok("not json")).await;
+    let err = client(&base, None)
+        .latest_many(&[id(ID)], PriceUnit::Base)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, TrackerError::InvalidResponse(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn an_item_that_is_not_understood_is_skipped_and_the_rest_are_read() {
+    let (base, _) = tracker(|_, _, _| {
+        ok(&json!({"items": [
+            {"id": "short", "state": "active", "latest": null},
+            {"id": OTHER, "state": "sleeping", "latest": null},
+            {"id": ID, "state": "active", "latest": null},
+        ], "not_found": ["bad"]})
+        .to_string())
+    })
+    .await;
+    let got = client(&base, None)
+        .latest_many(&[id(ID)], PriceUnit::Base)
+        .await
+        .unwrap();
+    assert_eq!(got.items.len(), 1);
+    assert_eq!(got.items[0].id, id(ID));
+    assert_eq!(got.not_found, []);
 }
 
 #[tokio::test]

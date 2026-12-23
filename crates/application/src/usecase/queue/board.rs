@@ -140,11 +140,8 @@ impl QueueUseCase {
             .map(|i| i.icon_url.clone())
             .filter(|u| !u.is_empty())
             .or_else(|| {
-                let link = trade_price.as_ref().and_then(|p| p.icon.as_ref());
                 let gem = gem_craft.as_ref().and_then(|g| g.icon.as_ref());
-                link.or(gem)
-                    .or(entry.icon())
-                    .map(|i| i.as_str().to_string())
+                gem.or(entry.icon()).map(|i| i.as_str().to_string())
             })
             .unwrap_or_default();
         let category = trade_price
@@ -161,14 +158,9 @@ impl QueueUseCase {
                     None => ItemCategory::from_name(name),
                 }
             });
-        let listed_name = trade_price
-            .as_ref()
-            .filter(|_| item.is_none())
-            .and_then(|p| p.unique_name.clone());
         EntryView {
             icon_url,
             category,
-            listed_name,
             value: EntryValue::of(
                 trade_price.as_ref(),
                 item.as_ref(),

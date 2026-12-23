@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use poe_queue_application::port::inbound::trade_link::LinkPrices;
 use poe_queue_application::usecase::auth::AuthUseCase;
 use poe_queue_application::usecase::crafting::gem::GemCraftUseCase;
 use poe_queue_application::usecase::group::GroupUseCase;
@@ -7,7 +8,6 @@ use poe_queue_application::usecase::item::ItemUseCase;
 use poe_queue_application::usecase::league::LeagueUseCase;
 use poe_queue_application::usecase::price_history::PriceHistoryUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
-use poe_queue_application::usecase::trade_link::TradeLinkPriceUseCase;
 
 use crate::inbound::http::rate_limit::AuthLimits;
 use crate::outbound::realtime::GroupBroadcaster;
@@ -18,7 +18,8 @@ pub struct AppState {
     pub groups: Arc<GroupUseCase>,
     pub items: Arc<ItemUseCase>,
     pub crafting: Arc<GemCraftUseCase>,
-    pub trade_links: Arc<TradeLinkPriceUseCase>,
+    /// `None` when `TRACKER_URL=off`: trade links are not priced.
+    pub trade_links: Option<Arc<dyn LinkPrices>>,
     pub leagues: Arc<LeagueUseCase>,
     pub queue: Arc<QueueUseCase>,
     pub price_history: Arc<PriceHistoryUseCase>,

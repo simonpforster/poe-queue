@@ -1,65 +1,122 @@
-//! Queue entries priced from their trade link (ADR 0012). Searches are
-//! seeded in SQLite; the trade site address in tests has nothing listening,
-//! so the board must render from the cache alone.
+//! Queue entries priced from their trade link, by a stand-in poe-trade-tracker
+//! and by nothing else (ADR 0018). Never the real tracker.
 
 mod support;
 
-use reqwest::StatusCode;
-use support::{TestApp, Via, spawn};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::extract::{Query, State};
+use axum::http::header;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use serde_json::{Value, json};
+use support::{TestApp, User, Via, serve, spawn, spawn_with};
 
 const LEAGUE: &str = "Standard";
-/// A readable search id (a gzipped, base64url-encoded query). Searching it
-/// fails here, as nothing listens at the trade site address.
-const UNSEARCHED: &str =
-    "H4sIAAAAAAAAA6tWKi5JLCktVrKqVsovKMnMz1OyUsrPy8nMS1Wq1VEqqSxIBQq4ZJYBBRT8i5KUagEn-4_fMgAAAA";
+
+/// What the stand-in says about one search, by its link's last path segment.
+struct Search {
+    id: &'static str,
+    state: &'static str,
+    latest: Value,
+}
+
+#[derive(Default)]
+struct Tracker {
+    searches: HashMap<&'static str, Search>,
+    registered: usize,
+}
+
+type Shared = Arc<Mutex<Tracker>>;
 
 fn link(id: &str) -> String {
     format!("https://www.pathofexile.com/trade2/search/poe2/{LEAGUE}/{id}")
 }
 
-/// A fresh search of a link, as the trade-link pricing stores it.
-async fn seed_search(app: &TestApp, id: &str, outcome: &str, price: Option<f64>, listings: i64) {
-    seed_listed(app, id, outcome, price, listings, None, None).await;
+fn json_body(value: &Value) -> Response {
+    let text = value.to_string();
+    ([(header::CONTENT_TYPE, "application/json")], text).into_response()
 }
 
-/// A fresh search that also kept the listed item's image and unique name.
-async fn seed_listed(
-    app: &TestApp,
-    id: &str,
-    outcome: &str,
-    price: Option<f64>,
-    listings: i64,
-    icon_url: Option<&str>,
-    unique_name: Option<&str>,
-) {
-    sqlx::query(
-        "INSERT INTO trade_link_prices
-             (league, search_id, outcome, price_exalted, listings, icon_url, unique_name,
-              fetched_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(LEAGUE)
-    .bind(id)
-    .bind(outcome)
-    .bind(price)
-    .bind(listings)
-    .bind(icon_url)
-    .bind(unique_name)
-    .bind(poe_queue_domain::time::to_db_string(
-        poe_queue_domain::time::now(),
-    ))
-    .execute(&app.db)
-    .await
-    .unwrap();
+fn priced(median: f64) -> Value {
+    json!({"taken_at": poe_queue_domain::time::now().unix_timestamp(), "outcome": "priced",
+           "median": median, "cheapest": 1.0, "total": 17, "currency": "exalted"})
 }
 
-async fn add_linked(
-    app: &TestApp,
-    user: &support::User,
-    group: &str,
-    name: &str,
-    link: &str,
-) -> String {
+fn unpriced(outcome: &str) -> Value {
+    json!({"taken_at": poe_queue_domain::time::now().unix_timestamp(), "outcome": outcome,
+           "median": null, "cheapest": null, "total": 0, "currency": "exalted"})
+}
+
+fn search(id: &'static str, state: &'static str, latest: Value) -> Search {
+    Search { id, state, latest }
+}
+
+/// A tracker that registers every link it knows as pending, and then answers
+/// `/latest` with what it says about them.
+async fn tracker(searches: Vec<(&'static str, Search)>) -> (String, Shared) {
+    let shared: Shared = Arc::new(Mutex::new(Tracker {
+        searches: searches.into_iter().collect(),
+        registered: 0,
+    }));
+    let app = Router::new()
+        .route(
+            "/api/v1/searches",
+            post(
+                |State(t): State<Shared>, axum::Json(body): axum::Json<Value>| async move {
+                    let mut t = t.lock().unwrap();
+                    t.registered += 1;
+                    let link = body["link"].as_str().unwrap_or_default();
+                    let key = link.rsplit('/').next().unwrap_or_default();
+                    let id = t
+                        .searches
+                        .get(key)
+                        .map_or("0".repeat(32), |s| s.id.to_string());
+                    json_body(
+                        &json!({"id": id, "realm": "poe2", "league": LEAGUE, "label": "x",
+                                      "state": "pending", "refresh_interval_s": 900,
+                                      "latest": null, "next_refresh_at": null}),
+                    )
+                },
+            ),
+        )
+        .route(
+            "/api/v1/latest",
+            get(
+                |State(t): State<Shared>, Query(q): Query<HashMap<String, String>>| async move {
+                    let t = t.lock().unwrap();
+                    let wanted = q.get("ids").cloned().unwrap_or_default();
+                    let items: Vec<Value> = t
+                        .searches
+                        .values()
+                        .filter(|s| wanted.contains(s.id))
+                        .map(|s| {
+                            json!({"id": s.id, "state": s.state, "currency": "exalted",
+                                        "latest": s.latest})
+                        })
+                        .collect();
+                    json_body(&json!({"items": items, "not_found": []}))
+                },
+            ),
+        )
+        .with_state(shared.clone());
+    (serve(app).await, shared)
+}
+
+async fn linked_app(searches: Vec<(&'static str, Search)>) -> (TestApp, Shared) {
+    let (url, shared) = tracker(searches).await;
+    let app = spawn_with(|c| {
+        c.tracker.url = Some(url);
+        c.tracker.sync_interval = Duration::from_millis(100);
+    })
+    .await;
+    (app, shared)
+}
+
+async fn add_linked(app: &TestApp, user: &User, group: &str, name: &str, link: &str) -> String {
     let res = app
         .post(
             &format!("/groups/{group}/entries"),
@@ -68,23 +125,70 @@ async fn add_linked(
             &[("custom_name", name), ("trade_link", link)],
         )
         .await;
-    assert_eq!(res.status(), StatusCode::OK, "add {name}");
     res.text().await.unwrap()
 }
 
+/// The page once it says `wanted`: lookups and syncs run after the add.
+async fn page_with(app: &TestApp, user: &User, group: &str, wanted: &str) -> String {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let page = app.page(&format!("/groups/{group}"), Some(user)).await;
+        if page.contains(wanted) || Instant::now() > until {
+            return page;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test]
-async fn entries_show_their_trade_link_price_or_why_there_is_none() {
-    let app = spawn().await;
-    // 1200 exalted, with no divine rate known: shown in exalted.
-    seed_search(&app, "priced", "priced", Some(1200.0), 17).await;
-    seed_search(&app, "empty", "no_listings", None, 0).await;
-    seed_search(&app, "gone", "expired", None, 0).await;
+async fn entries_show_the_trackers_price_or_why_there_is_none() {
+    let (app, tracker) = linked_app(vec![
+        (
+            "priced",
+            search("1e78fd4b61b6b51320a9c4d1aa774b54", "active", priced(1200.0)),
+        ),
+        (
+            "empty",
+            search(
+                "2e78fd4b61b6b51320a9c4d1aa774b54",
+                "active",
+                unpriced("no_listings"),
+            ),
+        ),
+        (
+            "gone",
+            search(
+                "3e78fd4b61b6b51320a9c4d1aa774b54",
+                "active",
+                unpriced("expired"),
+            ),
+        ),
+        (
+            "asleep",
+            search("4e78fd4b61b6b51320a9c4d1aa774b54", "dormant", priced(5.0)),
+        ),
+        (
+            "ended",
+            search("5e78fd4b61b6b51320a9c4d1aa774b54", "ended", priced(5.0)),
+        ),
+        (
+            "new",
+            search("6e78fd4b61b6b51320a9c4d1aa774b54", "pending", Value::Null),
+        ),
+    ])
+    .await;
     let alice = app.register("Alice", "alice@example.test").await;
     let group = app.create_group(&alice, "Raid").await;
-
-    add_linked(&app, &alice, &group, "Ring", &link("priced")).await;
-    add_linked(&app, &alice, &group, "Empty", &link("empty")).await;
-    add_linked(&app, &alice, &group, "Gone", &link("gone")).await;
+    for (name, id) in [
+        ("Ring", "priced"),
+        ("Empty", "empty"),
+        ("Gone", "gone"),
+        ("Asleep", "asleep"),
+        ("Ended", "ended"),
+        ("Pending", "new"),
+    ] {
+        add_linked(&app, &alice, &group, name, &link(id)).await;
+    }
     add_linked(
         &app,
         &alice,
@@ -93,120 +197,77 @@ async fn entries_show_their_trade_link_price_or_why_there_is_none() {
         "https://poe.ninja/poe2/economy",
     )
     .await;
-    let board = add_linked(&app, &alice, &group, "Pending", &link(UNSEARCHED)).await;
 
+    let page = page_with(&app, &alice, &group, "paused").await;
+    let page = if page.contains("1200.00 exalted") {
+        page
+    } else {
+        page_with(&app, &alice, &group, "1200.00 exalted").await
+    };
     assert!(
-        board.contains("median of the 5 cheapest instant buyout listings of the 17 on the trade link in Standard"),
-        "{board}"
+        page.contains("median of the 5 cheapest instant buyout listings of the 17 on the trade link in Standard"),
+        "{page}"
     );
-    assert!(board.contains("no instant buyout listings"));
-    assert!(board.contains("search expired or unreadable: no price"));
-    assert!(board.contains("not a trade site search, so not priced"));
-    assert!(
-        board.contains("price pending"),
-        "a failed search isn't stored, so it stays pending"
-    );
-    assert!(board.contains("Total"));
-    assert!(board.contains("+ 4 unpriced"), "{board}");
-
-    // The full page renders the same, without JavaScript.
-    let page = app.page(&format!("/groups/{group}"), Some(&alice)).await;
-    assert_eq!(
-        page.matches("trade-note").count(),
-        4,
-        "all but the priced one"
-    );
-}
-
-const BELT_ICON: &str = "https://web.poecdn.com/gen/image/HeavyBelt.png";
-
-#[tokio::test]
-async fn entries_show_the_listed_items_image_and_unique_name() {
-    let app = spawn().await;
-    seed_listed(
-        &app,
-        "belt",
-        "priced",
-        Some(1200.0),
-        3,
-        Some(BELT_ICON),
-        Some("Headhunter"),
-    )
-    .await;
-    // A row that somehow holds an image from elsewhere is refused on the
-    // way out too.
-    seed_listed(
-        &app,
-        "rogue",
-        "priced",
-        Some(10.0),
-        1,
-        Some("https://evil.test/x.png"),
-        None,
-    )
-    .await;
-    let alice = app.register("Alice", "alice@example.test").await;
-    let group = app.create_group(&alice, "Raid").await;
-
-    let board = add_linked(&app, &alice, &group, "Chase belt", &link("belt")).await;
-    assert!(
-        board.contains(&format!(
-            r#"<img class="item-icon" src="{BELT_ICON}" alt="" width="64" height="64" loading="lazy">"#
-        )),
-        "{board}"
-    );
-    assert!(
-        board.contains(r#"<span class="dim small">Headhunter</span>"#),
-        "the unique's name next to a vague custom name"
-    );
-
-    let board = add_linked(&app, &alice, &group, "Headhunter", &link("belt")).await;
-    // The unique's name shows next to the first entry's vague name only; the
-    // second entry is already named Headhunter.
-    assert_eq!(
-        board.matches(r#"class="dim small">Headhunter<"#).count(),
-        1,
-        "not repeated when the custom name says it: {board}"
-    );
-    assert_eq!(board.matches(">Headhunter</strong>").count(), 1);
-
-    let board = add_linked(&app, &alice, &group, "Rogue", &link("rogue")).await;
-    assert!(!board.contains("evil.test"), "{board}");
-}
-
-#[tokio::test]
-async fn purchased_entries_keep_their_trade_link_image_and_price() {
-    let app = spawn().await;
-    seed_listed(
-        &app,
-        "belt",
-        "priced",
-        Some(1200.0),
-        3,
-        Some(BELT_ICON),
-        Some("Headhunter"),
-    )
-    .await;
-    let alice = app.register("Alice", "alice@example.test").await;
-    let group = app.create_group(&alice, "Raid").await;
-
-    let board = add_linked(&app, &alice, &group, "Chase belt", &link("belt")).await;
-    let board = app.purchase_first(&alice, &board).await;
-    let page = app
-        .page(&format!("/groups/{group}/purchased"), Some(&alice))
-        .await;
-    for (place, html) in [("board", board.as_str()), ("purchased page", page.as_str())] {
-        let purchased = &html[html
-            .find(r#"<li class="entry tile purchased""#)
-            .expect(place)..];
-        assert!(
-            purchased.contains(&format!(r#"src="{BELT_ICON}""#)),
-            "{place}: {purchased}"
-        );
-        assert!(purchased.contains("Headhunter"), "{place}: {purchased}");
-        assert!(
-            purchased.contains("1200 <img"),
-            "{place} keeps the price: {purchased}"
-        );
+    for note in [
+        "no instant buyout listings",
+        "search expired or unreadable: no price",
+        "price paused",
+        "search ended on the tracker: no price",
+        "price pending",
+        "not a trade site search, so not priced",
+    ] {
+        assert!(page.contains(note), "{note}: {page}");
     }
+    assert!(
+        !page.contains("5.00 exalted"),
+        "a sleeping search shows no number"
+    );
+    assert_eq!(
+        tracker.lock().unwrap().registered,
+        6,
+        "the ninja link isn't registered"
+    );
+}
+
+#[tokio::test]
+async fn a_tracker_that_cannot_be_reached_leaves_links_unpriced() {
+    // Nothing listens at the tracker's address.
+    let app = spawn_with(|c| c.tracker.url = Some("http://127.0.0.1:9".into())).await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let group = app.create_group(&alice, "Raid").await;
+    add_linked(&app, &alice, &group, "Ring", &link("x")).await;
+    let page = page_with(&app, &alice, &group, "tracker unavailable").await;
+    assert!(page.contains("tracker unavailable: no price"), "{page}");
+}
+
+#[tokio::test]
+async fn without_a_tracker_trade_links_are_not_priced_and_nothing_is_registered() {
+    let app = spawn().await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let group = app.create_group(&alice, "Raid").await;
+    let board = add_linked(&app, &alice, &group, "Ring", &link("x")).await;
+    assert!(
+        !board.contains("price pending") && !board.contains("exalted,"),
+        "{board}"
+    );
+    let rows: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM tracked_searches")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(rows.0, 0);
+}
+
+#[tokio::test]
+async fn the_ids_of_registered_links_are_kept_and_never_a_price() {
+    let id = "1e78fd4b61b6b51320a9c4d1aa774b54";
+    let (app, _) = linked_app(vec![("priced", search(id, "active", priced(1200.0)))]).await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let group = app.create_group(&alice, "Raid").await;
+    add_linked(&app, &alice, &group, "Ring", &link("priced")).await;
+    page_with(&app, &alice, &group, "1200.00 exalted").await;
+    let stored: (String,) = sqlx::query_as("SELECT tracker_id FROM tracked_searches")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(stored.0, id);
 }

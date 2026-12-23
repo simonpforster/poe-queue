@@ -74,7 +74,7 @@ pub enum TradePriority {
     /// A page is waiting on the answer: first in line, and given up if it
     /// waits too long.
     Waiting,
-    /// Someone just asked, but nothing waits on it (a new entry's link): first
+    /// Someone just asked, but nothing waits on it (a new gem entry): first
     /// in line, and kept until the site answers.
     Interactive,
     /// The scheduled refresh: after everyone else.
@@ -101,4 +101,10 @@ pub trait TradeSearch: Send + Sync {
     /// The kind of item a saved search looks for, read from the link itself
     /// without asking the site. `None` when it doesn't say.
     fn link_category(&self, link: &TradeSearchLink) -> Option<ItemCategory>;
+}
+
+/// The kind of item a saved search looks for, read from the link itself
+/// without asking the site. `None` when it doesn't say.
+pub trait LinkCategories: Send + Sync {
+    fn category(&self, link: &TradeSearchLink) -> Option<ItemCategory>;
 }

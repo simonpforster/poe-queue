@@ -188,10 +188,10 @@ proptest! {
                 prop_assert!(c.trade.queue_size >= 1 && c.trade.refresh_limit >= 1);
                 prop_assert!((1..=100_000).contains(&c.limits.register_per_hour));
                 prop_assert!(c.trade.rate_margin_percent <= 50);
-                for d in [c.pricing.refresh_interval, c.trade.min_interval, c.trade.page_wait, c.trade.cache_ttl] {
+                for d in [c.pricing.refresh_interval, c.trade.min_interval, c.trade.page_wait, c.trade.cache_ttl, c.tracker.sync_interval] {
                     prop_assert!(d <= YEAR);
                 }
-                for d in [c.pricing.refresh_interval, c.trade.page_wait, c.trade.cache_ttl] {
+                for d in [c.pricing.refresh_interval, c.trade.page_wait, c.trade.cache_ttl, c.tracker.sync_interval] {
                     prop_assert!(!d.is_zero());
                 }
                 let urls = [

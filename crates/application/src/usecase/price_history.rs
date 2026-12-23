@@ -1,13 +1,12 @@
-//! Charts of an entry's trade search prices (ADR 0016).
+//! The price history of an entry's trade search (ADR 0016). It is empty until
+//! the tracker serves the history (ADR 0018, PR 5).
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use poe_queue_domain::group::value::GroupId;
-use poe_queue_domain::item::value::MOST_SHOWN_EXALTED;
 use poe_queue_domain::queue::error::QueueError;
 use poe_queue_domain::queue::value::QueueItemId;
-use poe_queue_domain::time::{Duration, Timestamp, now};
 use poe_queue_domain::trade::TradeSearchLink;
 use poe_queue_domain::user::value::UserId;
 
@@ -15,20 +14,14 @@ use crate::port::inbound::price_history::{EntryHistory, HistoryRange, ViewPriceH
 use crate::port::inbound::queue::QueueServiceError;
 use crate::port::outbound::group_repo::GroupRepository;
 use crate::port::outbound::item_repo::ItemRepository;
-use crate::port::outbound::price_history_repo::{PriceHistoryRepository, PricePoint, SeriesKey};
 use crate::port::outbound::queue_repo::QueueRepository;
 
-/// Longest history a request reads: a league is about four months.
-const MOST_DAYS: i64 = 200;
-/// Far enough back to find a point older than the card's week.
-const CARD_LOOKBACK_DAYS: i64 = 30;
 const UNKNOWN_ENTRY: &str = "Unknown item";
 
 pub struct PriceHistoryUseCase {
     groups: Arc<dyn GroupRepository>,
     queues: Arc<dyn QueueRepository>,
     items: Arc<dyn ItemRepository>,
-    history: Arc<dyn PriceHistoryRepository>,
 }
 
 impl PriceHistoryUseCase {
@@ -36,34 +29,13 @@ impl PriceHistoryUseCase {
         groups: Arc<dyn GroupRepository>,
         queues: Arc<dyn QueueRepository>,
         items: Arc<dyn ItemRepository>,
-        history: Arc<dyn PriceHistoryRepository>,
     ) -> Self {
         Self {
             groups,
             queues,
             items,
-            history,
         }
     }
-}
-
-/// The change from the newest point to the last priced one at least `window`
-/// before `at`. Only for a newest point that is priced and within `window`
-/// of `at`, so an old price isn't called a day's change.
-fn change_over(points: &[PricePoint], window: Duration, at: Timestamp) -> Option<f64> {
-    // The same prices the chart draws; an absurd one is no price.
-    let valid = |m: &f64| *m > 0.0 && *m <= MOST_SHOWN_EXALTED;
-    let last = points.last()?;
-    let latest = last.median_exalted.filter(valid)?;
-    if last.recorded_at <= at - window {
-        return None;
-    }
-    let before = points
-        .iter()
-        .rev()
-        .find(|p| p.recorded_at <= at - window && p.median_exalted.is_some_and(|m| valid(&m)))?
-        .median_exalted?;
-    Some((latest - before) / before)
 }
 
 #[async_trait]
@@ -73,7 +45,7 @@ impl ViewPriceHistory for PriceHistoryUseCase {
         viewer: Option<&UserId>,
         group: &GroupId,
         entry: &QueueItemId,
-        range: HistoryRange,
+        _range: HistoryRange,
     ) -> Result<EntryHistory, QueueServiceError> {
         let found = self
             .groups
@@ -100,7 +72,7 @@ impl ViewPriceHistory for PriceHistoryUseCase {
         let link = entry
             .trade_link()
             .and_then(|url| TradeSearchLink::parse(url).ok());
-        let Some(link) = link else {
+        let Some(_link) = link else {
             return Ok(EntryHistory {
                 points: Vec::new(),
                 change_24h: None,
@@ -110,93 +82,15 @@ impl ViewPriceHistory for PriceHistoryUseCase {
                 entry_name,
             });
         };
-        let at = now();
-        let since = at
-            - Duration::days(match range {
-                HistoryRange::Week => CARD_LOOKBACK_DAYS,
-                HistoryRange::All => MOST_DAYS,
-            });
-        let mut points = self
-            .history
-            .series(&SeriesKey::trade_link(&link), since)
-            .await?;
-        let has_history = !points.is_empty();
-        let (change_24h, change_7d) = (
-            change_over(&points, Duration::hours(24), at),
-            change_over(&points, Duration::days(7), at),
-        );
-        if range == HistoryRange::Week {
-            points.retain(|p| p.recorded_at >= at - Duration::days(7));
-        }
+        // The history of a link comes from the tracker (ADR 0018, PR 5); what
+        // the trade site's searches stored is not shown meanwhile.
         Ok(EntryHistory {
-            points,
-            change_24h,
-            change_7d,
+            points: Vec::new(),
+            change_24h: None,
+            change_7d: None,
             has_search: true,
-            has_history,
+            has_history: false,
             entry_name,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::port::outbound::price_history_repo::PriceSource;
-    use crate::port::outbound::trade_link_price_repo::LinkSearchOutcome;
-    use poe_queue_domain::league::League;
-
-    fn point(hours_ago: i64, median: Option<f64>, outcome: LinkSearchOutcome) -> PricePoint {
-        PricePoint {
-            series: SeriesKey {
-                source: PriceSource::TradeLink,
-                league: League::standard(),
-                subject: "s".into(),
-            },
-            recorded_at: now() - Duration::hours(hours_ago),
-            outcome,
-            median_exalted: median,
-            cheapest_exalted: median,
-            total: 1,
-            divine_exalted: None,
-            asks: Vec::new(),
-        }
-    }
-
-    fn priced(hours_ago: i64, median: f64) -> PricePoint {
-        point(hours_ago, Some(median), LinkSearchOutcome::Priced)
-    }
-
-    #[test]
-    fn change_compares_with_the_last_priced_point_a_window_ago() {
-        let points = [
-            priced(200, 80.0),
-            priced(30, 100.0),
-            priced(25, 110.0),
-            priced(2, 120.0),
-            priced(0, 150.0),
-        ];
-        let day = change_over(&points, Duration::hours(24), now()).unwrap();
-        assert!((day - (150.0 - 110.0) / 110.0).abs() < 1e-9);
-        let week = change_over(&points, Duration::days(7), now()).unwrap();
-        assert!((week - (150.0 - 80.0) / 80.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn a_price_older_than_the_window_is_not_a_change_over_it() {
-        let stale = [priced(100, 100.0), priced(30, 110.0)];
-        assert_eq!(change_over(&stale, Duration::hours(24), now()), None);
-    }
-
-    #[test]
-    fn no_change_without_an_old_enough_or_a_current_price() {
-        let fresh = [priced(2, 100.0), priced(0, 110.0)];
-        assert_eq!(change_over(&fresh, Duration::hours(24), now()), None);
-        let sold_out = [
-            priced(30, 100.0),
-            point(0, None, LinkSearchOutcome::NoListings),
-        ];
-        assert_eq!(change_over(&sold_out, Duration::hours(24), now()), None);
-        assert_eq!(change_over(&[], Duration::hours(24), now()), None);
     }
 }

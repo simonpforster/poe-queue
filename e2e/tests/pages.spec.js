@@ -30,7 +30,7 @@ test("the other pages fit a phone, with the longest names, and keep their fields
   expect(added.ok()).toBe(true);
   await page.goto(url);
   const editPath = await page.locator('a[href$="/edit"]').first().getAttribute("href");
-  const historyPath = await page.locator('a[href$="/history"]').first().getAttribute("href");
+  const historyPath = editPath.replace(/\/edit$/, "/history");
 
   for (const path of ["/login", "/register", "/dashboard", "/items?q=divine", `${url}/activity`, `${url}/purchased`, editPath, historyPath]) {
     await page.goto(path);

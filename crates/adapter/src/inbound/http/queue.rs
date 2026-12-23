@@ -20,15 +20,12 @@ use poe_queue_application::port::inbound::queue::{
     BoardView, EntryEdit, EntryView, ManageQueue, NewEntry, PurchasedShown, QueryQueue,
     QueueServiceError, ValueSource,
 };
-use poe_queue_application::port::inbound::trade_link::{
-    RefreshTradeLinkPrices, TradeLinkPrice, TradeLinkProblem,
-};
+use poe_queue_application::port::inbound::trade_link::{TradeLinkPrice, TradeLinkProblem};
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;
 use poe_queue_domain::queue::error::QueueError;
 use poe_queue_domain::queue::value::{Destination, QueueItemId, QueueStatus};
-use poe_queue_domain::trade::TradeSearchLink;
 
 use super::crafting::gem::{GemCraftNote, spawn_lookup};
 use super::error::{AppError, group_error_status};
@@ -77,7 +74,6 @@ pub struct EntryRow {
     pub trade_link: Option<String>,
     /// Where the price history of the entry's trade search is, when its link
     /// is one.
-    pub history_url: Option<String>,
     /// Why the trade link gives no price, e.g. "no instant buyout listings".
     pub trade_note: Option<String>,
     pub notes: Option<String>,
@@ -152,8 +148,7 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
         url: format!("/groups/{group_id}/entries/{}", e.id.as_uuid()),
         item_name: item
             .filter(|_| e.custom_name.is_some())
-            .map(|i| i.name.clone())
-            .or_else(|| listed_name(&e)),
+            .map(|i| i.name.clone()),
         base_type: item.and_then(|i| i.base_type.clone()),
         fallback_icon: icon_ref(e.category),
         icon_url: e.icon_url,
@@ -177,11 +172,6 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
         name_required: item.is_none(),
         custom_name: e.custom_name.unwrap_or_default(),
         display_name: e.display_name,
-        history_url: e
-            .trade_link
-            .as_deref()
-            .filter(|url| TradeSearchLink::parse(url).is_ok())
-            .map(|_| format!("/groups/{group_id}/entries/{}/history", e.id.as_uuid())),
         trade_link: e.trade_link,
         trade_note: e.trade_price.as_ref().filter(|_| open).and_then(trade_note),
         notes: e.notes,
@@ -190,14 +180,6 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
         up_to: (queued && index > 0).then(|| index - 1),
         down_to: (queued && index + 1 < len).then_some(index + 1),
     }
-}
-
-/// The unique a custom entry's trade link lists, when its name doesn't
-/// already say so: e.g. "Headhunter" next to "chase belt".
-fn listed_name(e: &EntryView) -> Option<String> {
-    let listed = e.listed_name.as_deref()?;
-    let shown = e.display_name.to_lowercase();
-    (!shown.contains(&listed.to_lowercase())).then(|| listed.to_string())
 }
 
 /// " of the N on the trade link", for the price's hover text.
@@ -211,6 +193,17 @@ fn trade_note(p: &TradeLinkPrice) -> Option<String> {
     Some(match p.problem.as_ref()? {
         TradeLinkProblem::NotASearch => "not a trade site search, so not priced".to_string(),
         TradeLinkProblem::NotSearched => "price pending".to_string(),
+        TradeLinkProblem::NoTracker => {
+            "no price service set up: trade links are not priced".to_string()
+        }
+        TradeLinkProblem::Dormant => "price paused: nobody has looked at it lately".to_string(),
+        TradeLinkProblem::Ended => "search ended on the tracker: no price".to_string(),
+        TradeLinkProblem::NotTracked => {
+            "not tracked: the price service refused this link".to_string()
+        }
+        TradeLinkProblem::TooOld => "price too old to show".to_string(),
+        TradeLinkProblem::OtherCurrency => "priced in a currency the board can't show".to_string(),
+        TradeLinkProblem::TrackerUnavailable => "tracker unavailable: no price".to_string(),
         TradeLinkProblem::Expired => "search expired or unreadable: no price".to_string(),
         TradeLinkProblem::NoListings => "no instant buyout listings".to_string(),
         TradeLinkProblem::NoRates { league } => {
@@ -225,7 +218,9 @@ fn spawn_link_lookup(state: &AppState, link: Option<&str>) {
     let Some(link) = link.map(str::trim).filter(|l| !l.is_empty()) else {
         return;
     };
-    let (links, link) = (state.trade_links.clone(), link.to_string());
+    let (Some(links), link) = (state.trade_links.clone(), link.to_string()) else {
+        return;
+    };
     tokio::spawn(async move {
         if let Err(e) = links.refresh_one(&link).await {
             tracing::warn!(error = %e, "trade link lookup failed");

@@ -55,6 +55,10 @@ module.exports = defineConfig({
         COOKIE_SECURE: "false",
         POE2SCOUT_URL: `http://127.0.0.1:${STUB_PORT}`,
         TRADE_URL: `http://127.0.0.1:${STUB_PORT}`,
+        TRACKER_URL: `http://127.0.0.1:${STUB_PORT}`,
+        TRACKER_SYNC_INTERVAL: "5s",
+        TRACKER_TOKEN: "",
+        TRACKER_CLIENT_KEY_SECRET: "",
         TRADE_CONTACT: "",
         // The stub has no limits, and the app queues every trade request, so
         // the default 1s gap would put a later test's search behind earlier ones.

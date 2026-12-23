@@ -71,20 +71,6 @@ pub(crate) async fn asking_exalted(
         .collect())
 }
 
-/// The league's divine in exalted, when the catalogue prices it.
-pub(crate) async fn divine_rate(
-    items: &dyn ItemRepository,
-    league: &League,
-) -> Result<Option<f64>, RepoError> {
-    let found = items
-        .find_by_api_ids(league, &["divine".to_string()])
-        .await?;
-    Ok(found
-        .get("divine")
-        .and_then(|i| i.current_price().map(|p| p.amount))
-        .filter(|r| r.is_finite() && *r > 0.0))
-}
-
 /// How many searches of one pass wait in the trade queue at once: enough to
 /// keep it busy, few enough to leave its background room to others.
 const SWEEP_IN_QUEUE: usize = 16;

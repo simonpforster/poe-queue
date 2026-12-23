@@ -268,15 +268,25 @@ impl PriceTracker for HttpPriceTracker {
             let list: Vec<&str> = chunk.iter().map(TrackerId::as_str).collect();
             let path = format!("/latest?ids={}&unit={}", list.join(","), unit_name(unit));
             let page: LatestManyDto = self.get(&path).await?;
+            // One item the client can't read is dropped, not the whole read.
             for item in page.items {
-                all.items.push(LatestItem {
-                    id: id_of(&item.id)?,
-                    state: state_of(&item.state)?,
-                    latest: item.latest.map(PriceDto::into_domain).transpose()?,
-                });
+                let read = (|| {
+                    Ok::<_, TrackerError>(LatestItem {
+                        id: id_of(&item.id)?,
+                        state: state_of(&item.state)?,
+                        latest: item.latest.map(PriceDto::into_domain).transpose()?,
+                    })
+                })();
+                match read {
+                    Ok(item) => all.items.push(item),
+                    Err(e) => tracing::warn!(error = %e, "tracker item skipped"),
+                }
             }
             for id in page.not_found {
-                all.not_found.push(id_of(&id)?);
+                match id_of(&id) {
+                    Ok(id) => all.not_found.push(id),
+                    Err(e) => tracing::warn!(error = %e, "tracker id skipped"),
+                }
             }
         }
         Ok(all)
