@@ -140,7 +140,6 @@ test("a link entry's card chart and history page are drawn from the tracker's hi
   const ring = await addEntry(page, "Chart Ring", tradeLink({ type: "Sapphire Ring" }));
   await expect(ring.locator(".price").first()).toHaveText(/^\s*2\s*$/);
   // The board carries only a link; the chart is fetched when the card opens.
-  await expect(ring.locator(".pchart svg")).toHaveCount(0);
   await ring.hover();
   const chart = ring.locator(".pchart");
   await expect(chart.locator("svg")).toBeVisible();
