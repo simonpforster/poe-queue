@@ -19,7 +19,7 @@ An entry's image was worked out on every render: the catalogue item's icon, else
 `queue_items.icon_url` (migration 011) is written only when there is an image to write, and never cleared:
 
 - when an entry is added or edited, from the catalogue and the cached searches;
-- when a trade search finds an image, on every custom entry with that link or gem;
+- when a trade search finds an image, on every custom entry with that link or gem, and before the search's price is saved (the board draws the image from the saved price, so an entry bought right after must already have it). A bought entry gets it only if it has none: one with an image keeps it, at the write as well as the read. A failure storing the image is logged and the price is saved anyway;
 - on startup and after each scheduled catalogue refresh, for all entries. This also fills in entries from before the migration.
 
 Saving a queue doesn't write the column of existing entries. A save writes back every entry it loaded, so it could otherwise undo an image that a background search stored in between.

@@ -24,6 +24,23 @@ impl SqliteQueueRepository {
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
+
+    async fn write_icons(
+        &self,
+        sql: &'static str,
+        icons: &[(QueueItemId, ItemIcon)],
+    ) -> Result<(), RepoError> {
+        let mut tx = self.pool.begin().await.map_err(|e| db_err(&e))?;
+        for (id, icon) in icons {
+            sqlx::query(sql)
+                .bind(icon.as_str())
+                .bind(id.as_uuid().to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| db_err(&e))?;
+        }
+        tx.commit().await.map_err(|e| db_err(&e))
+    }
 }
 
 #[async_trait]
@@ -99,7 +116,7 @@ impl QueueRepository for SqliteQueueRepository {
         with_leagues(rows)
     }
 
-    async fn open_custom_entries_containing(
+    async fn custom_entries_needing_picture_containing(
         &self,
         needle: &str,
     ) -> Result<Vec<(League, QueueItem)>, RepoError> {
@@ -108,7 +125,8 @@ impl QueueRepository for SqliteQueueRepository {
                     q.position, q.status, q.added_by, q.notes, q.icon_url, q.created_at,
                     q.updated_at
              FROM queue_items q JOIN groups g ON g.id = q.group_id
-             WHERE q.poe_item_id IS NULL AND q.status IN ('queued', 'staged')
+             WHERE q.poe_item_id IS NULL
+               AND (q.status IN ('queued', 'staged') OR q.icon_url IS NULL OR q.icon_url = '')
                AND (instr(lower(q.custom_name), lower(?1)) > 0
                     OR instr(lower(q.trade_link), lower(?1)) > 0)",
         )
@@ -120,16 +138,20 @@ impl QueueRepository for SqliteQueueRepository {
     }
 
     async fn remember_icons(&self, icons: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError> {
-        let mut tx = self.pool.begin().await.map_err(|e| db_err(&e))?;
-        for (id, icon) in icons {
-            sqlx::query("UPDATE queue_items SET icon_url = ? WHERE id = ?")
-                .bind(icon.as_str())
-                .bind(id.as_uuid().to_string())
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| db_err(&e))?;
-        }
-        tx.commit().await.map_err(|e| db_err(&e))
+        self.write_icons("UPDATE queue_items SET icon_url = ? WHERE id = ?", icons)
+            .await
+    }
+
+    async fn remember_found_icons(
+        &self,
+        icons: &[(QueueItemId, ItemIcon)],
+    ) -> Result<(), RepoError> {
+        self.write_icons(
+            "UPDATE queue_items SET icon_url = ? WHERE id = ?
+               AND (status IN ('queued', 'staged') OR icon_url IS NULL OR icon_url = '')",
+            icons,
+        )
+        .await
     }
 
     async fn save(&self, queue: &GroupQueue) -> Result<(), RepoError> {

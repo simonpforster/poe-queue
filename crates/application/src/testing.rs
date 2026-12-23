@@ -346,17 +346,77 @@ pub struct MemQueues {
 
 impl MemQueues {
     /// A staged entry in a new group of `league`.
-    pub fn add_open(&self, league: &League, custom_name: Option<&str>, trade_link: Option<&str>) {
+    pub fn add_open(
+        &self,
+        league: &League,
+        custom_name: Option<&str>,
+        trade_link: Option<&str>,
+    ) -> QueueItemId {
         let group = GroupId::new();
         let mut queue = GroupQueue::load(group.clone(), vec![]);
         let details = EntryDetails::new(custom_name, trade_link, None).unwrap();
         queue
             .add(None, UserId::new(), details, Destination::Staging)
             .unwrap();
+        self.keep(group, league, &queue)
+    }
+
+    /// A bought entry in a new group of `league`, keeping `icon` if given.
+    pub fn add_purchased(
+        &self,
+        league: &League,
+        custom_name: Option<&str>,
+        trade_link: Option<&str>,
+        icon: Option<ItemIcon>,
+    ) -> QueueItemId {
+        let group = GroupId::new();
+        let mut queue = GroupQueue::load(group.clone(), vec![]);
+        let details = EntryDetails::new(custom_name, trade_link, None).unwrap();
+        queue
+            .add(None, UserId::new(), details, Destination::Queue)
+            .unwrap();
+        let id = queue.entries().iter().next().unwrap().id().clone();
+        queue.mark_purchased(&id).unwrap();
+        let id = self.keep(group, league, &queue);
+        if let Some(icon) = icon {
+            self.set_icon(&id, &icon);
+        }
+        id
+    }
+
+    /// The image the entry keeps.
+    pub fn icon_of(&self, id: &QueueItemId) -> Option<ItemIcon> {
+        self.entries.lock().unwrap().get(id)?.icon().cloned()
+    }
+
+    fn keep(&self, group: GroupId, league: &League, queue: &GroupQueue) -> QueueItemId {
         self.leagues.lock().unwrap().insert(group, league.clone());
         let mut entries = self.entries.lock().unwrap();
+        let mut last = None;
         for e in queue.entries() {
             entries.insert(e.id().clone(), e.clone());
+            last = Some(e.id().clone());
+        }
+        last.unwrap()
+    }
+
+    fn set_icon(&self, id: &QueueItemId, icon: &ItemIcon) {
+        let mut map = self.entries.lock().unwrap();
+        if let Some(e) = map.get_mut(id) {
+            *e = QueueItem::reconstitute(QueueItemRecord {
+                id: e.id().clone(),
+                group_id: e.group_id().clone(),
+                poe_item_id: e.poe_item_id().cloned(),
+                custom_name: e.custom_name().map(Into::into),
+                trade_link: e.trade_link().map(Into::into),
+                position: e.position().copied(),
+                status: *e.status(),
+                added_by: e.added_by().clone(),
+                notes: e.notes().map(Into::into),
+                icon: Some(icon.clone()),
+                created_at: *e.created_at(),
+                updated_at: *e.updated_at(),
+            });
         }
     }
 
@@ -450,7 +510,7 @@ impl QueueRepository for MemQueues {
             .map(|e| (self.league_of(e.group_id()), e.clone()))
             .collect())
     }
-    async fn open_custom_entries_containing(
+    async fn custom_entries_needing_picture_containing(
         &self,
         needle: &str,
     ) -> Result<Vec<(League, QueueItem)>, RepoError> {
@@ -463,7 +523,7 @@ impl QueueRepository for MemQueues {
             .unwrap()
             .values()
             .filter(|e| {
-                Self::open(e)
+                (Self::open(e) || e.icon().is_none())
                     && e.poe_item_id().is_none()
                     && (has(e.custom_name()) || has(e.trade_link()))
             })
@@ -472,23 +532,25 @@ impl QueueRepository for MemQueues {
     }
     async fn remember_icons(&self, icons: &[(QueueItemId, ItemIcon)]) -> Result<(), RepoError> {
         self.calls.hit();
-        let mut map = self.entries.lock().unwrap();
         for (id, icon) in icons {
-            if let Some(e) = map.get_mut(id) {
-                *e = QueueItem::reconstitute(QueueItemRecord {
-                    id: e.id().clone(),
-                    group_id: e.group_id().clone(),
-                    poe_item_id: e.poe_item_id().cloned(),
-                    custom_name: e.custom_name().map(Into::into),
-                    trade_link: e.trade_link().map(Into::into),
-                    position: e.position().copied(),
-                    status: *e.status(),
-                    added_by: e.added_by().clone(),
-                    notes: e.notes().map(Into::into),
-                    icon: Some(icon.clone()),
-                    created_at: *e.created_at(),
-                    updated_at: *e.updated_at(),
-                });
+            self.set_icon(id, icon);
+        }
+        Ok(())
+    }
+    async fn remember_found_icons(
+        &self,
+        icons: &[(QueueItemId, ItemIcon)],
+    ) -> Result<(), RepoError> {
+        self.calls.hit();
+        for (id, icon) in icons {
+            let allowed = self
+                .entries
+                .lock()
+                .unwrap()
+                .get(id)
+                .is_some_and(|e| Self::open(e) || e.icon().is_none());
+            if allowed {
+                self.set_icon(id, icon);
             }
         }
         Ok(())
@@ -559,6 +621,8 @@ impl AuditRepository for MemAudit {
 pub struct MemGemPrices {
     pub records: Mutex<HashMap<(League, String), GemPriceRecord>>,
     pub calls: Calls,
+    /// Runs as a save starts, to see what else has happened by then.
+    pub before_save: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 #[async_trait]
@@ -593,6 +657,9 @@ impl GemPriceRepository for MemGemPrices {
     }
     async fn save(&self, r: &GemPriceRecord) -> Result<(), RepoError> {
         self.calls.hit();
+        if let Some(hook) = &*self.before_save.lock().unwrap() {
+            hook();
+        }
         self.records
             .lock()
             .unwrap()
@@ -613,6 +680,8 @@ impl GemPriceRepository for MemGemPrices {
 pub struct MemLinkPrices {
     pub records: Mutex<HashMap<TradeSearchLink, TradeLinkPriceRecord>>,
     pub calls: Calls,
+    /// Runs as a save starts, to see what else has happened by then.
+    pub before_save: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 #[async_trait]
@@ -637,6 +706,9 @@ impl TradeLinkPriceRepository for MemLinkPrices {
     }
     async fn save(&self, r: &TradeLinkPriceRecord) -> Result<(), RepoError> {
         self.calls.hit();
+        if let Some(hook) = &*self.before_save.lock().unwrap() {
+            hook();
+        }
         self.records
             .lock()
             .unwrap()

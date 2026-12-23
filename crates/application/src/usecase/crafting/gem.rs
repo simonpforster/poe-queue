@@ -11,7 +11,7 @@ use poe_queue_domain::crafting::verdict::Verdict;
 use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::league::League;
 use poe_queue_domain::time::{Duration, Timestamp, now};
-use tracing::info;
+use tracing::{info, warn};
 
 use super::prices::CraftPrices;
 use super::trade::{buy_price, cached_problem, search_failure};
@@ -112,18 +112,24 @@ impl GemCraftUseCase {
 
     /// Store a search for `target`, and its image on the entries for it.
     async fn store(&self, target: &GemTarget, record: &GemPriceRecord) -> Result<(), RepoError> {
-        self.gem_prices.save(record).await?;
+        // The image first: once the price is saved the board draws it from there,
+        // and an entry bought from then on must already have kept it.
         if let Some(icon) = &record.icon {
             // Entries may space a name differently, so look for its first word.
             let word = target.name().split(' ').next().unwrap_or_default();
-            remember_found(self.queues.as_ref(), word, icon, |in_league, e| {
+            let stored = remember_found(self.queues.as_ref(), word, icon, |in_league, e| {
                 *in_league == record.league
                     && e.custom_name()
                         .and_then(GemTarget::from_entry_name)
                         .is_some_and(|t| t.key() == target.key())
             })
-            .await?;
+            .await;
+            // The price is worth keeping even when the entries' image isn't stored.
+            if let Err(e) = stored {
+                warn!(gem = %record.target, error = %e, "could not store a gem's image on its entries");
+            }
         }
+        self.gem_prices.save(record).await?;
         info!(league = %record.league, gem = %record.target, price = ?record.price_exalted, "gem trade price stored");
         Ok(())
     }
@@ -506,6 +512,30 @@ mod tests {
         fn searches(&self) -> u32 {
             *self.trade.searches.lock().unwrap()
         }
+    }
+
+    #[tokio::test]
+    async fn the_image_is_kept_on_the_entry_before_the_price_is_saved() {
+        let f = fixture(false, vec![(l(), "Spark 21/20".into())]).await;
+        let id = f.queues.all_entries().await.unwrap()[0].1.id().clone();
+        // The board draws the image from the saved price, so an entry bought
+        // from then on must already have kept it.
+        let at_save = Arc::new(Mutex::new(None));
+        let (queues, seen) = (f.queues.clone(), at_save.clone());
+        *f.gem_prices.before_save.lock().unwrap() = Some(Box::new(move || {
+            *seen.lock().unwrap() = Some(queues.icon_of(&id));
+        }));
+
+        f.uc.compare(&l(), &gem("spark"), TradeLookup::IfStale)
+            .await
+            .unwrap();
+
+        let kept = at_save.lock().unwrap().clone();
+        assert_eq!(
+            kept,
+            Some(ItemIcon::parse("https://web.poecdn.com/gen/Spark.png")),
+            "the entry had its image when the price was saved"
+        );
     }
 
     #[tokio::test]
