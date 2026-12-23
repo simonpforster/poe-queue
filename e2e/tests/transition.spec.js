@@ -6,6 +6,7 @@ const { stubItemImages } = require("../item-images");
 test("an aborted view transition still swaps, clears the form and raises no page error", async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
   await stubItemImages(context);
+  // A stub, since Chrome only aborts when its frames are slow: the callback runs late and every promise but its own rejects.
   await context.addInitScript(() => {
     document.startViewTransition = (update) => {
       const abort = () => Promise.reject(new DOMException("Transition was aborted because of timeout in DOM update", "TimeoutError"));

@@ -38,13 +38,20 @@
       cfg.drop = 0;
       cfg.transition = null;
     }
-    // Chrome aborts a slow view transition and fixi (still so upstream) then skips fx:swapped; wait for the update instead.
+    // Chrome aborts slow view transitions and fixi then skips fx:swapped; wait for the update instead.
     var start = cfg.transition;
     if (start) cfg.transition = function(update){
-      var applied, ran = new Promise(function(done){ applied = done; });
-      var vt = start(function(){ try { return update(); } finally { applied(); } });
+      var vt;
+      var finished = new Promise(function(done, fail){
+        vt = start(function(){
+          var out;
+          try { out = Promise.resolve(update()); } catch (err) { out = Promise.reject(err); }
+          out.then(done, fail);
+          return out;
+        });
+      });
       [vt.ready, vt.finished, vt.updateCallbackDone].forEach(function(p){ p.catch(function(){}); });
-      return { finished: ran };
+      return { finished: finished };
     };
   });
 
