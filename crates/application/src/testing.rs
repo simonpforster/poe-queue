@@ -30,6 +30,11 @@ use crate::port::outbound::pricing::{
     ExternalLeague, ExternalPricedItem, PricingError, PricingService,
 };
 use crate::port::outbound::queue_repo::QueueRepository;
+use crate::port::outbound::tracked_search_repo::{SearchKey, SearchKind, TrackedSearchRepository};
+use crate::port::outbound::tracker::{
+    ClientKey, History, LatestPrices, PriceTracker, PriceUnit, Resolution, TrackedSearch,
+    TrackerError, TrackerId, TrackerQuery, TrackerStatus, ViewReport,
+};
 use crate::port::outbound::user_repo::UserRepository;
 
 /// Counts repository calls, one per method call, which is about one query
@@ -684,5 +689,117 @@ mod tests {
             .unwrap();
         items.last_price_update(&League::standard()).await.unwrap();
         assert_eq!(items.calls.count(), 2);
+    }
+}
+
+/// A price tracker that answers what it was told to, and counts its requests.
+#[derive(Default)]
+pub struct FakeTracker {
+    pub registers: Mutex<HashMap<String, Result<TrackedSearch, TrackerError>>>,
+    pub latest: Mutex<Option<Result<LatestPrices, TrackerError>>>,
+    pub register_calls: Mutex<Vec<String>>,
+    pub latest_calls: Mutex<Vec<Vec<TrackerId>>>,
+    /// The order the tracker was called in.
+    pub order: Mutex<Vec<&'static str>>,
+    /// How long a registration takes.
+    pub register_delay: Mutex<Option<std::time::Duration>>,
+}
+
+#[async_trait]
+impl PriceTracker for FakeTracker {
+    async fn register(
+        &self,
+        query: &TrackerQuery,
+        _: Option<&ClientKey>,
+    ) -> Result<TrackedSearch, TrackerError> {
+        let link = match query {
+            TrackerQuery::Link(link) => link,
+            TrackerQuery::Query { json, .. } => json,
+        };
+        self.order.lock().unwrap().push("register");
+        let delay = *self.register_delay.lock().unwrap();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
+        self.register_calls.lock().unwrap().push(link.clone());
+        self.registers
+            .lock()
+            .unwrap()
+            .get(link)
+            .cloned()
+            .unwrap_or(Err(TrackerError::Unavailable("down".into())))
+    }
+    async fn latest_many(
+        &self,
+        ids: &[TrackerId],
+        _: PriceUnit,
+    ) -> Result<LatestPrices, TrackerError> {
+        self.order.lock().unwrap().push("latest");
+        self.latest_calls.lock().unwrap().push(ids.to_vec());
+        self.latest
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(Err(TrackerError::Unavailable("down".into())))
+    }
+    async fn history(
+        &self,
+        _: &TrackerId,
+        _: poe_queue_domain::time::Timestamp,
+        _: poe_queue_domain::time::Timestamp,
+        _: Resolution,
+        _: PriceUnit,
+    ) -> Result<History, TrackerError> {
+        unreachable!()
+    }
+    async fn status(&self) -> Result<TrackerStatus, TrackerError> {
+        unreachable!()
+    }
+    async fn report_views(&self, _: &[ViewReport]) -> Result<u32, TrackerError> {
+        unreachable!()
+    }
+    async fn report_keepalives(&self, _: &[ViewReport]) -> Result<u32, TrackerError> {
+        unreachable!()
+    }
+}
+
+/// Tracker search ids kept in memory, by kind.
+#[derive(Default)]
+pub struct MemTrackedSearches(pub Mutex<HashMap<(SearchKind, SearchKey), (TrackerId, Timestamp)>>);
+
+#[async_trait]
+impl TrackedSearchRepository for MemTrackedSearches {
+    async fn all(
+        &self,
+        kind: SearchKind,
+    ) -> Result<Vec<(SearchKey, TrackerId, Timestamp)>, RepoError> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((k, _), _)| *k == kind)
+            .map(|((_, key), (id, at))| (key.clone(), id.clone(), *at))
+            .collect())
+    }
+    async fn save(
+        &self,
+        kind: SearchKind,
+        key: &SearchKey,
+        id: &TrackerId,
+        at: Timestamp,
+    ) -> Result<(), RepoError> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert((kind, key.clone()), (id.clone(), at));
+        Ok(())
+    }
+    async fn forget(&self, kind: SearchKind, keys: &[SearchKey]) -> Result<(), RepoError> {
+        self.0
+            .lock()
+            .unwrap()
+            .retain(|(k, key), _| *k != kind || !keys.contains(key));
+        Ok(())
     }
 }

@@ -60,9 +60,6 @@ module.exports = defineConfig({
         TRACKER_TOKEN: "",
         TRACKER_CLIENT_KEY_SECRET: "",
         TRADE_CONTACT: "",
-        // The stub has no limits, and the app queues every trade request, so
-        // the default 1s gap would put a later test's search behind earlier ones.
-        TRADE_MIN_INTERVAL: "0ms",
         TRUSTED_PROXY_HOPS: "0",
         // Every spec registers its users from this one address; the default 10 an hour would 429 a retry.
         REGISTER_LIMIT: "1000",
@@ -73,9 +70,6 @@ module.exports = defineConfig({
         // The old names too: left over in a .env, they'd clash with these.
         DATABASE_URL: "",
         PRICE_REFRESH_MINUTES: "",
-        TRADE_MIN_INTERVAL_MS: "",
-        TRADE_PAGE_WAIT_SECS: "",
-        TRADE_CACHE_MINUTES: "",
         RUST_LOG: "warn",
       },
     },

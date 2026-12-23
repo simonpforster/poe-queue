@@ -14,10 +14,14 @@ use poe_queue_application::port::inbound::trade_link::RefreshTradeLinkPrices;
 
 use super::http::rate_limit::AuthLimits;
 
-/// With the tracker on: register the open entries' links, then read their
-/// prices on startup and on every interval. A pass that fails is logged and
-/// retried on the next tick; boards keep the prices they have.
-pub fn spawn_tracker_sync(links: Arc<dyn RefreshTradeLinkPrices>, every: Duration) {
+/// With the tracker on: register the open entries' links and 21/20 gems, then
+/// read their prices on startup and on every interval. A pass that fails is
+/// logged and retried on the next tick; boards keep the prices they have.
+pub fn spawn_tracker_sync(
+    links: Arc<dyn RefreshTradeLinkPrices>,
+    gems: Arc<dyn RefreshGemPrices>,
+    every: Duration,
+) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(every);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -25,31 +29,31 @@ pub fn spawn_tracker_sync(links: Arc<dyn RefreshTradeLinkPrices>, every: Duratio
             // The first tick completes at once: the startup sync.
             ticker.tick().await;
             if let Err(e) = links.refresh_queued().await {
-                tracing::warn!(error = %e, "tracker sync failed");
+                tracing::warn!(error = %e, "tracker sync of links failed");
+            }
+            if let Err(e) = gems.refresh_queued().await {
+                tracing::warn!(error = %e, "tracker sync of gems failed");
             }
         }
     });
 }
 
 /// Refresh the price catalogue on startup when it is stale, then on every
-/// interval, each time followed by trade prices of 21/20 gems in open queues.
-/// Failures are logged and retried on the next tick; search keeps serving
-/// cached prices in the meantime.
+/// interval. Failures are logged and retried on the next tick; search keeps
+/// serving cached prices in the meantime.
 pub fn spawn_price_refresh(
     prices: Arc<dyn RefreshPrices>,
-    gems: Arc<dyn RefreshGemPrices>,
     icons: Arc<dyn KeepEntryIcons>,
     every: Duration,
 ) {
     tokio::spawn(async move {
         match prices.needs_refresh().await {
             Ok(true) => {
-                refresh(prices.as_ref(), gems.as_ref(), icons.as_ref()).await;
+                refresh(prices.as_ref(), icons.as_ref()).await;
             }
             Ok(false) => {
                 tracing::info!("cached prices are fresh; skipping startup refresh");
                 refresh_icons(icons.as_ref()).await;
-                refresh_gems(gems.as_ref()).await;
             }
             Err(e) => tracing::warn!(error = %e, "could not check price freshness"),
         }
@@ -58,37 +62,23 @@ pub fn spawn_price_refresh(
         ticker.tick().await; // the first tick completes immediately
         loop {
             ticker.tick().await;
-            refresh(prices.as_ref(), gems.as_ref(), icons.as_ref()).await;
+            refresh(prices.as_ref(), icons.as_ref()).await;
         }
     });
 }
 
-async fn refresh(
-    prices: &dyn RefreshPrices,
-    gems: &dyn RefreshGemPrices,
-    icons: &dyn KeepEntryIcons,
-) {
+async fn refresh(prices: &dyn RefreshPrices, icons: &dyn KeepEntryIcons) {
     if let Err(e) = prices.refresh().await {
         tracing::warn!(error = %e, "price refresh failed; serving cached prices");
     }
     refresh_icons(icons).await;
-    refresh_gems(gems).await;
 }
 
-/// Trade searches store the images they find themselves; this picks up the
-/// catalogue's, and entries from before images were stored.
+/// Give entries the catalogue's images, and entries from before images were
+/// stored.
 async fn refresh_icons(icons: &dyn KeepEntryIcons) {
     if let Err(e) = icons.refresh_stored().await {
         tracing::warn!(error = %e, "entry image refresh failed");
-    }
-}
-
-/// Stale gem searches of open queues, in the trade queue's background lane
-/// (ADR 0015): the longest unsearched first, a capped number per pass, the
-/// rest on the next tick.
-async fn refresh_gems(gems: &dyn RefreshGemPrices) {
-    if let Err(e) = gems.refresh_queued().await {
-        tracing::warn!(error = %e, "gem trade price refresh failed");
     }
 }
 

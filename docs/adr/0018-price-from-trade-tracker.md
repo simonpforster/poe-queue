@@ -196,7 +196,7 @@ Dependencies still point inward.
 **A. Scope of the move: decided, option 2**
 
 1. **Links and history only; gems stay on the trade site client.** Smaller first step, but the trade client, queue and limiter all stay (nothing big is deleted), and two apps share one IP and one budget, which the tracker's ADR 0001 says must not happen.
-2. **Links, history and gems; delete the trade client.** One gateway to the trade site. Needs gem name resolution (tracker step e) and registrations for hundreds of distinct gems, which stretch every interval as they grow in number. **Chosen by the owner**, in that order: links first, gems once the tracker serves item names.
+2. **Links, history and gems; delete the trade client.** One gateway to the trade site. Needs gem name resolution (tracker step e) and registrations for hundreds of distinct gems, which stretch every interval as they grow in number. **Chosen by the owner**, in that order: links first, then gems. On 2026-12-23 the owner decided gems move without waiting for tracker step (e): the daily gem-name call (`GET /api/trade2/data/items`) stays on the trade client until (e) lands, because names are not a price fallback.
 3. **Everything including the catalogue.** Not possible: the tracker doesn't price currency and has decided not to mirror catalogues.
 
 **B. Where prices live in poe-queue: decided, option 1**
@@ -238,8 +238,8 @@ Each PR ships on its own and passes the hooks and CI.
 3. **feat(adapter)**: the `PriceTracker` port, the HTTP adapter, `TRACKER_URL` and `TRACKER_SYNC_INTERVAL` in `AppConfig`, `.env.example` and README, tests against a stub of the tracker (also used by `e2e/`). Nothing calls it yet. **Can start now** from the proposed spec.
 4. **feat**: the `tracked_searches` table (migration 014) and the sync job, which registers open links and reads `/latest`. Trade links are priced by the tracker only: the `TradeLinkPriceUseCase` sweep and its request-time searches are removed, and with `TRACKER_URL` unset links are unpriced. Needs tracker (b) and (c); (a) adds the degraded marker.
 5. **feat**: the price chart reads `/history`; the history store stops recording. The `ViewReporter` and the `report_view` hook in `PriceHistoryUseCase::entry_history` land here, with `TRACKER_TOKEN` and `TRACKER_CLIENT_KEY_SECRET`. Needs (b). Icons from (d) follow as a small PR.
-6. **feat**: gems register through the tracker. Needs (e).
-7. **chore**: delete the trade client, queue, limiter, `TradeSearch`, the three repositories, the `TRADE_*` settings and their tests; migration 015 drops `gem_prices`, `trade_link_prices`, `price_points` and `price_series`.
+6. **feat**: gems are priced by the tracker only (before (e), owner 2026-12-23): the 21/20 query is registered by query, with the service token, one at a time and without `client`. The trade site is asked for gem names only.
+7. **chore**: delete the trade client (once (e) serves the names), the `gem_prices`, `trade_link_prices` and `price_points` repositories, the `TRADE_*` settings and their tests; migration 015 drops `gem_prices`, `trade_link_prices`, `price_points` and `price_series`.
 8. **docs**: mark ADRs 0011, 0012, 0015 and 0016 as superseded; update CLAUDE.md and `docs/PRD.md`.
 
 Step 4 removes the trade site as a source for links, so it has no fallback to roll back to short of a revert. Gems keep the trade client until step 6; step 7 deletes what is left.
@@ -256,7 +256,8 @@ Step 4 removes the trade site as a source for links, so it has no fallback to ro
   - **Price history (ADR 0016):** nothing records a point for links, and none is shown (no history link, chart or change on a link entry); PR 5 reads the history from the tracker.
   - **Client:** an item in a `/latest` answer that can't be read is skipped and logged, not the whole read.
 - **Pending on the tracker** (its order): (b) the service token, `POST /views` and token registration (API 1.2.0, `feat/service-token`); (c) `POST /searches/batch`; (d) icon, name and rarity on `latest` and listings; (e) `GET /api/v1/items/{realm}`, gem names. `GET /api/v1/status` (a) is in review. PR 4 needs (b) and (c), PR 5 needs (b), PR 6 (gems) needs (e).
-- **Not built in poe-queue:** everything after PR 3 in the PR plan.
+- **Built (PR 6, gems):** `TrackedGemPrices` and `GemCraftUseCase` price a 21/20 gem from the tracker only, sharing the `Tracked` engine with links (`tracked_searches.kind` = `gem`). The trade client shrank to the daily gem-name lookup; its queue, rate-limit state, listings, gem searches and the `TRADE_MIN_INTERVAL`, `TRADE_RATE_MARGIN`, `TRADE_QUEUE_SIZE`, `TRADE_PAGE_WAIT` and `TRADE_CACHE_TTL` settings are gone (ADR 0015 is superseded). Registrations wait up to 30 s, one at a time, board gems first, within `TRADE_REFRESH_LIMIT` per sync pass; expect most gems to sit `pending` for hours (the tracker's interactive lane allows 9 an hour). The craft page's trade link is built from the query. `gem_prices` is read only for the kind and image a gem already has, never for a price, and nothing writes it. A gem with no stored kind shows its buy price and no craft cost ("craft cost unknown") rather than a guessed skill gem, until the tracker serves item properties (step d). New gem entries get the category icon until then.
+- **Not built in poe-queue:** everything after PR 3 in the PR plan except PR 4 and PR 6 (PR 5, the chart, is pending).
 
 ## Consequences
 

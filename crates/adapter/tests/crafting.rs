@@ -1,12 +1,14 @@
 //! Craft versus buy for 21/20 gems: the price check panel and the note on
-//! queue entries. Trade searches are seeded in SQLite; the trade site address
-//! in tests has nothing listening, which stands in for an outage.
+//! queue entries. Prices come from a stand-in poe-trade-tracker (ADR 0018);
+//! the kind and image a gem had from earlier trade searches are seeded in SQLite.
 
 mod support;
 
 use reqwest::StatusCode;
 use reqwest::header::{HeaderMap, HeaderValue};
-use support::{TestApp, between, next_html, spawn};
+use std::time::{Duration, Instant};
+
+use support::{StubGem, TestApp, User, between, gem_stack, next_html, spawn, spawn_gems};
 
 /// Without a league list, Standard is the only league on offer.
 const LEAGUE: &str = "Standard";
@@ -26,19 +28,18 @@ async fn seed_catalogue(app: &TestApp) {
     }
 }
 
-/// A fresh trade search for a skill gem with a typical price.
-async fn seed_trade(app: &TestApp, name: &str, exalted: f64, listings: i64) {
+/// What an earlier trade search kept for a gem: its kind and image. Its price
+/// (1 ex) is never shown.
+async fn seed_trade(app: &TestApp, name: &str) {
     sqlx::query(
         "INSERT INTO gem_prices
              (league, gem, name, known, kind, price_exalted, listings, search_url, icon_url,
               fetched_at)
-         VALUES (?, ?, ?, 1, 'skill', ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, 1, 'skill', 1, 1, ?, ?, ?)",
     )
     .bind(LEAGUE)
     .bind(name.to_lowercase())
     .bind(name)
-    .bind(exalted)
-    .bind(listings)
     .bind(format!("https://trade.test/{name}"))
     .bind(format!("https://web.poecdn.com/gen/image/{name}.png"))
     .bind(poe_queue_domain::time::to_db_string(
@@ -49,6 +50,26 @@ async fn seed_trade(app: &TestApp, name: &str, exalted: f64, listings: i64) {
     .unwrap();
 }
 
+fn gem(name: &'static str, median: Option<f64>, total: u32) -> StubGem {
+    StubGem {
+        name,
+        median,
+        total,
+    }
+}
+
+/// The page once it says `wanted`: prices arrive from the tracker's sync.
+async fn page_with(app: &TestApp, path: &str, user: Option<&User>, wanted: &str) -> String {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let page = app.page(path, user).await;
+        if page.contains(wanted) || Instant::now() > until {
+            return page;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 fn fixi() -> HeaderMap {
     let mut h = HeaderMap::new();
     h.insert("fx-request", HeaderValue::from_static("true"));
@@ -57,9 +78,10 @@ fn fixi() -> HeaderMap {
 
 #[tokio::test]
 async fn price_check_compares_crafting_with_buying() {
-    let app = spawn().await;
+    let stack = gem_stack(vec![gem("Spark", Some(3600.0), 12)]).await;
+    let app = spawn_gems(&stack).await;
     seed_catalogue(&app).await;
-    seed_trade(&app, "Spark", 3600.0, 12).await;
+    seed_trade(&app, "Spark").await;
 
     // Any case, with or without the 21/20 suffix.
     let page = app.page("/items?gem=spark+21%2F20", None).await;
@@ -73,10 +95,26 @@ async fn price_check_compares_crafting_with_buying() {
     assert!(page.contains("4.15 <img"), "saving in divines");
     assert!(page.contains("7.85 <img"), "expected craft cost");
     assert!(page.contains("12 listed"));
-    assert!(page.contains(r#"href="https://trade.test/Spark""#));
+    assert!(
+        page.contains(&format!(
+            r#"href="{}/trade2/search/poe2/Standard?q=%7B"#,
+            stack.trade_url
+        )),
+        "the search, written into the address"
+    );
+    assert_eq!(
+        *stack.registered.lock().unwrap(),
+        ["Spark"],
+        "registered once"
+    );
+    assert_eq!(
+        *stack.trade_paths.lock().unwrap(),
+        ["/api/trade2/data/items"],
+        "the trade site is asked for names only"
+    );
     assert!(
         page.contains(r#"<img class="item-icon" src="https://web.poecdn.com/gen/image/Spark.png" alt="" width="64" height="64" loading="lazy">"#),
-        "the gem's image from its cached search"
+        "the gem's image from an earlier search"
     );
     assert!(page.contains("32 &times; Gemcutter&#39;s Prism"));
     assert!(page.contains("18 attempts"), "the unlucky case");
@@ -115,32 +153,56 @@ async fn price_check_compares_crafting_with_buying() {
 }
 
 #[tokio::test]
-async fn price_check_explains_a_missing_trade_price() {
+async fn price_check_explains_a_missing_price() {
+    // Without a price service the craft side still shows.
     let app = spawn().await;
     seed_catalogue(&app).await;
-
-    // Nothing cached and the trade site unreachable: the craft side still shows.
+    seed_trade(&app, "Arc").await;
     let page = app.page("/items?gem=Arc", None).await;
-    assert!(page.contains("The trade site didn&#39;t answer"));
+    assert!(page.contains("No price service set up"), "{page}");
     assert!(page.contains("7.85 <img"), "expected craft cost");
     assert!(!page.contains("Craft it") && !page.contains("Buy it"));
 
     let page = app.page("/items?gem=%3Cscript%3E", None).await;
     assert!(page.contains("Gem names use letters"));
+
+    // A name the trade site hasn't got is never registered.
+    let stack = gem_stack(vec![gem("Spark", Some(10.0), 1)]).await;
+    let app = spawn_gems(&stack).await;
+    seed_catalogue(&app).await;
+    let page = app.page("/items?gem=Not+A+Gem", None).await;
+    assert!(page.contains("The trade site has no gem called"), "{page}");
+    assert!(stack.registered.lock().unwrap().is_empty());
+
+    // A gem whose kind was never learnt has a buy price and no craft cost.
+    let stack = gem_stack(vec![gem("Arc", Some(40.0), 3)]).await;
+    let app = spawn_gems(&stack).await;
+    seed_catalogue(&app).await;
+    let page = app.page("/items?gem=Arc", None).await;
+    assert!(page.contains("3 listed"), "{page}");
+    assert!(
+        page.contains("Craft cost unknown"),
+        "no guessing the kind: {page}"
+    );
+    assert!(!page.contains("7.85 <img"), "{page}");
 }
 
 #[tokio::test]
 async fn queue_entries_for_21_20_gems_show_craft_versus_buy() {
-    let app = spawn().await;
+    let stack = gem_stack(vec![gem("Spark", Some(1500.0), 4)]).await;
+    let app = spawn_gems(&stack).await;
     seed_catalogue(&app).await;
-    seed_trade(&app, "Spark", 1500.0, 4).await;
+    seed_trade(&app, "Spark").await;
     let alice = app.register("Alice", "alice@example.test").await;
     let group = app.create_group(&alice, "Raid").await;
 
     let board = app.add_entry(&alice, &group, "Spark 21/20", false).await;
     app.add_entry(&alice, &group, "Doom Visor", false).await;
-    // Buying at 1500 ex = 5 divine beats crafting at ~7.85 divine.
     assert!(board.contains("21/20: craft ~7.85"), "{board}");
+    // Buying at 1500 ex = 5 divine beats crafting at ~7.85 divine, once the
+    // tracker's price has been read.
+    let path = format!("/groups/{group}");
+    let board = page_with(&app, &path, Some(&alice), "&rarr; <strong>buy</strong>").await;
     assert!(board.contains("&rarr; <strong>buy</strong>"));
     assert!(board.contains(r#"href="/items?gem=Spark&#38;league=Standard#craft""#));
     assert!(
@@ -148,9 +210,12 @@ async fn queue_entries_for_21_20_gems_show_craft_versus_buy() {
         "the entry shows the gem's image"
     );
 
-    // An entry without a cached search says so, and never waits on trade.
+    // An entry the tracker has no price for says so, and never waits on it.
     let board = app.add_entry(&alice, &group, "Arc 21/20", true).await;
-    assert!(board.contains("No trade price yet."));
+    assert!(
+        board.contains("No price yet") || board.contains("no gem called"),
+        "{board}"
+    );
 
     let page = app.page(&format!("/groups/{group}"), Some(&alice)).await;
     assert_eq!(page.matches("gem-craft\"").count(), 2, "Spark and Arc only");
@@ -158,16 +223,29 @@ async fn queue_entries_for_21_20_gems_show_craft_versus_buy() {
 
 #[tokio::test]
 async fn purchased_gem_entries_keep_their_image_and_price() {
-    let app = spawn().await;
+    let stack = gem_stack(vec![gem("Spark", Some(1500.0), 4)]).await;
+    let app = spawn_gems(&stack).await;
     seed_catalogue(&app).await;
-    seed_trade(&app, "Spark", 1500.0, 4).await;
+    seed_trade(&app, "Spark").await;
     let alice = app.register("Alice", "alice@example.test").await;
     let group = app.create_group(&alice, "Raid").await;
     let mut ws = app.connect_ws(&group, Some(&alice), None).await.unwrap();
     next_html(&mut ws).await;
 
-    let board = app.add_entry(&alice, &group, "Spark 21/20", false).await;
+    app.add_entry(&alice, &group, "Spark 21/20", false).await;
     next_html(&mut ws).await;
+    let board = page_with(
+        &app,
+        &format!("/groups/{group}"),
+        Some(&alice),
+        "<strong>buy</strong>",
+    )
+    .await;
+    // The updates that came with the price are read, so the next one is the purchase's.
+    while tokio::time::timeout(Duration::from_millis(500), next_html(&mut ws))
+        .await
+        .is_ok()
+    {}
     let queued = between(&board, r#"id="queue-list""#, "</ol>");
     let price = between(queued, r#"<span class="price""#, "</span>").to_string();
     assert!(price.contains("<img"), "priced while queued: {price}");

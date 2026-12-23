@@ -24,6 +24,8 @@ use poe_queue_application::port::outbound::tracker::{
 use poe_queue_domain::time::{Timestamp, from_unix_seconds, to_unix_seconds};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// A registration can wait up to 15 s for the tracker's first snapshot.
+const REGISTER_TIMEOUT: Duration = Duration::from_secs(30);
 const USER_AGENT: &str = concat!("poe-queue/", env!("CARGO_PKG_VERSION"));
 /// The tracker takes up to 100 ids a call.
 const LATEST_PER_CALL: usize = 100;
@@ -42,6 +44,8 @@ pub struct HttpPriceTracker {
     token: Option<HeaderValue>,
     /// Set once the tracker has refused the token, so that is logged once.
     refusal_logged: AtomicBool,
+    /// How long a registration is waited for.
+    register_timeout: Duration,
 }
 
 // The token stays out of debug output.
@@ -90,6 +94,7 @@ impl HttpPriceTracker {
             .build()
             .map_err(|e| TrackerError::Unavailable(e.to_string()))?;
         Ok(Self {
+            register_timeout: timeout.max(REGISTER_TIMEOUT),
             http,
             base_url: base_url.trim_end_matches('/').to_string(),
             token,
@@ -247,7 +252,12 @@ impl PriceTracker for HttpPriceTracker {
         if let (Some(_), Some(viewer)) = (&self.token, viewer) {
             body["client"] = json!(viewer.as_str());
         }
-        let request = self.with_token(self.http.post(self.url("/searches")).json(&body));
+        let request = self.with_token(
+            self.http
+                .post(self.url("/searches"))
+                .timeout(self.register_timeout)
+                .json(&body),
+        );
         let response = check(
             send(request).await?,
             self.token.is_some(),

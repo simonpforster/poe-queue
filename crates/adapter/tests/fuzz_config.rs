@@ -7,14 +7,7 @@ use std::time::Duration;
 use poe_queue_adapter::config::{AppConfig, SETTINGS};
 use proptest::prelude::*;
 
-const LEGACY: &[&str] = &[
-    "PRICE_REFRESH_MINUTES",
-    "TRADE_MIN_INTERVAL_MS",
-    "TRADE_PAGE_WAIT_SECS",
-    "TRADE_CACHE_MINUTES",
-    "DATABASE_URL",
-    "K_SERVICE",
-];
+const LEGACY: &[&str] = &["PRICE_REFRESH_MINUTES", "DATABASE_URL", "K_SERVICE"];
 const YEAR: Duration = Duration::from_hours(24 * 365);
 
 fn nasty() -> impl Strategy<Value = String> {
@@ -125,12 +118,7 @@ fn valid(key: &str) -> BoxedStrategy<String> {
         "TRACKER_CLIENT_KEY_SECRET" => "[A-Za-z0-9]{16,40}".boxed(),
         "POE_LEAGUE" => "[A-Za-z][A-Za-z0-9]{0,20}".boxed(),
         "TRADE_CONTACT" => "[a-z]{1,8}@[a-z]{1,8}\\.test".boxed(),
-        "TRADE_RATE_MARGIN" => (0u8..=50, prop::sample::select(vec!["", "%"]))
-            .prop_map(|(n, p)| format!("{n}{p}"))
-            .boxed(),
-        "TRADE_QUEUE_SIZE" | "TRADE_REFRESH_LIMIT" => {
-            (1usize..5000).prop_map(|n| n.to_string()).boxed()
-        }
+        "TRADE_REFRESH_LIMIT" => (1usize..5000).prop_map(|n| n.to_string()).boxed(),
         "K_SERVICE" => Just("svc".to_string()).boxed(),
         _ => duration,
     }
@@ -185,13 +173,12 @@ proptest! {
     fn any_environment_is_accepted_whole_or_refused_by_name(vars in environment()) {
         match read(&vars) {
             Ok(c) => {
-                prop_assert!(c.trade.queue_size >= 1 && c.trade.refresh_limit >= 1);
+                prop_assert!(c.trade.refresh_limit >= 1);
                 prop_assert!((1..=100_000).contains(&c.limits.register_per_hour));
-                prop_assert!(c.trade.rate_margin_percent <= 50);
-                for d in [c.pricing.refresh_interval, c.trade.min_interval, c.trade.page_wait, c.trade.cache_ttl, c.tracker.sync_interval] {
+                for d in [c.pricing.refresh_interval, c.tracker.sync_interval] {
                     prop_assert!(d <= YEAR);
                 }
-                for d in [c.pricing.refresh_interval, c.trade.page_wait, c.trade.cache_ttl, c.tracker.sync_interval] {
+                for d in [c.pricing.refresh_interval, c.tracker.sync_interval] {
                     prop_assert!(!d.is_zero());
                 }
                 let urls = [
@@ -246,8 +233,8 @@ proptest! {
         if let Some(n) = vars.get("REGISTER_LIMIT") {
             prop_assert_eq!(c.limits.register_per_hour.to_string(), n.clone());
         }
-        if let Some(n) = vars.get("TRADE_QUEUE_SIZE") {
-            prop_assert_eq!(c.trade.queue_size.to_string(), n.clone());
+        if let Some(n) = vars.get("TRADE_REFRESH_LIMIT") {
+            prop_assert_eq!(c.trade.refresh_limit.to_string(), n.clone());
         }
     }
 
@@ -306,32 +293,32 @@ proptest! {
             2 => (format!("{n}m"), Duration::from_mins(n)),
             _ => (format!("{n}h"), Duration::from_hours(n)),
         };
-        let vars = HashMap::from([("TRADE_MIN_INTERVAL".to_string(), text)]);
+        let vars = HashMap::from([("TRACKER_SYNC_INTERVAL".to_string(), text)]);
         match read(&vars) {
-            Ok(c) => prop_assert_eq!(c.trade.min_interval, want),
-            Err(_) => prop_assert!(want > YEAR),
+            Ok(c) => prop_assert_eq!(c.tracker.sync_interval, want),
+            Err(_) => prop_assert!(want > YEAR || want.is_zero()),
         }
     }
 
     #[test]
     fn a_deprecated_alias_agrees_with_its_new_name_or_conflicts(
-        a in 0u64..100_000,
+        a in 1u64..100_000,
         change in prop_oneof![Just(0u64), 1u64..100_000],
     ) {
         // The alias often says the same thing, sometimes something else.
-        let b = (a + change) % 100_000;
+        let b = if change == 0 { a } else { (a + change) % 99_999 + 1 };
         let vars = HashMap::from([
-            ("TRADE_MIN_INTERVAL".to_string(), format!("{a}ms")),
-            ("TRADE_MIN_INTERVAL_MS".to_string(), b.to_string()),
+            ("PRICE_REFRESH_INTERVAL".to_string(), format!("{a}m")),
+            ("PRICE_REFRESH_MINUTES".to_string(), b.to_string()),
         ]);
         match read(&vars) {
             Ok(c) => {
                 prop_assert_eq!(a, b);
-                prop_assert_eq!(c.trade.min_interval, Duration::from_millis(a));
+                prop_assert_eq!(c.pricing.refresh_interval, Duration::from_mins(a));
             }
             Err(e) => {
                 prop_assert_ne!(a, b);
-                prop_assert!(e.to_string().contains("TRADE_MIN_INTERVAL_MS"), "{e}");
+                prop_assert!(e.to_string().contains("PRICE_REFRESH_MINUTES"), "{e}");
             }
         }
     }

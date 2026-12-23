@@ -7,14 +7,14 @@ use poe_queue_domain::crafting::verdict::Verdict;
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
 
-use super::{BuyPrice, CraftInput, CraftServiceError, TradeLookup, TradeProblem};
+use super::{BuyPrice, CraftInput, CraftProblem, CraftServiceError, TradeLookup, TradeProblem};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GemCraftView {
     pub league: League,
     pub target: GemTarget,
-    /// From trade listings; skill when no listing showed it yet.
-    pub kind: GemKind,
+    /// Learnt from the gem's first trade listings; `None` while unknown.
+    pub kind: Option<GemKind>,
     pub recipe: CorruptionRecipe,
     pub inputs: Vec<CraftInput>,
     /// `None` when an input has no price.
@@ -22,11 +22,12 @@ pub struct GemCraftView {
     /// Exalted per divine, to show large sums in divines.
     pub divine_rate: Option<f64>,
     pub buy: Option<BuyPrice>,
-    /// The search on the trade website, once searched.
+    /// The search on the trade website, once the gem's name is known to it.
     pub search_url: Option<String>,
-    /// The gem's image, from the cached trade search.
+    /// The gem's image, as an earlier trade search kept it.
     pub icon: Option<ItemIcon>,
     pub problem: Option<TradeProblem>,
+    pub craft_problem: Option<CraftProblem>,
     pub verdict: Option<Verdict>,
 }
 
@@ -50,15 +51,16 @@ pub trait CompareGemCraft: Send + Sync {
 
 #[async_trait]
 pub trait RefreshGemPrices: Send + Sync {
-    /// Search trade for one target if its cached price is stale; announces a
-    /// price change so live queues update. Returns whether it searched.
+    /// Register one target's search with the price service if it hasn't been
+    /// asked yet; announces a price change so live queues update. Returns
+    /// whether it registered.
     async fn refresh_one(
         &self,
         league: &League,
         target: &GemTarget,
     ) -> Result<bool, CraftServiceError>;
-    /// Refresh stale prices of targets in open queues (queued or staged
-    /// entries named like `Spark 21/20`), stopping at the rate limit.
-    /// Returns how many were searched.
+    /// Read the prices of targets in open queues (queued or staged entries
+    /// named like `Spark 21/20`) and register the ones not yet asked about.
+    /// Returns how many were registered.
     async fn refresh_queued(&self) -> Result<usize, CraftServiceError>;
 }

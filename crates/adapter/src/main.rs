@@ -57,14 +57,13 @@ async fn main() {
 
     // Background jobs
     let refresh_every = config.pricing.refresh_interval;
-    jobs::spawn_price_refresh(
-        app.items.clone(),
-        app.crafting.clone(),
-        app.icons.clone(),
-        refresh_every,
-    );
+    jobs::spawn_price_refresh(app.items.clone(), app.icons.clone(), refresh_every);
     if let Some(links) = &app.trade_links {
-        jobs::spawn_tracker_sync(links.clone(), config.tracker.sync_interval);
+        jobs::spawn_tracker_sync(
+            links.clone(),
+            app.crafting.clone(),
+            config.tracker.sync_interval,
+        );
     }
     jobs::spawn_rate_limit_sweep(app.limits.clone());
     let session_cleanup = jobs::spawn_session_cleanup(

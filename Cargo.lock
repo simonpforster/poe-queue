@@ -1557,7 +1557,6 @@ name = "poe-queue-application"
 version = "0.2.0"
 dependencies = [
  "async-trait",
- "futures-util",
  "poe-queue-domain",
  "thiserror",
  "tokio",

@@ -29,6 +29,7 @@ use poe_queue_application::usecase::item::ItemUseCase;
 use poe_queue_application::usecase::league::LeagueUseCase;
 use poe_queue_application::usecase::price_history::PriceHistoryUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
+use poe_queue_application::usecase::tracked_gem::TrackedGemPrices;
 use poe_queue_application::usecase::tracked_link::{TrackedLinkPrices, UnconfiguredLinks};
 
 use crate::config::AppConfig;
@@ -46,7 +47,7 @@ use crate::outbound::persistence::user_repo::SqliteUserRepository;
 use crate::outbound::pricing::poe2scout::Poe2ScoutClient;
 use crate::outbound::realtime::GroupBroadcaster;
 use crate::outbound::tracker::HttpPriceTracker;
-use crate::outbound::trade::{PoeTradeClient, QueuedTradeSearch};
+use crate::outbound::trade::PoeTradeClient;
 use crate::password::Argon2PasswordHasher;
 use crate::state::AppState;
 use poe_queue_application::port::outbound::pricing::PricingError;
@@ -111,7 +112,7 @@ struct Outbound {
     league_repo: Arc<SqliteLeagueRepository>,
     queue_repo: Arc<SqliteQueueRepository>,
     pricing: Arc<Poe2ScoutClient>,
-    trade: Arc<QueuedTradeSearch>,
+    trade: Arc<PoeTradeClient>,
 }
 
 impl Outbound {
@@ -124,16 +125,10 @@ impl Outbound {
             league_repo: Arc::new(SqliteLeagueRepository::new(pool.clone())),
             queue_repo: Arc::new(SqliteQueueRepository::new(pool.clone())),
             pricing: Arc::new(Poe2ScoutClient::new(&config.pricing.poe2scout_url)?),
-            trade: Arc::new(QueuedTradeSearch::new(
-                PoeTradeClient::new(
-                    &config.trade.url,
-                    config.trade.contact.as_deref(),
-                    config.trade.min_interval,
-                    config.trade.rate_margin_percent,
-                )?,
-                config.trade.queue_size,
-                config.trade.page_wait,
-            )),
+            trade: Arc::new(PoeTradeClient::new(
+                &config.trade.url,
+                config.trade.contact.as_deref(),
+            )?),
         })
     }
 }
@@ -192,27 +187,50 @@ fn price_history(out: &Outbound) -> Arc<PriceHistoryUseCase> {
     ))
 }
 
-/// Trade link prices, from the tracker only (ADR 0018). With `TRACKER_URL=off`
-/// links stay unpriced.
-fn trade_links(
+/// The prices the tracker gives; none with `TRACKER_URL=off`.
+#[derive(Default)]
+struct TrackedPrices {
+    links: Option<Arc<dyn LinkPrices>>,
+    gems: Option<Arc<TrackedGemPrices>>,
+}
+
+/// Trade link and gem prices, from the tracker only (ADR 0018). With
+/// `TRACKER_URL=off` they stay unpriced.
+fn tracked(
     config: &AppConfig,
     pool: &SqlitePool,
     out: &Outbound,
     events: &Arc<GroupBroadcaster>,
-) -> Result<Option<Arc<dyn LinkPrices>>, BuildError> {
+) -> Result<TrackedPrices, BuildError> {
     let Some(url) = &config.tracker.url else {
-        tracing::warn!("TRACKER_URL is off: trade links are not priced");
-        return Ok(None);
+        tracing::warn!("TRACKER_URL is off: trade links and gems are not priced");
+        return Ok(TrackedPrices::default());
     };
-    Ok(Some(Arc::new(TrackedLinkPrices::new(
-        Arc::new(HttpPriceTracker::new(url, config.tracker.token.as_deref())?),
-        Arc::new(SqliteTrackedSearchRepository::new(pool.clone())),
+    let tracker = Arc::new(HttpPriceTracker::new(url, config.tracker.token.as_deref())?);
+    let searches = Arc::new(SqliteTrackedSearchRepository::new(pool.clone()));
+    let fresh_for = domain_duration(config.tracker.sync_interval) * 3;
+    let links = Arc::new(TrackedLinkPrices::new(
+        tracker.clone(),
+        searches.clone(),
         out.queue_repo.clone(),
         events.clone(),
         out.trade.clone(),
         config.trade.refresh_limit,
-        domain_duration(config.tracker.sync_interval) * 3,
-    ))))
+        fresh_for,
+    ));
+    let gems = Arc::new(TrackedGemPrices::new(
+        tracker,
+        searches,
+        out.trade.clone(),
+        out.queue_repo.clone(),
+        events.clone(),
+        config.trade.refresh_limit,
+        fresh_for,
+    ));
+    Ok(TrackedPrices {
+        links: Some(links),
+        gems: Some(gems),
+    })
 }
 
 /// Composition root: wire every port to its adapter and build the router.
@@ -229,7 +247,10 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
     let price_history_use_case = price_history(&out);
     let password_hasher = Arc::new(Argon2PasswordHasher::new());
     let events = Arc::new(GroupBroadcaster::new());
-    let trade_links = trade_links(config, &pool, &out, &events)?;
+    let TrackedPrices {
+        links: trade_links,
+        gems: tracked_gems,
+    } = tracked(config, &pool, &out, &events)?;
     let out_trade = out.trade.clone();
 
     // Wire use cases
@@ -264,11 +285,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
     let crafting_use_case = Arc::new(GemCraftUseCase::new(
         out.item_repo.clone(),
         gem_price_repo,
-        out.trade.clone(),
-        out.queue_repo.clone(),
-        events.clone(),
-        domain_duration(config.trade.cache_ttl),
-        config.trade.refresh_limit,
+        tracked_gems,
     ));
     let queue_use_case = QueueUseCase::new(
         out.group_repo,

@@ -11,13 +11,14 @@ pub enum CraftServiceError {
     Internal(String),
 }
 
-/// Whether a comparison may search the trade site.
+/// Whether a comparison may register the gem's search with the price service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TradeLookup {
-    /// Search when the cached price is missing or older than the cache lifetime.
+    /// Register a gem the price service hasn't been asked about, when a page
+    /// waits on the answer.
     IfStale,
-    /// Use only the cached price: pages re-rendered on every change (the live
-    /// queue) must not spend the trade site's rate limit.
+    /// Use only what is known: pages re-rendered on every change (the live
+    /// queue) must not register anything.
     CachedOnly,
 }
 
@@ -31,17 +32,39 @@ pub struct CraftInput {
     pub unit_exalted: Option<f64>,
 }
 
-/// Why the buy price is missing or old.
+/// Why the buy price is missing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TradeProblem {
-    /// Not searched yet, and this view may not search.
+    /// The price service has no price yet: just registered, or not asked.
     NotSearched,
+    /// The trade site has no gem by that name.
     UnknownGem,
     NoListings,
-    RateLimited {
-        retry_after_secs: u64,
-    },
+    /// Nobody looked at the search for two weeks: its price is paused.
+    Dormant,
+    /// The league is over.
+    Ended,
+    /// The price service refused the search.
+    NotTracked,
+    /// The price service can't be reached or hasn't answered lately.
     Unavailable,
+    /// The newest price is days old.
+    TooOld,
+    /// The price service priced it in a currency the board doesn't show.
+    OtherCurrency,
+    /// The trade site no longer accepts the search.
+    Expired,
+    /// The price service has no exchange rate for the listings' currencies.
+    NoRates,
+    /// No price service is set up (`TRACKER_URL=off`).
+    NoTracker,
+}
+
+/// Why the craft side is missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CraftProblem {
+    /// Skill or spirit isn't known, and the craft needs the right uncut gems.
+    KindUnknown,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -3,22 +3,25 @@
 {% if let Some(e) = panel.error %}
 <p class="error">{{ e }}</p>
 {% else if let Some(r) = panel.result %}
-<h2 class="row">{% if !r.icon_url.is_empty() %}<img class="item-icon" src="{{ r.icon_url }}" alt="" width="64" height="64" loading="lazy">{% endif %}{{ r.target }} <span class="badge">{{ r.kind }} gem</span></h2>
+<h2 class="row">{% if !r.icon_url.is_empty() %}<img class="item-icon" src="{{ r.icon_url }}" alt="" width="64" height="64" loading="lazy">{% endif %}{{ r.target }} <span class="badge">{% if !r.kind.is_empty() %}{{ r.kind }} {% endif %}gem</span></h2>
 {% if let Some(v) = r.verdict %}{% call craft::verdict(v) %}{% endcall %}{% endif %}
 <ul class="list">
+  {% if r.craft_problem.is_none() %}
   <li class="row">Craft, on average<span class="push price">{% call price::tag(r.expected) %}{% endcall %}</span></li>
   <li class="row"><span>Craft, unlucky <span class="dim small">({{ r.unlucky_attempts }} attempts: 9 in 10 crafts need fewer)</span></span><span class="push price">{% call price::tag(r.unlucky) %}{% endcall %}</span></li>
-  <li class="row"><span>Buy on trade{% if r.buy_listings > 0 %} <span class="dim small">({{ r.buy_listings }} listed)</span>{% endif %}</span><span class="push price">{% call price::tag(r.buy) %}{% endcall %}</span></li>
+  {% endif %}
+  <li class="row"><span>Buy price{% if r.buy_listings > 0 %} <span class="dim small">({{ r.buy_listings }} listed)</span>{% endif %}</span><span class="push price">{% call price::tag(r.buy) %}{% endcall %}</span></li>
 </ul>
 {% if let Some(p) = r.problem %}<p class="dim small">{{ p }}</p>{% endif %}
+{% if let Some(p) = r.craft_problem %}<p class="dim small">{{ p }}</p>{% endif %}
 {% if let Some(u) = r.search_url %}<p class="small"><a href="{{ u }}" target="_blank" rel="noopener noreferrer nofollow">Listings on trade &#8599;</a></p>{% endif %}
-<details>
+{% if r.craft_problem.is_none() %}<details>
   <summary class="small">The average craft: {{ r.expected_attempts }} attempts, each {% call price::tag(r.attempt) %}{% endcall %}</summary>
   <ul class="list small">
     {% call craft::inputs(&r.inputs) %}{% endcall %}
   </ul>
   <p class="dim small">Each attempt: a level 18 gem, 4 Gemcutter's Prisms (20% quality), a Perfect Jeweller's Orb (5 sockets), then a Vaal Orb. {{ r.chance }} gains +1 level; failures count as worthless. A level 20 gem then levels the success to 21/20. Buy price: median of the 5 cheapest instant buyout listings of corrupted 21/20 five-socket gems.</p>
-</details>
+</details>{% endif %}
 {% else %}
 <p class="dim">Type a skill or spirit gem, e.g. Spark, to compare crafting it at 21/20 with five sockets against buying one.</p>
 {% endif %}
