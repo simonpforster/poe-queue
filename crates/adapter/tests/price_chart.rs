@@ -448,3 +448,23 @@ async fn without_a_token_and_secret_no_views_are_reported_and_charts_still_draw(
         .await;
     assert_eq!(s.tracker.views().len(), 0);
 }
+
+#[tokio::test]
+async fn a_bought_entry_is_never_kept_alive_by_a_board_load() {
+    let s = setup().await;
+    let res = s
+        .app
+        .post(
+            &format!("/groups/{}/entries/{}/purchase", s.group, s.linked),
+            Some(&s.alice),
+            Via::Fixi,
+            &[],
+        )
+        .await;
+    assert!(res.status().is_success(), "{}", res.status());
+    s.app
+        .page(&format!("/groups/{}", s.group), Some(&s.alice))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(flushed(&s).await.len(), 0);
+}
