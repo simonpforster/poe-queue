@@ -134,34 +134,15 @@ fn valid(key: &str) -> BoxedStrategy<String> {
     }
 }
 
-/// The settings that have a legacy spelling are left out of `valid` ones.
-const NEW_NAMES: &[&str] = &[
-    "DATABASE_PATH",
-    "HOST",
-    "PORT",
-    "COOKIE_SECURE",
-    "TRUSTED_PROXY_HOPS",
-    "REGISTER_LIMIT",
-    "PUBLIC_URL",
-    "POE_LEAGUE",
-    "POE2SCOUT_URL",
-    "PRICE_REFRESH_INTERVAL",
-    "TRADE_URL",
-    "TRADE_CONTACT",
-    "TRADE_MIN_INTERVAL",
-    "TRADE_RATE_MARGIN",
-    "TRADE_QUEUE_SIZE",
-    "TRADE_PAGE_WAIT",
-    "TRADE_CACHE_TTL",
-    "TRADE_REFRESH_LIMIT",
-    "K_SERVICE",
-];
-
 /// Every value well formed: the whole environment must be accepted.
 fn valid_environment() -> impl Strategy<Value = HashMap<String, String>> {
-    let entries: Vec<_> = NEW_NAMES
+    // Every current setting, so a new one can't silently drop out; the old
+    // spellings are left out as they would conflict with the new ones.
+    let entries: Vec<_> = SETTINGS
         .iter()
-        .map(|k| prop::option::of(valid(k)).prop_map(move |v| v.map(|v| ((*k).to_string(), v))))
+        .map(|s| s.name)
+        .chain(["K_SERVICE"])
+        .map(|k| prop::option::of(valid(k)).prop_map(move |v| v.map(|v| (k.to_string(), v))))
         .collect();
     entries.prop_map(|v| v.into_iter().flatten().collect())
 }
