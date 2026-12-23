@@ -12,6 +12,8 @@ const MAX_DURATION: Duration = Duration::from_hours(24 * 365);
 /// The most registrations per hour `REGISTER_LIMIT` can allow: far past any
 /// real use; one address's hits stay a few MB.
 const MAX_REGISTER_LIMIT: usize = 100_000;
+/// The shortest `TRACKER_CLIENT_KEY_SECRET`: it keys an HMAC.
+const MIN_SECRET_CHARS: usize = 16;
 
 /// A setting read from the environment, for the reference in the README and
 /// `.env.example`, which tests keep in step with this table.
@@ -48,6 +50,9 @@ pub const SETTINGS: &[Setting] = &[
     setting("TRADE_PAGE_WAIT", Some("2m")),
     setting("TRADE_CACHE_TTL", Some("15m")),
     setting("TRADE_REFRESH_LIMIT", Some("100")),
+    setting("TRACKER_URL", None),
+    setting("TRACKER_TOKEN", None),
+    setting("TRACKER_CLIENT_KEY_SECRET", None),
 ];
 
 /// Read outside [`AppConfig`]: `K_SERVICE` by the Cloud Run detection above
@@ -63,6 +68,7 @@ pub struct AppConfig {
     pub session: Session,
     pub pricing: Pricing,
     pub trade: Trade,
+    pub tracker: Tracker,
     pub limits: Limits,
 }
 
@@ -105,6 +111,31 @@ pub struct Pricing {
     /// How often prices are refreshed; they count as stale after two missed
     /// refreshes.
     pub refresh_interval: Duration,
+}
+
+/// poe-trade-tracker, which prices trade searches over time (ADR 0018).
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Tracker {
+    /// Where it runs, e.g. `http://armitage:8079`. `None` leaves it off.
+    pub url: Option<String>,
+    /// The service token: lets poe-queue report its users' views and register
+    /// searches without the per-address limits.
+    pub token: Option<String>,
+    /// The key the per-user client keys are derived with. Without it no
+    /// views are reported.
+    pub client_key_secret: Option<String>,
+}
+
+// The token and the secret stay out of logs and panics.
+impl fmt::Debug for Tracker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let set = |o: &Option<String>| if o.is_some() { "set" } else { "unset" };
+        f.debug_struct("Tracker")
+            .field("url", &self.url)
+            .field("token", &set(&self.token))
+            .field("client_key_secret", &set(&self.client_key_secret))
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -260,7 +291,8 @@ impl AppConfig {
     #[must_use]
     pub fn summary(&self) -> String {
         let set = |o: &Option<String>| if o.is_some() { "set" } else { "unset" };
-        let (server, pricing, trade) = (&self.server, &self.pricing, &self.trade);
+        let (server, pricing, trade, tracker) =
+            (&self.server, &self.pricing, &self.trade, &self.tracker);
         let league = pricing.league.as_ref().map(ToString::to_string);
         [
             format!("HOST={}", server.host),
@@ -284,6 +316,12 @@ impl AppConfig {
             format!("TRADE_PAGE_WAIT={}", show(trade.page_wait)),
             format!("TRADE_CACHE_TTL={}", show(trade.cache_ttl)),
             format!("TRADE_REFRESH_LIMIT={}", trade.refresh_limit),
+            format!("TRACKER_URL={}", tracker.url.as_deref().unwrap_or("unset")),
+            format!("TRACKER_TOKEN={}", set(&tracker.token)),
+            format!(
+                "TRACKER_CLIENT_KEY_SECRET={}",
+                set(&tracker.client_key_secret)
+            ),
         ]
         .join(" ")
     }
@@ -391,6 +429,7 @@ impl AppConfig {
             ),
             refresh_limit: env.positive("TRADE_REFRESH_LIMIT", defaults.refresh_limit),
         };
+        let tracker = env.tracker();
         if env.problems.is_empty() {
             Ok(Self {
                 server,
@@ -398,6 +437,7 @@ impl AppConfig {
                 session,
                 pricing,
                 trade,
+                tracker,
                 limits,
             })
         } else {
@@ -646,6 +686,52 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
         }
     }
 
+    fn tracker(&mut self) -> Tracker {
+        let tracker = Tracker {
+            url: self.url("TRACKER_URL"),
+            token: self.secret(
+                "TRACKER_TOKEN",
+                "made of letters, digits and - . _ ~ + / =",
+                |t| {
+                    t.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(&b))
+                },
+            ),
+            client_key_secret: self.secret(
+                "TRACKER_CLIENT_KEY_SECRET",
+                "at least 16 characters",
+                |t| t.chars().count() >= MIN_SECRET_CHARS,
+            ),
+        };
+        if tracker.url.is_none() && (tracker.token.is_some() || tracker.client_key_secret.is_some())
+        {
+            tracing::warn!(
+                "TRACKER_TOKEN or TRACKER_CLIENT_KEY_SECRET is set without TRACKER_URL, so the tracker stays off"
+            );
+        } else if tracker.token.is_some() != tracker.client_key_secret.is_some() {
+            tracing::warn!(
+                "TRACKER_TOKEN and TRACKER_CLIENT_KEY_SECRET go together; with only one, no views are reported"
+            );
+        }
+        tracker
+    }
+
+    /// A value `valid` accepts. A bad one is refused without echoing it.
+    fn secret(
+        &mut self,
+        key: &str,
+        expected: &str,
+        valid: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        let raw = self.text(key)?;
+        if valid(&raw) {
+            Some(raw)
+        } else {
+            self.reject(key, expected, None);
+            None
+        }
+    }
+
     /// A value `parse` accepts, or `None` when the setting is unset.
     fn optional<T>(
         &mut self,
@@ -724,6 +810,56 @@ mod tests {
 
     fn error(vars: &[(&str, &str)]) -> String {
         config(vars).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn the_tracker_is_off_until_it_is_given_an_address() {
+        let c = config(&[]).unwrap();
+        assert_eq!(c.tracker, super::Tracker::default());
+        let c = config(&[("TRACKER_URL", " http://armitage:8079/ ")]).unwrap();
+        assert_eq!(c.tracker.url.as_deref(), Some("http://armitage:8079"));
+        assert!(error(&[("TRACKER_URL", "ftp://armitage")]).contains("TRACKER_URL"));
+        assert!(error(&[("TRACKER_URL", "http://user:pw@armitage")]).contains("TRACKER_URL"));
+    }
+
+    #[test]
+    fn the_tracker_secrets_are_checked_but_never_echoed() {
+        let c = config(&[
+            ("TRACKER_TOKEN", "tok_0123456789"),
+            ("TRACKER_CLIENT_KEY_SECRET", "0123456789abcdef"),
+        ])
+        .unwrap();
+        assert_eq!(c.tracker.token.as_deref(), Some("tok_0123456789"));
+        assert_eq!(
+            c.tracker.client_key_secret.as_deref(),
+            Some("0123456789abcdef")
+        );
+        for (name, bad) in [
+            ("TRACKER_TOKEN", "has space"),
+            ("TRACKER_TOKEN", "quote\"d"),
+            ("TRACKER_TOKEN", "tab\there"),
+            ("TRACKER_CLIENT_KEY_SECRET", "short"),
+        ] {
+            let err = error(&[(name, bad)]);
+            assert!(err.contains(name), "{err}");
+            assert!(!err.contains(bad), "{name} was echoed: {err}");
+        }
+    }
+
+    #[test]
+    fn the_tracker_secrets_stay_out_of_the_summary_and_debug_output() {
+        let c = config(&[
+            ("TRACKER_URL", "http://armitage:8079"),
+            ("TRACKER_TOKEN", "tok_0123456789"),
+            ("TRACKER_CLIENT_KEY_SECRET", "0123456789abcdef"),
+        ])
+        .unwrap();
+        for shown in [c.summary(), format!("{c:?}")] {
+            assert!(!shown.contains("tok_0123456789"), "{shown}");
+            assert!(!shown.contains("0123456789abcdef"), "{shown}");
+        }
+        assert!(c.summary().contains("TRACKER_URL=http://armitage:8079"));
+        assert!(c.summary().contains("TRACKER_TOKEN=set"));
     }
 
     #[test]

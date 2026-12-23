@@ -8,6 +8,7 @@ pub mod password_hasher;
 pub mod price_history_repo;
 pub mod pricing;
 pub mod queue_repo;
+pub mod tracker;
 pub mod trade;
 pub mod trade_link_price_repo;
 pub mod user_repo;
