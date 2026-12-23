@@ -4,17 +4,13 @@
 
 mod support;
 
-use poe_queue_adapter::outbound::persistence::price_history_repo::SqlitePriceHistoryRepository;
-use poe_queue_application::port::outbound::price_history_repo::{
-    PriceHistoryRepository, PricePoint, SeriesKey,
-};
-use poe_queue_application::port::outbound::trade::TradeListing;
-use poe_queue_application::port::outbound::trade_link_price_repo::LinkSearchOutcome;
-use poe_queue_domain::time::{Duration, now};
-use poe_queue_domain::trade::TradeSearchLink;
+use std::time::{Duration, Instant};
+
 use reqwest::StatusCode;
+use serde_json::{Value, json};
 use support::fuzz::{Rng, check_html, find_word, iterations};
-use support::{TestApp, User, Via, spawn};
+use support::tracker::StubTracker;
+use support::{TestApp, User, Via, spawn_with};
 
 /// A second search, so a price shown in the wrong place can be told apart.
 const OTHER_LINK: &str = "https://www.pathofexile.com/trade2/search/poe2/Standard/OtherSearchIdZz";
@@ -47,33 +43,25 @@ impl Rng {
     }
 }
 
-fn point(link: &TradeSearchLink, rng: &mut Rng, secs_ago: i64) -> PricePoint {
+/// A bucket of history, `secs_ago` back, as the tracker would serve it.
+fn point(rng: &mut Rng, secs_ago: i64) -> Value {
     let outcome = [
-        LinkSearchOutcome::Priced,
-        LinkSearchOutcome::Priced,
-        LinkSearchOutcome::Priced,
-        LinkSearchOutcome::NoListings,
-        LinkSearchOutcome::Expired,
-        LinkSearchOutcome::NoRates,
+        "priced",
+        "priced",
+        "priced",
+        "no_listings",
+        "expired",
+        "no_rates",
     ][rng.below(6)];
     let median = rng.number();
-    PricePoint {
-        series: SeriesKey::trade_link(link),
-        recorded_at: now() - Duration::seconds(secs_ago),
-        outcome,
-        median_exalted: median,
-        cheapest_exalted: median,
-        total: u32::try_from(rng.below(1_000_000)).unwrap(),
-        divine_exalted: rng.number(),
-        asks: vec![TradeListing {
-            amount: rng.number().unwrap_or(1.0),
-            currency: "<zq>".into(),
-        }],
-    }
+    let t = poe_queue_domain::time::now().unix_timestamp() - secs_ago;
+    json!({"t": t, "median": median, "low": median, "high": median,
+           "total": rng.below(1_000_000), "outcome": outcome})
 }
 
 struct World {
     app: TestApp,
+    tracker: StubTracker,
     alice: User,
     bob: User,
     carol: User,
@@ -108,8 +96,30 @@ async fn add_linked(app: &TestApp, user: &User, group: &str, name: &str, link: &
     assert_eq!(res.status(), StatusCode::OK, "{name}");
 }
 
+/// Waits for the sync to register `n` links with the tracker.
+async fn wait_registered(app: &TestApp, n: i64) {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let have: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracked_searches")
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        if have >= n || Instant::now() > until {
+            assert!(have >= n, "{have} of {n} links registered");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 async fn world() -> World {
-    let app = spawn().await;
+    let tracker = StubTracker::start().await;
+    let url = tracker.url.clone();
+    let app = spawn_with(|c| {
+        c.tracker.url = Some(url);
+        c.tracker.sync_interval = Duration::from_millis(100);
+    })
+    .await;
     let alice = app.register("Alice", "alice@example.test").await;
     let bob = app.register("Bob", "bob@example.test").await;
     let carol = app.register("Carol", "carol@example.test").await;
@@ -131,8 +141,10 @@ async fn world() -> World {
         entry_id(&app, "EntryOneZz").await,
         entry_id(&app, "EntryTwoZz").await,
     );
+    wait_registered(&app, 2).await;
     World {
         app,
+        tracker,
         alice,
         bob,
         carol,
@@ -147,18 +159,14 @@ async fn world() -> World {
 #[tokio::test]
 async fn history_routes_open_only_for_who_may_see_the_entry_in_its_own_group() {
     let w = world().await;
-    let repo = SqlitePriceHistoryRepository::new(w.app.db.clone());
     // Each search has one price of its own to look for: 111 and 222.
     for (url, price) in [(LINK, 111.0), (OTHER_LINK, 222.0)] {
-        let link = TradeSearchLink::parse(url).unwrap();
-        for h in [50, 40, 30, 20, 10] {
-            let mut p = point(&link, &mut Rng::new(7), h * 3600);
-            p.outcome = LinkSearchOutcome::Priced;
-            p.median_exalted = Some(price);
-            p.cheapest_exalted = Some(price);
-            p.divine_exalted = None;
-            repo.record(&p).await.unwrap();
-        }
+        let hours = [50, 40, 30, 20, 10];
+        let points = hours
+            .iter()
+            .map(|h| support::tracker::bucket(*h, Some(price), "priced"))
+            .collect();
+        w.tracker.set_history(url, points);
     }
     let missing = uuid::Uuid::new_v4().to_string();
     let viewers: [(&str, Option<&User>); 5] = [
@@ -199,8 +207,7 @@ async fn history_routes_open_only_for_who_may_see_the_entry_in_its_own_group() {
                     ("222 to 222", "111 to 111")
                 };
                 if ok {
-                    // Links show nothing the trade site stored (ADR 0018).
-                    assert!(!body.contains(own), "{name} {path}: an old price");
+                    assert!(body.contains(own), "{name} {path}: its own price");
                 } else {
                     // Nothing about either entry or either search leaks.
                     assert!(!body.contains("EntryOneZz") && !body.contains("EntryTwoZz"));
@@ -271,45 +278,50 @@ fn assert_clean(body: &str, what: &str) {
 }
 
 #[tokio::test]
-async fn stored_numbers_and_hostile_names_render_inert() {
+async fn served_numbers_and_hostile_names_render_inert() {
     let w = world().await;
-    let link = TradeSearchLink::parse(LINK).unwrap();
-    let repo = SqlitePriceHistoryRepository::new(w.app.db.clone());
-    // A hostile name on a linked entry of the public group.
-    for name in ["<zq>", "\"zq=\"", "'zq='", "</title><zq>", "{{ zq }}"] {
-        add_linked(&w.app, &w.bob, &w.g2, name, LINK).await;
+    // Each hostile name gets a search of its own, with a history of its own.
+    let names = ["<zq>", "\"zq=\"", "'zq='", "</title><zq>", "{{ zq }}"];
+    let rounds = iterations() / 4 + 1;
+    let links: Vec<String> = (0..rounds)
+        .map(|i| format!("https://www.pathofexile.com/trade2/search/poe2/Standard/Fuzz{i}Zz"))
+        .collect();
+    for (i, link) in links.iter().enumerate() {
+        add_linked(&w.app, &w.bob, &w.g2, names[i % names.len()], link).await;
     }
-    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM queue_items WHERE group_id = ?")
-        .bind(&w.g2)
-        .fetch_all(&w.app.db)
-        .await
-        .unwrap();
+    wait_registered(&w.app, 2 + i64::try_from(rounds).unwrap()).await;
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM queue_items WHERE group_id = ? AND custom_name != 'EntryTwoZz' ORDER BY created_at, id",
+    )
+    .bind(&w.g2)
+    .fetch_all(&w.app.db)
+    .await
+    .unwrap();
+    assert_eq!(ids.len(), rounds);
     let mut rng = Rng::new(11);
-    let mut clock = 0i64;
-    for round in 0..=iterations() / 4 {
-        for _ in 0..=rng.below(30) {
-            clock += i64::try_from(1 + rng.below(40_000)).unwrap();
-            let age = 190 * 86_400 - clock;
-            repo.record(&point(&link, &mut rng, age.max(0)))
-                .await
-                .unwrap();
-        }
-        for id in &ids {
-            for (route, viewer) in [
-                ("chart", None),
-                ("history", Some(&w.bob)),
-                ("chart", Some(&w.carol)),
-            ] {
-                let path = format!("/groups/{}/entries/{id}/{route}", w.g2);
-                let res = w.app.get(&path, viewer).await;
-                let status = res.status();
-                let body = res.text().await.unwrap();
-                assert!(
-                    status.is_success(),
-                    "{status} round {round} {path}: {body:.400}"
-                );
-                assert_clean(&body, &format!("round {round} {path}"));
-            }
+    for (round, (link, id)) in links.iter().zip(&ids).enumerate() {
+        let mut clock = 0i64;
+        let points = (0..=rng.below(30) + 1)
+            .map(|_| {
+                clock += i64::try_from(1 + rng.below(40_000)).unwrap();
+                point(&mut rng, (190 * 86_400 - clock).max(0))
+            })
+            .collect();
+        w.tracker.set_history(link, points);
+        for (route, viewer) in [
+            ("chart", None),
+            ("history", Some(&w.bob)),
+            ("chart", Some(&w.carol)),
+        ] {
+            let path = format!("/groups/{}/entries/{id}/{route}", w.g2);
+            let res = w.app.get(&path, viewer).await;
+            let status = res.status();
+            let body = res.text().await.unwrap();
+            assert!(
+                status.is_success(),
+                "{status} round {round} {path}: {body:.400}"
+            );
+            assert_clean(&body, &format!("round {round} {path}"));
         }
         let page = w.app.page(&format!("/groups/{}", w.g2), None).await;
         assert_clean(&page, "group page");
@@ -317,16 +329,13 @@ async fn stored_numbers_and_hostile_names_render_inert() {
 }
 
 #[tokio::test]
-async fn damaged_stored_numbers_render_inert() {
+async fn damaged_served_numbers_render_inert() {
     let w = world().await;
-    let link = TradeSearchLink::parse(OTHER_LINK).unwrap();
-    let repo = SqlitePriceHistoryRepository::new(w.app.db.clone());
     let mut rng = Rng::new(13).damaged();
-    for i in 0..200 {
-        repo.record(&point(&link, &mut rng, 6 * 86_400 - i * 600))
-            .await
-            .unwrap();
-    }
+    let points = (0..200)
+        .map(|i| point(&mut rng, 6 * 86_400 - i * 600))
+        .collect();
+    w.tracker.set_history(OTHER_LINK, points);
     for route in ["chart", "history"] {
         let path = format!("/groups/{}/entries/{}/{route}", w.g2, w.e2);
         let res = w.app.get(&path, None).await;
@@ -338,19 +347,19 @@ async fn damaged_stored_numbers_render_inert() {
 #[tokio::test]
 async fn many_points_of_one_second_apart_and_all_equal_draw() {
     let w = world().await;
-    let link = TradeSearchLink::parse(OTHER_LINK).unwrap();
-    let repo = SqlitePriceHistoryRepository::new(w.app.db.clone());
-    for i in 0..500 {
-        let mut p = point(&link, &mut Rng::new(3), 500 - i);
-        p.outcome = LinkSearchOutcome::Priced;
-        p.median_exalted = Some(42.0);
-        p.divine_exalted = Some(300.0);
-        repo.record(&p).await.unwrap();
-    }
+    let points = (0..500)
+        .map(|i| {
+            let mut p = support::tracker::bucket(0, Some(42.0), "priced");
+            p["t"] = json!(poe_queue_domain::time::now().unix_timestamp() - 500 + i);
+            p
+        })
+        .collect();
+    w.tracker.set_history(OTHER_LINK, points);
     for route in ["chart", "history"] {
         let path = format!("/groups/{}/entries/{}/{route}", w.g2, w.e2);
         let body = w.app.page(&path, None).await;
         assert_clean(&body, &path);
+        assert!(body.contains("<svg"), "{path}");
         assert!(body.len() < 200_000, "{} bytes for {path}", body.len());
     }
 }

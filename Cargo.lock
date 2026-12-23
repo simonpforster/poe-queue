@@ -1557,7 +1557,9 @@ name = "poe-queue-application"
 version = "0.2.0"
 dependencies = [
  "async-trait",
+ "hmac",
  "poe-queue-domain",
+ "sha2",
  "thiserror",
  "tokio",
  "tracing",

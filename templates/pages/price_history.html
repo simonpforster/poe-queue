@@ -10,7 +10,7 @@
   <div class="pchart pchart-wide">{% let url = None::<String> %}{% include "partials/price_chart.html" %}</div>
   {% if !rows.is_empty() %}
   <table class="pc-table small">
-    <thead><tr><th scope="col">When</th><th scope="col">Result</th><th scope="col">Median (ex)</th><th scope="col">Listed</th></tr></thead>
+    <thead><tr><th scope="col">When</th><th scope="col">Result</th><th scope="col">Median ({{ unit }})</th><th scope="col">Listed</th></tr></thead>
     <tbody>
     {% for r in rows %}<tr><td>{{ r.when }}</td><td>{{ r.outcome }}</td><td>{{ r.median }}</td><td>{{ r.total }}</td></tr>
     {% endfor %}

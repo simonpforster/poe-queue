@@ -11,11 +11,10 @@ use uuid::Uuid;
 use poe_queue_application::port::inbound::auth::AuthenticatedUser;
 use poe_queue_application::port::inbound::group::QueryGroups;
 use poe_queue_application::port::inbound::price_history::{
-    EntryHistory, HistoryRange, ViewPriceHistory,
+    EntryHistory, HistoryNote, HistoryRange, ViewPriceHistory,
 };
 use poe_queue_application::port::inbound::queue::QueueServiceError;
-use poe_queue_application::port::outbound::price_history_repo::PricePoint;
-use poe_queue_application::port::outbound::trade_link_price_repo::LinkSearchOutcome;
+use poe_queue_application::port::outbound::tracker::{HistoryPoint, PriceUnit, TrackedOutcome};
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::value::MOST_SHOWN_EXALTED;
 use poe_queue_domain::queue::error::QueueError;
@@ -63,6 +62,8 @@ pub struct ChartView {
     pub has_search: bool,
     pub has_history: bool,
     pub has_points: bool,
+    /// Why there is nothing to draw, when the price service is the reason.
+    pub note: Option<&'static str>,
     pub width: u32,
     pub height: u32,
     /// Runs of priced points, as path data.
@@ -100,6 +101,24 @@ fn change(c: Option<f64>) -> Option<Change> {
         "unchanged".to_string()
     };
     Some(Change { text })
+}
+
+const fn unit_label(unit: PriceUnit) -> &'static str {
+    match unit {
+        PriceUnit::Base => "ex",
+        PriceUnit::Divine => "div",
+    }
+}
+
+fn note_text(note: HistoryNote) -> &'static str {
+    match note {
+        HistoryNote::NoTracker => "No price service is set up, so there is no price history.",
+        HistoryNote::NotTracked => {
+            "The price service isn't tracking this search yet, so there is no price history."
+        }
+        HistoryNote::UnknownSearch => "The price service doesn't know this search.",
+        HistoryNote::Unavailable => "The price service didn't answer: no price history for now.",
+    }
 }
 
 /// A short amount: whole numbers from 100, one decimal from 10, else two.
@@ -149,13 +168,6 @@ struct Dot {
     run: usize,
 }
 
-/// The divine rate to convert `p` with: its own, else the newest known.
-fn rate_of(p: &PricePoint, fallback: Option<f64>) -> Option<f64> {
-    p.divine_exalted
-        .or(fallback)
-        .filter(|r| r.is_finite() && *r > 0.0)
-}
-
 /// Thin to at most `MAX_POINTS` by taking the median of each time bucket,
 /// never joining two runs. A bucket is at least `shortest` seconds long.
 fn thin(dots: Vec<Dot>, start: i64, end: i64, shortest: i64) -> Vec<Dot> {
@@ -182,16 +194,15 @@ fn thin(dots: Vec<Dot>, start: i64, end: i64, shortest: i64) -> Vec<Dot> {
 }
 
 /// Priced points as `Dot`s, a new run after every point that isn't priced.
-fn priced_dots(points: &[PricePoint], divine: bool, fallback: Option<f64>) -> Vec<Dot> {
+fn priced_dots(points: &[HistoryPoint]) -> Vec<Dot> {
     let mut dots = Vec::new();
     let (mut run, mut broken) = (0, false);
     for p in points {
-        let value = match (p.outcome, p.median_exalted) {
-            (LinkSearchOutcome::Priced, Some(m)) if divine => rate_of(p, fallback).map(|r| m / r),
-            (LinkSearchOutcome::Priced, Some(m)) => Some(m),
+        // A price that isn't a number can't be drawn: it breaks the run, as an unpriced point does.
+        let value = match (p.outcome, p.median) {
+            (TrackedOutcome::Priced, Some(m)) => Some(m),
             _ => None,
         };
-        // A price that isn't a number can't be drawn: it breaks the run, as an unpriced point does.
         let Some(v) = value.filter(|v| (0.0..=MOST_SHOWN_EXALTED).contains(v)) else {
             broken = true;
             continue;
@@ -201,7 +212,7 @@ fn priced_dots(points: &[PricePoint], divine: bool, fallback: Option<f64>) -> Ve
             broken = false;
         }
         dots.push(Dot {
-            t: to_unix_seconds(p.recorded_at),
+            t: to_unix_seconds(p.at),
             v,
             run,
         });
@@ -248,6 +259,7 @@ impl ChartView {
             has_search: history.has_search,
             has_history: history.has_history,
             has_points: !history.points.is_empty(),
+            note: history.note.map(note_text),
             width,
             height,
             lines: Vec::new(),
@@ -262,25 +274,18 @@ impl ChartView {
         let (Some(first), Some(last)) = (points.first(), points.last()) else {
             return view;
         };
-        let start = to_unix_seconds(first.recorded_at);
-        let end = to_unix_seconds(last.recorded_at.max(at)).max(start + 1);
+        let start = to_unix_seconds(first.at);
+        let end = to_unix_seconds(last.at.max(at)).max(start + 1);
 
-        // Show divine once the price is worth one, using each point's rate. Only a
-        // price that is drawn can decide the unit.
-        let fallback = points.iter().rev().find_map(|p| p.divine_exalted);
-        let latest = points.iter().rev().find_map(|p| {
-            p.median_exalted
-                .filter(|m| (0.0..=MOST_SHOWN_EXALTED).contains(m))
-                .map(|m| (p, m))
-        });
-        let divine = latest
-            .and_then(|(p, m)| rate_of(p, fallback).map(|r| m / r >= 1.0))
-            .unwrap_or(false);
-        let unit = if divine { "div" } else { "ex" };
+        let latest = points
+            .iter()
+            .rev()
+            .find_map(|p| p.median.filter(|m| (0.0..=MOST_SHOWN_EXALTED).contains(m)));
+        let unit = unit_label(history.unit);
 
         // The caption and the scale come from every priced point; only the
         // line is thinned.
-        let all = priced_dots(points, divine, fallback);
+        let all = priced_dots(points);
         let low = all.iter().map(|d| d.v).fold(f64::INFINITY, f64::min);
         let high = all.iter().map(|d| d.v).fold(f64::NEG_INFINITY, f64::max);
         let newest = all.last().map(|d| d.v);
@@ -301,10 +306,11 @@ impl ChartView {
             (Some(_), Some(newest)) => {
                 let range = format!("{} to {} {unit}", amount(low), amount(high));
                 match last.outcome {
-                    LinkSearchOutcome::Priced => format!("{range}, now {}", amount(newest)),
-                    LinkSearchOutcome::NoListings => format!("{range}, none listed now"),
-                    LinkSearchOutcome::Expired => format!("{range}, search expired"),
-                    LinkSearchOutcome::NoRates => format!("{range}, no rates to price it now"),
+                    TrackedOutcome::Priced => format!("{range}, now {}", amount(newest)),
+                    TrackedOutcome::NoListings => format!("{range}, none listed now"),
+                    TrackedOutcome::Expired => format!("{range}, search expired"),
+                    TrackedOutcome::NoRates => format!("{range}, no rates to price it now"),
+                    TrackedOutcome::Unknown => format!("{range}, no price now"),
                 }
             }
         };
@@ -332,11 +338,11 @@ impl ChartView {
 
     /// Nothing listed runs from its point to the next point that says
     /// otherwise; an expired search is a bar.
-    fn mark_stretches(&mut self, points: &[PricePoint], scale: &Scale) {
+    fn mark_stretches(&mut self, points: &[HistoryPoint], scale: &Scale) {
         let mut empty_from: Option<i64> = None;
         for p in points {
-            let when = to_unix_seconds(p.recorded_at);
-            let empty = p.outcome == LinkSearchOutcome::NoListings;
+            let when = to_unix_seconds(p.at);
+            let empty = p.outcome == TrackedOutcome::NoListings;
             match (empty, empty_from) {
                 (true, None) => empty_from = Some(when),
                 (false, Some(from)) => {
@@ -346,7 +352,7 @@ impl ChartView {
                 }
                 _ => {}
             }
-            if p.outcome == LinkSearchOutcome::Expired {
+            if p.outcome == TrackedOutcome::Expired {
                 self.ends.push(scale.x(when));
             }
         }
@@ -391,6 +397,8 @@ pub struct PriceHistoryPage {
     pub name: String,
     pub entry_name: String,
     pub c: ChartView,
+    /// What the table's prices are in.
+    pub unit: &'static str,
     pub rows: Vec<PointRow>,
 }
 
@@ -464,14 +472,15 @@ pub async fn entry_history_page(
         .rev()
         .take(50)
         .map(|p| PointRow {
-            when: to_display_string(p.recorded_at),
+            when: to_display_string(p.at),
             outcome: match p.outcome {
-                LinkSearchOutcome::Priced => "priced",
-                LinkSearchOutcome::NoListings => "none listed",
-                LinkSearchOutcome::Expired => "search expired",
-                LinkSearchOutcome::NoRates => "no currency rates",
+                TrackedOutcome::Priced => "priced",
+                TrackedOutcome::NoListings => "none listed",
+                TrackedOutcome::Expired => "search expired",
+                TrackedOutcome::NoRates => "no currency rates",
+                TrackedOutcome::Unknown => "unknown",
             },
-            median: p.median_exalted.map_or_default(amount),
+            median: p.median.map_or_default(amount),
             total: p.total,
         })
         .collect();
@@ -481,6 +490,7 @@ pub async fn entry_history_page(
         name: view.name,
         entry_name: history.entry_name.clone(),
         c: ChartView::build(&history, Size::Detail, now()),
+        unit: unit_label(history.unit),
         rows,
     }))
 }

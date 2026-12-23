@@ -4,6 +4,7 @@
 #![allow(dead_code)] // each test file uses a different subset
 
 pub mod fuzz;
+pub mod tracker;
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -19,6 +20,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use poe_queue_adapter::config::AppConfig;
 use poe_queue_adapter::{build_app, connect_database};
 use poe_queue_application::usecase::entry_icon::EntryIconUseCase;
+use poe_queue_application::usecase::view_reporter::ViewReporter;
 
 pub const PASSWORD: &str = "password123";
 
@@ -34,6 +36,8 @@ pub struct TestApp {
     pub shutdown: tokio::sync::watch::Sender<bool>,
     /// Keeps entry images, as the background jobs do.
     pub icons: std::sync::Arc<EntryIconUseCase>,
+    /// Sends the views queued for the tracker; tests flush it themselves.
+    pub views: Option<std::sync::Arc<ViewReporter>>,
     _dir: tempfile::TempDir,
 }
 
@@ -70,6 +74,7 @@ pub async fn spawn_with(configure: impl FnOnce(&mut AppConfig)) -> TestApp {
     let addr = listener.local_addr().unwrap();
     let shutdown = app.shutdown.clone();
     let icons = app.icons.clone();
+    let views = app.views.clone();
     tokio::spawn(async move {
         axum::serve(
             listener,
@@ -89,6 +94,7 @@ pub async fn spawn_with(configure: impl FnOnce(&mut AppConfig)) -> TestApp {
         db: pool,
         shutdown,
         icons,
+        views,
         _dir: dir,
     }
 }

@@ -20,7 +20,8 @@ use tower_sessions::{Expiry, SessionManagerLayer};
 use tower_sessions_sqlx_store::SqliteStore;
 
 use poe_queue_application::port::inbound::trade_link::LinkPrices;
-use poe_queue_application::port::outbound::tracker::TrackerError;
+use poe_queue_application::port::outbound::tracked_search_repo::TrackedSearchRepository;
+use poe_queue_application::port::outbound::tracker::{PriceTracker, TrackerError};
 use poe_queue_application::usecase::auth::AuthUseCase;
 use poe_queue_application::usecase::crafting::gem::GemCraftUseCase;
 use poe_queue_application::usecase::entry_icon::EntryIconUseCase;
@@ -32,6 +33,7 @@ use poe_queue_application::usecase::queue::QueueUseCase;
 use poe_queue_application::usecase::tracked::{Pacing, RegistrationGate};
 use poe_queue_application::usecase::tracked_gem::TrackedGemPrices;
 use poe_queue_application::usecase::tracked_link::{TrackedLinkPrices, UnconfiguredLinks};
+use poe_queue_application::usecase::view_reporter::ViewReporter;
 
 use crate::config::AppConfig;
 use crate::inbound::http::middleware::security_headers;
@@ -85,6 +87,8 @@ pub struct App {
     pub crafting: Arc<GemCraftUseCase>,
     /// Prices trade links from the tracker; `None` when `TRACKER_URL=off`.
     pub trade_links: Option<Arc<dyn LinkPrices>>,
+    /// Reports views to the tracker; `None` without a token and secret.
+    pub views: Option<Arc<ViewReporter>>,
     pub icons: Arc<EntryIconUseCase>,
     pub limits: Arc<AuthLimits>,
     pub sessions: SqliteStore,
@@ -179,12 +183,59 @@ async fn prepare_leagues(items: &ItemUseCase) {
     }
 }
 
-/// The price history of link entries (ADR 0016), empty until PR 5 of ADR 0018.
-fn price_history(out: &Outbound) -> Arc<PriceHistoryUseCase> {
+/// What talks to the tracker (ADR 0018), made once and shared.
+struct Tracking {
+    /// `None` when `TRACKER_URL=off`.
+    client: Option<Arc<dyn PriceTracker>>,
+    searches: Arc<dyn TrackedSearchRepository>,
+    /// `None`, with a note in the log, without a token and secret.
+    views: Option<Arc<ViewReporter>>,
+}
+
+impl Tracking {
+    fn new(config: &AppConfig, pool: &SqlitePool) -> Result<Self, BuildError> {
+        let searches: Arc<dyn TrackedSearchRepository> =
+            Arc::new(SqliteTrackedSearchRepository::new(pool.clone()));
+        let Some(url) = &config.tracker.url else {
+            return Ok(Self {
+                client: None,
+                searches,
+                views: None,
+            });
+        };
+        let client: Arc<dyn PriceTracker> =
+            Arc::new(HttpPriceTracker::new(url, config.tracker.token.as_deref())?);
+        let views = if let (Some(_), Some(secret)) =
+            (&config.tracker.token, &config.tracker.client_key_secret)
+        {
+            Some(Arc::new(ViewReporter::new(
+                client.clone(),
+                searches.clone(),
+                secret,
+            )))
+        } else {
+            tracing::info!(
+                "no TRACKER_TOKEN and TRACKER_CLIENT_KEY_SECRET: views are not reported to the tracker, so its prices go dormant when nobody opens a history"
+            );
+            None
+        };
+        Ok(Self {
+            client: Some(client),
+            searches,
+            views,
+        })
+    }
+}
+
+/// Price history of link entries, read from the tracker (ADR 0018).
+fn price_history(out: &Outbound, tracking: &Tracking) -> Arc<PriceHistoryUseCase> {
     Arc::new(PriceHistoryUseCase::new(
         out.group_repo.clone(),
         out.queue_repo.clone(),
         out.item_repo.clone(),
+        tracking.searches.clone(),
+        tracking.client.clone(),
+        tracking.views.clone(),
     ))
 }
 
@@ -199,20 +250,18 @@ struct TrackedPrices {
 /// `TRACKER_URL=off` they stay unpriced.
 fn tracked(
     config: &AppConfig,
-    pool: &SqlitePool,
+    tracking: &Tracking,
     out: &Outbound,
     events: &Arc<GroupBroadcaster>,
-) -> Result<TrackedPrices, BuildError> {
-    let Some(url) = &config.tracker.url else {
+) -> TrackedPrices {
+    let Some(tracker) = &tracking.client else {
         tracing::warn!("TRACKER_URL is off: trade links and gems are not priced");
-        return Ok(TrackedPrices::default());
+        return TrackedPrices::default();
     };
-    let tracker = Arc::new(HttpPriceTracker::new(url, config.tracker.token.as_deref())?);
-    let searches = Arc::new(SqliteTrackedSearchRepository::new(pool.clone()));
-    let fresh_for = domain_duration(config.tracker.sync_interval) * 3;
+    let searches = &tracking.searches;
     let pacing = Pacing {
         register_limit: config.trade.refresh_limit,
-        fresh_for,
+        fresh_for: domain_duration(config.tracker.sync_interval) * 3,
         gate: RegistrationGate::new(),
     };
     let links = Arc::new(TrackedLinkPrices::new(
@@ -224,17 +273,17 @@ fn tracked(
         pacing.clone(),
     ));
     let gems = Arc::new(TrackedGemPrices::new(
-        tracker,
-        searches,
+        tracker.clone(),
+        searches.clone(),
         out.trade.clone(),
         out.queue_repo.clone(),
         events.clone(),
         pacing,
     ));
-    Ok(TrackedPrices {
+    TrackedPrices {
         links: Some(links),
         gems: Some(gems),
-    })
+    }
 }
 
 /// Composition root: wire every port to its adapter and build the router.
@@ -248,13 +297,14 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
     let session_layer = session_layer(config, &session_store).await?;
 
     let out = Outbound::new(config, &pool)?;
-    let price_history_use_case = price_history(&out);
+    let tracking = Tracking::new(config, &pool)?;
+    let price_history_use_case = price_history(&out, &tracking);
     let password_hasher = Arc::new(Argon2PasswordHasher::new());
     let events = Arc::new(GroupBroadcaster::new());
     let TrackedPrices {
         links: trade_links,
         gems: tracked_gems,
-    } = tracked(config, &pool, &out, &events)?;
+    } = tracked(config, &tracking, &out, &events);
     let out_trade = out.trade.clone();
 
     // Wire use cases
@@ -323,6 +373,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
         leagues: league_use_case,
         queue: queue_use_case,
         price_history: price_history_use_case,
+        views: tracking.views.clone(),
         events,
         limits: limits.clone(),
         shutdown: shutdown_rx,
@@ -335,6 +386,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
         items: item_use_case,
         crafting: crafting_use_case,
         trade_links,
+        views: tracking.views,
         icons: icon_use_case,
         limits,
         sessions: session_store,

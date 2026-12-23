@@ -48,6 +48,30 @@ impl TrackedSearchRepository for SqliteTrackedSearchRepository {
             .collect())
     }
 
+    async fn find(
+        &self,
+        kind: SearchKind,
+        keys: &[SearchKey],
+    ) -> Result<Vec<(SearchKey, TrackerId)>, RepoError> {
+        let mut found = Vec::new();
+        for (league, subject) in keys {
+            let id: Option<String> = sqlx::query_scalar(
+                "SELECT tracker_id FROM tracked_searches
+                 WHERE kind = ? AND league = ? AND subject = ?",
+            )
+            .bind(kind.as_str())
+            .bind(league)
+            .bind(subject)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| db_err(&e))?;
+            if let Some(id) = id.as_deref().and_then(TrackerId::parse) {
+                found.push(((league.clone(), subject.clone()), id));
+            }
+        }
+        Ok(found)
+    }
+
     async fn save(
         &self,
         kind: SearchKind,

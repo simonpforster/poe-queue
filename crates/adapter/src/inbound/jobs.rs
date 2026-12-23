@@ -11,6 +11,7 @@ use poe_queue_application::port::inbound::crafting::RefreshGemPrices;
 use poe_queue_application::port::inbound::entry_icon::KeepEntryIcons;
 use poe_queue_application::port::inbound::item::RefreshPrices;
 use poe_queue_application::port::inbound::trade_link::RefreshTradeLinkPrices;
+use poe_queue_application::usecase::view_reporter::ViewReporter;
 
 use super::http::rate_limit::AuthLimits;
 
@@ -42,6 +43,19 @@ pub fn spawn_tracker_sync(
             if let Err(e) = gems.register_queued().await {
                 tracing::warn!(error = %e, "tracker registration of gems failed");
             }
+        }
+    });
+}
+
+/// Send the views users have made to the tracker, every interval.
+pub fn spawn_view_flush(views: Arc<ViewReporter>, every: Duration) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(every);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ticker.tick().await; // nothing is queued yet
+        loop {
+            ticker.tick().await;
+            views.flush().await;
         }
     });
 }

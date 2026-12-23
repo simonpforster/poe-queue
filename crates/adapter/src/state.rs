@@ -8,6 +8,7 @@ use poe_queue_application::usecase::item::ItemUseCase;
 use poe_queue_application::usecase::league::LeagueUseCase;
 use poe_queue_application::usecase::price_history::PriceHistoryUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
+use poe_queue_application::usecase::view_reporter::ViewReporter;
 
 use crate::inbound::http::rate_limit::AuthLimits;
 use crate::outbound::realtime::GroupBroadcaster;
@@ -23,6 +24,8 @@ pub struct AppState {
     pub leagues: Arc<LeagueUseCase>,
     pub queue: Arc<QueueUseCase>,
     pub price_history: Arc<PriceHistoryUseCase>,
+    /// `None` unless the tracker has a service token and a client key secret.
+    pub views: Option<Arc<ViewReporter>>,
     pub events: Arc<GroupBroadcaster>,
     pub limits: Arc<AuthLimits>,
     /// Becomes true when the server is shutting down: live sockets close so

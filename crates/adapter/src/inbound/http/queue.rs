@@ -26,6 +26,8 @@ use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;
 use poe_queue_domain::queue::error::QueueError;
 use poe_queue_domain::queue::value::{Destination, QueueItemId, QueueStatus};
+use poe_queue_domain::trade::TradeSearchLink;
+use poe_queue_domain::user::value::UserId;
 
 use super::crafting::gem::{GemCraftNote, spawn_lookup};
 use super::error::{AppError, group_error_status};
@@ -74,6 +76,7 @@ pub struct EntryRow {
     pub trade_link: Option<String>,
     /// Where the price history of the entry's trade search is, when its link
     /// is one.
+    pub history_url: Option<String>,
     /// Why the trade link gives no price, e.g. "no instant buyout listings".
     pub trade_note: Option<String>,
     pub notes: Option<String>,
@@ -172,6 +175,11 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
         name_required: item.is_none(),
         custom_name: e.custom_name.unwrap_or_default(),
         display_name: e.display_name,
+        history_url: e
+            .trade_link
+            .as_deref()
+            .filter(|url| TradeSearchLink::parse(url).is_ok())
+            .map(|_| format!("/groups/{group_id}/entries/{}/history", e.id.as_uuid())),
         trade_link: e.trade_link,
         trade_note: e.trade_price.as_ref().filter(|_| open).and_then(trade_note),
         notes: e.notes,
@@ -269,6 +277,26 @@ async fn add_results(
         .collect())
 }
 
+/// A signed-in user's board load keeps the searches of its links alive on the
+/// tracker (ADR 0018), after the page is on its way. Live pushes don't come
+/// through here.
+fn report_board_load(state: &AppState, viewer: Option<&UserId>, board: &BoardView) {
+    let (Some(views), Some(user)) = (&state.views, viewer) else {
+        return;
+    };
+    let urls: Vec<String> = board
+        .queued
+        .iter()
+        .chain(&board.staged)
+        .filter_map(|e| e.trade_link.clone())
+        .collect();
+    if urls.is_empty() {
+        return;
+    }
+    let (views, user) = (views.clone(), user.clone());
+    tokio::spawn(async move { views.board_loaded(&user, &urls).await });
+}
+
 /// Render the full group page with the given status.
 pub async fn render_group_page(
     state: &AppState,
@@ -288,7 +316,10 @@ pub async fn render_group_page(
         .board(group_id, viewer.as_ref(), RECENT_PURCHASED)
         .await
     {
-        Ok(b) => BoardRows::from_view(b, errors.queue),
+        Ok(b) => {
+            report_board_load(state, viewer.as_ref(), &b);
+            BoardRows::from_view(b, errors.queue)
+        }
         Err(e) => return AppError::from(e).into_response(),
     };
     let results = if board.can_modify && !add_query.is_empty() {

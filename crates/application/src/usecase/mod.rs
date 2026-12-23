@@ -10,3 +10,4 @@ pub mod queue;
 pub mod tracked;
 pub mod tracked_gem;
 pub mod tracked_link;
+pub mod view_reporter;
