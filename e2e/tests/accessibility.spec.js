@@ -73,7 +73,10 @@ async function openEverything() {
 
 }
 
-test.beforeAll(async ({ browser }) => {
+test.beforeAll(async ({ browser, request }) => {
+  await expect
+    .poll(async () => (await request.get("/items?q=divine")).text(), { timeout: 30_000 })
+    .toContain("Divine Orb");
   const context = await browser.newContext();
   await stubItemImages(context);
   page = await context.newPage();

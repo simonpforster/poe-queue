@@ -4,6 +4,7 @@
 {% block nav_user %}{% call nav::or_login(user) %}{% endcall %}{% endblock %}
 {% block main_class %}container wide{% endblock %}
 {% block content %}
-<p class="small crumb"><a href="/groups/{{ id }}">&larr; Back to {{ name }}</a></p>
+<div class="crumb small" role="navigation" aria-label="Breadcrumb"><a href="/groups/{{ id }}"><span aria-hidden="true">&larr;</span> Back to {{ name }}</a></div>
+<h1 class="sr-only">Activity in {{ name }}</h1>
 {% include "partials/activity.html" %}
 {% endblock %}

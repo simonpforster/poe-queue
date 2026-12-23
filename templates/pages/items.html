@@ -7,9 +7,9 @@
     .item-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(9.5rem,1fr));gap:var(--s3)}
     .item-grid li{flex-direction:column;align-items:center;gap:var(--s2);padding:var(--s2);border:0;text-align:center}
     .item-grid .item-icon{width:96px;height:96px;padding:var(--s2);border:2px solid var(--border);border-radius:12px;background:var(--bg-raised)}
-    .item-grid li:hover .item-icon{border-color:var(--accent)}
+    .item-grid li span{min-width:0;max-width:100%;overflow-wrap:anywhere}
+    .card .grow{flex:1 1 11rem}
     .item-grid .push{margin:0}
-    [role=search] .grow{flex:1 1 11rem}
 {% endblock %}
 {% block main_class %}container wide{% endblock %}
 {% block content %}

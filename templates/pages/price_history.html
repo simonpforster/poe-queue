@@ -2,8 +2,9 @@
 {% block title %}Price history of {{ entry_name }} - poe-queue{% endblock %}
 {% import "partials/nav_user.html" as nav %}
 {% block nav_user %}{% call nav::or_login(user) %}{% endcall %}{% endblock %}
+{% block main_class %}container wide{% endblock %}
 {% block content %}
-<p class="small"><a href="/groups/{{ id }}#queue">&larr; Back to {{ name }}</a></p>
+<div class="crumb small" role="navigation" aria-label="Breadcrumb"><a href="/groups/{{ id }}#queue"><span aria-hidden="true">&larr;</span> Back to {{ name }}</a></div>
 <section class="card">
   <h1>Price history of {{ entry_name }}</h1>
   <div class="pchart pchart-wide">{% let url = None::<String> %}{% include "partials/price_chart.html" %}</div>
