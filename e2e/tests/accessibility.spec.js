@@ -1,5 +1,6 @@
 // WCAG AA contrast in both themes, labelled fields, and the theme toggle.
 const { test, expect } = require("@playwright/test");
+const { jsLoaded } = require("../js-loaded");
 const { press } = require("../tiles");
 const { stubItemImages } = require("../item-images");
 
@@ -94,7 +95,7 @@ test.beforeAll(async ({ browser, request }) => {
     });
   }
   await page.goto(groupUrl);
-  await expect(page.locator("html.js")).toHaveCount(1);
+  await jsLoaded(page);
   await press(page.locator("#queue-list li.entry").first(), "Purchased");
   await expect(page.locator("#purchased li.entry")).toHaveCount(1);
 });
@@ -126,7 +127,7 @@ for (const colorScheme of /** @type {const} */ (["light", "dark"])) {
 
 test("every field has a label, also with two edit forms open", async () => {
   await page.goto(groupUrl);
-  await expect(page.locator("html.js")).toHaveCount(1);
+  await jsLoaded(page);
   await openEverything();
   await expect(page.locator('#board textarea[name="notes"]')).toHaveCount(2);
   expect(await page.evaluate(unlabelled)).toEqual([]);
@@ -146,7 +147,7 @@ test("every field has a label, also with two edit forms open", async () => {
 test("the theme toggle switches the theme and remembers it", async () => {
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/dashboard");
-  await expect(page.locator("html.js")).toHaveCount(1);
+  await jsLoaded(page);
   const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   const light = await background();
   await page.getByRole("button", { name: "Toggle theme" }).click();

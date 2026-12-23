@@ -2,6 +2,7 @@
 // across reloads), tabs on phones, a bar that stays in view, and a card that
 // opens upward near the bottom of the window.
 const { test, expect } = require("@playwright/test");
+const { jsLoaded } = require("../js-loaded");
 const { stubItemImages } = require("../item-images");
 
 test.describe.configure({ mode: "serial" });
@@ -16,7 +17,7 @@ async function open(viewport, extra = {}) {
   await context.addCookies(cookies);
   const page = await context.newPage();
   await page.goto(url);
-  await expect(page.locator("html.js")).toHaveCount(1);
+  await jsLoaded(page);
   await page.waitForFunction(() => !!window.dragula);
   await expect(page.locator("#activity > ul.list")).toBeAttached();
   await page.waitForFunction(() => document.getAnimations().length === 0);

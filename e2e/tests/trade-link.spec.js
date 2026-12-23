@@ -4,6 +4,7 @@
 // from the stub (stub-pricing.js).
 const zlib = require("zlib");
 const { test, expect } = require("@playwright/test");
+const { jsLoaded } = require("../js-loaded");
 const { openEdit } = require("../tiles");
 const { stubItemImages } = require("../item-images");
 
@@ -24,7 +25,7 @@ test.beforeAll(async ({ request }) => {
 });
 
 async function jsReady(page) {
-  await expect(page.locator("html.js")).toHaveCount(1);
+  await jsLoaded(page);
   await page.waitForFunction(() => document.readyState === "complete");
 }
 
