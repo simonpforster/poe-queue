@@ -80,7 +80,13 @@ async function dragTo(page, handle, target, { touch = false, hold = true, straig
   const touchAt = (type, p) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: p ? [{ x: p.x, y: p.y }] : [] });
   await touchAt("touchStart", from);
   if (hold) await expect(page.locator(".drag-armed")).toHaveCount(1);
-  for (let i = 1; i <= 12; i++) await touchAt("touchMove", at(i));
+  // A frame between moves: a scroll or drag gesture is decided on frames, and moves sent
+  // back to back on a loaded machine can all land inside one.
+  const frame = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r())));
+  for (let i = 1; i <= 12; i++) {
+    await touchAt("touchMove", at(i));
+    await frame();
+  }
   await touchAt("touchEnd");
   await cdp.detach();
 }
@@ -91,8 +97,12 @@ async function addCustom(page, name, button) {
   await page.focus('input[name="q"]'); // the add dropdown shows while focus is in it
   await page.evaluate(() => { document.querySelector("#add details.edit").open = true; });
   await page.fill("#custom_name", name);
-  await page.locator("#add").getByRole("button", { name: button }).click();
-  await expect(page.locator("#custom_name")).toHaveValue(""); // the form clears once the entry is in
+  // The form clears once the add's response is swapped in, so wait for the response first.
+  await Promise.all([
+    page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/entries")),
+    page.locator("#add").getByRole("button", { name: button }).click(),
+  ]);
+  await expect(page.locator("#custom_name")).toHaveValue("");
 }
 
 test.beforeAll(async ({ browser, request }) => {
@@ -200,7 +210,10 @@ test("drag-and-drop by the image reorders and saves", async () => {
     );
   }
   await expect(a.locator(".gu-mirror")).toHaveCSS("cursor", "grabbing");
+  // The board reorders at once; the save follows. Wait for it before reading the server's copy.
+  const saved = a.waitForResponse((r) => r.request().method() === "POST" && /\/entries\/[^/]+\/move$/.test(r.url()));
   await a.mouse.up();
+  await saved;
   expect(await a.evaluate(() => window.nativeDrags)).toBe(0);
   await expect(a.locator("#queue-list .entry-name").first()).not.toHaveText(before[0]);
   const after = await queueNames(a);

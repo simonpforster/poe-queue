@@ -42,7 +42,9 @@ test("dropping in the space after the last tile moves the entry to the end", asy
       icon.y + icon.height / 2 + (to.y - icon.y - icon.height / 2) * (i / 12),
     );
   }
+  const saved = page.waitForResponse((r) => r.request().method() === "POST" && /\/entries\/[^/]+\/move$/.test(r.url()));
   await page.mouse.up();
+  await saved; // the board reorders at once; the save follows
   const moved = [...names.slice(1), "T1"];
   await expect.poll(order).toEqual(moved);
 
