@@ -14,6 +14,23 @@ use poe_queue_application::port::inbound::trade_link::RefreshTradeLinkPrices;
 
 use super::http::rate_limit::AuthLimits;
 
+/// With the tracker on: register the open entries' links, then read their
+/// prices on startup and on every interval. A pass that fails is logged and
+/// retried on the next tick; boards keep the prices they have.
+pub fn spawn_tracker_sync(links: Arc<dyn RefreshTradeLinkPrices>, every: Duration) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(every);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            // The first tick completes at once: the startup sync.
+            ticker.tick().await;
+            if let Err(e) = links.refresh_queued().await {
+                tracing::warn!(error = %e, "tracker sync failed");
+            }
+        }
+    });
+}
+
 /// Refresh the price catalogue on startup when it is stale, then on every
 /// interval, each time followed by trade prices of 21/20 gems and of trade
 /// links in open queues.

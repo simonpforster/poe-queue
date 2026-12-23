@@ -66,3 +66,8 @@ pub trait RefreshTradeLinkPrices: Send + Sync {
     /// a time, stopping at the rate limit. Returns how many it searched.
     async fn refresh_queued(&self) -> Result<usize, TradeLinkServiceError>;
 }
+
+/// Both halves of trade link pricing, for what holds one object of each.
+pub trait LinkPrices: PriceTradeLinks + RefreshTradeLinkPrices {}
+
+impl<T: PriceTradeLinks + RefreshTradeLinkPrices> LinkPrices for T {}

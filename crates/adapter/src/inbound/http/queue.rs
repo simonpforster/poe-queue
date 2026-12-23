@@ -20,9 +20,7 @@ use poe_queue_application::port::inbound::queue::{
     BoardView, EntryEdit, EntryView, ManageQueue, NewEntry, PurchasedShown, QueryQueue,
     QueueServiceError, ValueSource,
 };
-use poe_queue_application::port::inbound::trade_link::{
-    RefreshTradeLinkPrices, TradeLinkPrice, TradeLinkProblem,
-};
+use poe_queue_application::port::inbound::trade_link::{TradeLinkPrice, TradeLinkProblem};
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;

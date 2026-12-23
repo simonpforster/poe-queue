@@ -7,5 +7,6 @@ mod keyed_locks;
 pub mod league;
 pub mod price_history;
 pub mod queue;
+pub mod tracked_link;
 pub mod trade_link;
 mod trade_pricing;

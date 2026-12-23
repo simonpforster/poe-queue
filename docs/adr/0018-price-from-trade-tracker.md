@@ -245,7 +245,8 @@ Steps 3 to 6 can run beside the old client with the setting off, which is a safe
 
 ## As built / pending on the tracker
 
-- **Built (PR 3):** the `PriceTracker` port and its HTTP client (`/latest`, `/searches/{id}/history`, `POST /searches`, `/status`, `POST /views`; the token goes only on the last two and on registrations), `TRACKER_URL`, `TRACKER_TOKEN` and `TRACKER_CLIENT_KEY_SECRET`. Nothing calls it yet.
+- **Built (PR 3):** the `PriceTracker` port and its HTTP client (`/latest`, `/searches/{id}/history`, `POST /searches`, `/status`, `POST /views`; the token goes only on the last two and on registrations), `TRACKER_URL`, `TRACKER_TOKEN` and `TRACKER_CLIENT_KEY_SECRET`.
+- **Built (PR 4):** `tracked_searches` (migration 014; ids only, never prices), `TrackedLinkPrices` and the `TRACKER_SYNC_INTERVAL` job. With `TRACKER_URL` set, a link is registered once (single registrations, one per link; batch registration can replace them behind the same port), and the latest price of every open link is read into memory at startup and every interval. It is laid over the trade site's stored record, which still gives the image, category and unique name, and prices what the tracker refuses or can't be reached for. A pending or unanswered search keeps the stored price. Without `TRACKER_URL` nothing changes. `link_category` stays in the adapter: the stored record still gives the category.
 - **Pending on the tracker** (its order): (b) the service token, `POST /views` and token registration (API 1.2.0, `feat/service-token`); (c) `POST /searches/batch`; (d) icon, name and rarity on `latest` and listings; (e) `GET /api/v1/items/{realm}`, gem names. `GET /api/v1/status` (a) is in review. PR 4 needs (b) and (c), PR 5 needs (b), PR 6 (gems) needs (e).
 - **Not built in poe-queue:** everything after PR 3 in the PR plan.
 
