@@ -81,6 +81,8 @@ impl TrackedLinkPrices {
             listings: 0,
             fetched_at: None,
             category: None,
+            icon: None,
+            unique_name: None,
             problem: Some(problem),
         };
         let Ok(link) = TradeSearchLink::parse(url) else {
@@ -120,6 +122,11 @@ impl TrackedLinkPrices {
                     listings: latest.total,
                     fetched_at: Some(latest.taken_at),
                     category: None,
+                    icon: latest.cheapest_item.as_ref().and_then(|i| i.icon.clone()),
+                    unique_name: latest
+                        .cheapest_item
+                        .as_ref()
+                        .and_then(|i| i.unique_name().map(ToString::to_string)),
                     problem,
                 }
             }
@@ -191,6 +198,8 @@ impl PriceTradeLinks for UnconfiguredLinks {
                     listings: 0,
                     fetched_at: None,
                     category: link.as_ref().and_then(|l| self.categories.category(l)),
+                    icon: None,
+                    unique_name: None,
                     problem: Some(if link.is_some() {
                         TradeLinkProblem::NoTracker
                     } else {
@@ -246,6 +255,7 @@ mod tests {
             cheapest: median,
             total,
             currency: "exalted".into(),
+            cheapest_item: None,
         }
     }
 

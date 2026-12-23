@@ -17,11 +17,15 @@ use serde::Deserialize;
 use serde_json::json;
 
 use poe_queue_application::port::outbound::tracker::{
-    BatchOutcome, ClientKey, History, HistoryPoint, LatestItem, LatestPrices, PriceTracker,
-    PriceUnit, Realm, Resolution, TrackedOutcome, TrackedPrice, TrackedSearch, TrackedState,
-    TrackerError, TrackerId, TrackerQuery, TrackerStatus, ViewReport,
+    BatchOutcome, ClientKey, History, HistoryPoint, ItemProperty, ItemTypeEntry, ItemTypes,
+    LatestItem, LatestPrices, PriceTracker, PriceUnit, Realm, Resolution, TrackedItem,
+    TrackedOutcome, TrackedPrice, TrackedSearch, TrackedState, TrackerError, TrackerId,
+    TrackerQuery, TrackerStatus, ViewReport,
 };
+use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::time::{Timestamp, from_unix_seconds, to_unix_seconds};
+
+use crate::url::encode_component;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// A registration can wait up to 15 s for the tracker's first snapshot.
@@ -309,6 +313,55 @@ impl PriceTracker for HttpPriceTracker {
         })
     }
 
+    async fn search(&self, id: &TrackerId) -> Result<TrackedSearch, TrackerError> {
+        let dto: SearchDto = self
+            .get(&format!("/searches/{}?unit=base", id.as_str()))
+            .await?;
+        dto.into_domain()
+    }
+
+    async fn item_types(
+        &self,
+        realm: Realm,
+        category: &str,
+        if_none_match: Option<&str>,
+    ) -> Result<ItemTypes, TrackerError> {
+        let realm = match realm {
+            Realm::Poe1 => "poe1",
+            Realm::Poe2 => "poe2",
+        };
+        let path = format!(
+            "/item-types?realm={realm}&category={}",
+            encode_component(category)
+        );
+        let mut request = self.http.get(self.url(&path));
+        if let Some(etag) = if_none_match {
+            request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+        }
+        let response = send(request).await?;
+        if response.status() == StatusCode::NOT_MODIFIED {
+            return Ok(ItemTypes::NotModified);
+        }
+        let response = check(response, false, &self.refusal_logged).await?;
+        let etag = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string);
+        let list: ItemTypesDto = read(response).await?;
+        let entries = list
+            .categories
+            .into_iter()
+            .filter(|c| c.id == category)
+            .flat_map(|c| c.entries)
+            .map(|e| ItemTypeEntry {
+                base_type: e.base_type,
+                name: e.name,
+            })
+            .collect();
+        Ok(ItemTypes::Listed { etag, entries })
+    }
+
     async fn register_batch(
         &self,
         queries: &[TrackerQuery],
@@ -532,6 +585,66 @@ struct PriceDto {
     cheapest: Option<f64>,
     total: u32,
     currency: String,
+    /// Absent on an older tracker, null on an older snapshot.
+    #[serde(default)]
+    cheapest_item: Option<ItemDto>,
+}
+
+#[derive(Deserialize)]
+struct ItemTypesDto {
+    categories: Vec<ItemTypeCategoryDto>,
+}
+
+#[derive(Deserialize)]
+struct ItemTypeCategoryDto {
+    id: String,
+    entries: Vec<ItemTypeEntryDto>,
+}
+
+#[derive(Deserialize)]
+struct ItemTypeEntryDto {
+    base_type: String,
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ItemDto {
+    name: Option<String>,
+    #[serde(default)]
+    type_line: String,
+    base_type: Option<String>,
+    rarity: Option<String>,
+    icon: Option<String>,
+    #[serde(default)]
+    properties: Vec<ItemPropertyDto>,
+}
+
+#[derive(Deserialize)]
+struct ItemPropertyDto {
+    name: String,
+    #[serde(default)]
+    values: Vec<String>,
+}
+
+impl ItemDto {
+    fn into_domain(self) -> TrackedItem {
+        TrackedItem {
+            name: self.name,
+            type_line: self.type_line,
+            base_type: self.base_type,
+            rarity: self.rarity,
+            // Checked here too: only the game's image server, whatever the tracker says.
+            icon: self.icon.as_deref().and_then(ItemIcon::parse),
+            properties: self
+                .properties
+                .into_iter()
+                .map(|p| ItemProperty {
+                    name: p.name,
+                    values: p.values,
+                })
+                .collect(),
+        }
+    }
 }
 
 impl PriceDto {
@@ -543,6 +656,7 @@ impl PriceDto {
             cheapest: sensible(self.cheapest),
             total: self.total,
             currency: self.currency,
+            cheapest_item: self.cheapest_item.map(ItemDto::into_domain),
         })
     }
 }

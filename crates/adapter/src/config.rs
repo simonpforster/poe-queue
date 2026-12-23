@@ -44,7 +44,6 @@ pub const SETTINGS: &[Setting] = &[
     setting("POE2SCOUT_URL", Some("https://api.poe2scout.com")),
     setting("PRICE_REFRESH_INTERVAL", Some("30m")),
     setting("TRADE_URL", Some("https://www.pathofexile.com")),
-    setting("TRADE_CONTACT", None),
     setting("TRADE_REFRESH_LIMIT", Some("100")),
     setting("TRACKER_URL", Some("http://armitage:8079")),
     setting("TRACKER_SYNC_INTERVAL", Some("5m")),
@@ -141,11 +140,9 @@ impl fmt::Debug for Tracker {
 
 #[derive(Debug, Clone)]
 pub struct Trade {
-    /// Official trade site, asked once a day for the gem names (ADR 0018).
+    /// Official trade site, for the links to a gem's search on it. Nothing
+    /// is sent to it (ADR 0018).
     pub url: String,
-    /// Contact (e.g. an email address) added to the trade site User-Agent,
-    /// as GGG asks of API clients. `None` sends the plain User-Agent.
-    pub contact: Option<String>,
     /// Most searches registered with the price tracker in one sync pass; the
     /// rest wait for the next. The tracker refreshes a new search at its own
     /// pace, a few an hour at first.
@@ -212,7 +209,6 @@ impl Default for Trade {
     fn default() -> Self {
         Self {
             url: "https://www.pathofexile.com".into(),
-            contact: None,
             refresh_limit: 100,
         }
     }
@@ -278,8 +274,8 @@ impl AppConfig {
     }
 
     /// The settings in effect as `NAME=value` pairs for the start-up log.
-    /// Nothing personal: the trade contact only shows whether it is set. URLs
-    /// can't carry credentials, as reading them refuses those.
+    /// Secrets only show whether they are set. URLs can't carry credentials,
+    /// as reading them refuses those.
     #[must_use]
     pub fn summary(&self) -> String {
         let set = |o: &Option<String>| if o.is_some() { "set" } else { "unset" };
@@ -301,7 +297,6 @@ impl AppConfig {
             format!("POE_LEAGUE={}", league.as_deref().unwrap_or("unset")),
             format!("PRICE_REFRESH_INTERVAL={}", show(pricing.refresh_interval)),
             format!("TRADE_URL={}", trade.url),
-            format!("TRADE_CONTACT={}", set(&trade.contact)),
             format!("TRADE_REFRESH_LIMIT={}", trade.refresh_limit),
             format!("TRACKER_URL={}", tracker.url.as_deref().unwrap_or("off")),
             format!("TRACKER_SYNC_INTERVAL={}", show(tracker.sync_interval)),
@@ -390,7 +385,6 @@ impl AppConfig {
         let defaults = Trade::default();
         let trade = Trade {
             url: env.url("TRADE_URL").unwrap_or(defaults.url),
-            contact: env.text("TRADE_CONTACT"),
             refresh_limit: env.positive("TRADE_REFRESH_LIMIT", defaults.refresh_limit),
         };
         let tracker = env.tracker();
@@ -1167,11 +1161,7 @@ mod tests {
     }
 
     #[test]
-    fn the_summary_leaves_out_the_contact_and_reads_back_as_settings() {
-        let c = config(&[("TRADE_CONTACT", "someone@example.com")]).unwrap();
-        let summary = c.summary();
-        assert!(summary.contains("TRADE_CONTACT=set"), "{summary}");
-        assert!(!summary.contains("someone@example.com"), "{summary}");
+    fn the_summary_reads_back_as_settings() {
         let c = config(&[
             ("PRICE_REFRESH_INTERVAL", "90m"),
             ("TRACKER_SYNC_INTERVAL", "90s"),

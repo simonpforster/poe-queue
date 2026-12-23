@@ -1,7 +1,7 @@
 // A stand-in for the PoE2 Scout API, so browser tests don't depend on the live
 // service: a few leagues and a fixed catalogue.
-// It also stands in for the trade site's list of gem names, and for
-// poe-trade-tracker (ADR 0018): a link is registered by its search id, which
+// It also stands in for poe-trade-tracker (ADR 0018), gem names and item
+// details included: a link is registered by its search id, which
 // holds the query, and priced from the listings in LINKS; a 21/20 gem is
 // registered by its query and priced from the listings in TRADE.
 // Items and listings carry icons on the game's image server, as real ones do;
@@ -62,6 +62,24 @@ const LINKS = {
 };
 // What the tracker last said about each link search it was given, by its id.
 const tracked = new Map();
+// Which gems show a Reservation, as spirit gems do; the rest are skill gems.
+const SPIRIT = new Set(["Herald of Ice"]);
+// What the cheapest listing of a link search shows: a unique's name, and an image.
+const LINK_ITEMS = {
+  "Heavy Belt": { name: "Headhunter", rarity: "unique", icon: "https://web.poecdn.com/gen/image/listed/Headhunter.png" },
+};
+const cheapestGem = (type, whole) => ({
+  name: null, type_line: type, base_type: null, rarity: "gem",
+  icon: `https://web.poecdn.com/gen/image/gems/${encodeURIComponent(type)}.png`,
+  properties: whole
+    ? [{ name: "Level", values: ["21"] }, ...(SPIRIT.has(type) ? [{ name: "Reservation", values: ["30 Spirit"] }] : [])]
+    : [],
+});
+const cheapestLink = (type) => ({
+  name: null, type_line: type, base_type: type, rarity: "normal", icon: null, properties: [],
+  ...(LINK_ITEMS[type] ?? {}),
+});
+const itemTypesEtag = 'W/"e2e-gem-names"';
 
 /** The tracker's answer for a gem's query: the median of its 5 cheapest listings, in exalted. */
 function gemPrice(query) {
@@ -70,9 +88,12 @@ function gemPrice(query) {
   const asks = (TRADE[query?.type] ?? [])
     .map(([amount, cur]) => amount * rate[cur])
     .sort((a, b) => a - b);
-  if (asks.length === 0) return { ...base, outcome: "no_listings" };
+  if (asks.length === 0) return { ...base, outcome: "no_listings", cheapest_item: null };
   const five = asks.slice(0, 5);
-  return { ...base, outcome: "priced", median: five[Math.floor(five.length / 2)], cheapest: five[0], total: asks.length };
+  return {
+    ...base, outcome: "priced", median: five[Math.floor(five.length / 2)], cheapest: five[0], total: asks.length,
+    cheapest_item: cheapestGem(query.type, false),
+  };
 }
 
 /** The tracker's answer for a link: the median of the 5 cheapest instant buyout listings, in exalted. */
@@ -86,16 +107,19 @@ function trackerPrice(link) {
   }
   const base = { taken_at: Math.floor(Date.now() / 1000), currency: "exalted", cheapest: null, median: null, total: 0 };
   if (!query || query.type === "Removed Item" || !(query.type in LINKS)) {
-    return { ...base, outcome: "expired" };
+    return { ...base, outcome: "expired", cheapest_item: null };
   }
   const rate = { divine: 300, exalted: 1 };
   const asks = LINKS[query.type]
     .filter(([, , buyout]) => buyout)
     .map(([amount, cur]) => amount * rate[cur])
     .sort((a, b) => a - b);
-  if (asks.length === 0) return { ...base, outcome: "no_listings" };
+  if (asks.length === 0) return { ...base, outcome: "no_listings", cheapest_item: null };
   const five = asks.slice(0, 5);
-  return { ...base, outcome: "priced", median: five[Math.floor(five.length / 2)], cheapest: five[0], total: asks.length };
+  return {
+    ...base, outcome: "priced", median: five[Math.floor(five.length / 2)], cheapest: five[0], total: asks.length,
+    cheapest_item: cheapestLink(query.type),
+  };
 }
 const BUCKET_SECONDS = { "15m": 900, "1h": 3600, "6h": 21600, "1d": 86400 };
 /**
@@ -137,8 +161,30 @@ http
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     };
-    if (url === "/api/trade2/data/items") {
-      return json({ result: [{ id: "gem", entries: Object.keys(TRADE).map((type) => ({ type })) }] });
+    if (url === "/api/v1/item-types") {
+      if (req.headers["if-none-match"] === itemTypesEtag) {
+        res.writeHead(304, { etag: itemTypesEtag });
+        return res.end();
+      }
+      res.writeHead(200, { "content-type": "application/json", etag: itemTypesEtag });
+      const entries = Object.keys(TRADE).map((base_type) => ({ base_type, name: null }));
+      return res.end(JSON.stringify({ realm: "poe2", categories: [{ id: "gem", label: "Gems", entries }] }));
+    }
+    // One search with its properties, which the batch `latest` leaves out.
+    const searchOf = url.match(/^\/api\/v1\/searches\/([0-9a-f]{32})$/)?.[1];
+    if (searchOf) {
+      const latest = tracked.get(searchOf);
+      if (!latest) {
+        res.writeHead(404, { "content-type": "application/problem+json" });
+        return res.end(JSON.stringify({ type: "/api/v1/docs#problem-search-not-found", title: "search-not-found", status: 404 }));
+      }
+      const item = latest.cheapest_item && latest.cheapest_item.rarity === "gem"
+        ? cheapestGem(latest.cheapest_item.type_line, true)
+        : latest.cheapest_item;
+      return json({
+        id: searchOf, realm: "poe2", league: "E2E League", label: "x", state: "active", tier: null,
+        refresh_interval_s: 900, next_refresh_at: null, latest: { ...latest, cheapest_item: item },
+      });
     }
     // Registers a link or a query as the tracker does, answering its id.
     const register = (asked) => {

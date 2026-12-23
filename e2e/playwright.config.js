@@ -60,7 +60,6 @@ module.exports = defineConfig({
         // Views go to the stub too, which takes them and says nothing.
         TRACKER_TOKEN: "e2e-token-0123456789",
         TRACKER_CLIENT_KEY_SECRET: "e2e-client-key-secret-0123",
-        TRADE_CONTACT: "",
         TRUSTED_PROXY_HOPS: "0",
         // Every spec registers its users from this one address; the default 10 an hour would 429 a retry.
         REGISTER_LIMIT: "1000",

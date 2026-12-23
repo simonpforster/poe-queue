@@ -1,6 +1,6 @@
 pub mod audit_repo;
 pub mod events;
-pub mod gem_price_repo;
+pub mod gem_kind_repo;
 pub mod group_repo;
 pub mod item_repo;
 pub mod league_repo;

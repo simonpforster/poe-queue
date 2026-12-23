@@ -67,6 +67,7 @@ pub async fn spawn_with(configure: impl FnOnce(&mut AppConfig)) -> TestApp {
         poe_queue_adapter::inbound::jobs::spawn_tracker_sync(
             links.clone(),
             app.crafting.clone(),
+            app.icons.clone(),
             config.tracker.sync_interval,
         );
     }
@@ -412,109 +413,194 @@ pub async fn serve(router: axum::Router) -> String {
 }
 
 /// A gem the stand-ins know: its median price in exalted (`None` when nobody
-/// sells one) and how many listings the search found.
+/// sells one), how many listings the search found, and what the cheapest
+/// listing shows of it.
+#[derive(Clone)]
 pub struct StubGem {
     pub name: &'static str,
     pub median: Option<f64>,
     pub total: u32,
+    /// Spirit gems show a `Reservation`; skill gems don't.
+    pub spirit: bool,
+    /// The cheapest listing's image.
+    pub icon: Option<&'static str>,
 }
 
-/// Stand-ins for the trade site's gem names and for poe-trade-tracker, as gems
-/// use them. Never the real ones.
+impl StubGem {
+    pub fn skill(name: &'static str, median: Option<f64>, total: u32) -> Self {
+        Self {
+            name,
+            median,
+            total,
+            spirit: false,
+            icon: None,
+        }
+    }
+}
+
+/// A stand-in for poe-trade-tracker, as gems use it: their names, their
+/// searches and their prices. Never the real one.
 pub struct GemStack {
+    /// Where the trade site would be: only for the links people browse.
     pub trade_url: String,
     pub tracker_url: String,
-    /// The paths the trade site was asked for.
-    pub trade_paths: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// The gem names registered with the tracker, in order.
     pub registered: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// The `If-None-Match` of each request for the list of gem names.
+    pub name_requests: std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>,
+    /// The ids of the searches read whole, for their properties.
+    pub searches_read: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 fn stub_id(index: usize) -> String {
     format!("{:032x}", index + 1)
 }
 
-/// Serves `/api/trade2/data/items` with these gems, and a tracker that
-/// registers gems by query and prices them as given.
+fn stub_item(gem: &StubGem, whole: bool) -> serde_json::Value {
+    let properties = if whole {
+        let mut p = vec![serde_json::json!({"name": "Level", "values": ["21"]})];
+        if gem.spirit {
+            p.push(serde_json::json!({"name": "Reservation", "values": ["30 Spirit"]}));
+        }
+        p
+    } else {
+        vec![]
+    };
+    serde_json::json!({"name": null, "type_line": gem.name, "base_type": null,
+        "rarity": "gem", "icon": gem.icon, "properties": properties})
+}
+
+fn stub_price(gem: &StubGem, whole: bool) -> serde_json::Value {
+    let taken_at = poe_queue_domain::time::now().unix_timestamp();
+    match gem.median {
+        Some(median) => serde_json::json!({"taken_at": taken_at, "outcome": "priced",
+            "median": median, "cheapest": median, "total": gem.total, "currency": "exalted",
+            "cheapest_item": stub_item(gem, whole)}),
+        None => serde_json::json!({"taken_at": taken_at, "outcome": "no_listings",
+            "median": null, "cheapest": null, "total": 0, "currency": "exalted",
+            "cheapest_item": null}),
+    }
+}
+
+fn stub_search(index: usize, gem: &StubGem, whole: bool) -> serde_json::Value {
+    serde_json::json!({"id": stub_id(index), "realm": "poe2", "league": "Standard",
+        "label": "x", "state": "active", "tier": null, "refresh_interval_s": 900,
+        "next_refresh_at": null, "latest": stub_price(gem, whole)})
+}
+
+/// The list of gem names, with an `ETag` an unchanged list answers `304` to.
+fn names_route(
+    table: std::sync::Arc<Vec<StubGem>>,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>,
+) -> axum::routing::MethodRouter {
+    use axum::http::{HeaderMap, StatusCode, header};
+    use axum::response::IntoResponse;
+    use serde_json::{Value, json};
+
+    const NAMES_ETAG: &str = "W/\"gem-names\"";
+    axum::routing::get(move |headers: HeaderMap| {
+        let sent = headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string);
+        let unchanged = sent.as_deref() == Some(NAMES_ETAG);
+        seen.lock().unwrap().push(sent);
+        let entries: Vec<Value> = table
+            .iter()
+            .map(|g| json!({"base_type": g.name, "name": null}))
+            .collect();
+        async move {
+            if unchanged {
+                return (StatusCode::NOT_MODIFIED, [(header::ETAG, NAMES_ETAG)]).into_response();
+            }
+            (
+                [(header::ETAG, NAMES_ETAG)],
+                axum::Json(json!({"realm": "poe2", "categories": [
+                    {"id": "gem", "label": "Gems", "entries": entries}]})),
+            )
+                .into_response()
+        }
+    })
+}
+
+/// A tracker that lists these gems, registers them by query and prices them
+/// as given.
 pub async fn gem_stack(gems: Vec<StubGem>) -> GemStack {
-    use axum::extract::Query;
+    use axum::extract::{Path, Query};
+    use axum::http::StatusCode;
     use axum::response::IntoResponse;
     use axum::routing::{get, post};
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
-    let names: Vec<Value> = gems.iter().map(|g| json!({ "type": g.name })).collect();
-    let trade_paths: Arc<Mutex<Vec<String>>> = Arc::default();
-    let log = trade_paths.clone();
-    let trade = axum::Router::new().fallback(move |req: axum::extract::Request| {
-        log.lock().unwrap().push(req.uri().path().to_string());
-        let body = json!({ "result": [{ "id": "gem", "entries": names }] });
-        async move { axum::Json(body) }
-    });
     let table = Arc::new(gems);
     let registered: Arc<Mutex<Vec<String>>> = Arc::default();
-    let price = |gem: &StubGem| -> Value {
-        let taken_at = poe_queue_domain::time::now().unix_timestamp();
-        match gem.median {
-            Some(median) => json!({"taken_at": taken_at, "outcome": "priced", "median": median,
-                "cheapest": median, "total": gem.total, "currency": "exalted"}),
-            None => json!({"taken_at": taken_at, "outcome": "no_listings", "median": null,
-                "cheapest": null, "total": 0, "currency": "exalted"}),
+    let name_requests: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let searches_read: Arc<Mutex<Vec<String>>> = Arc::default();
+    let names = names_route(table.clone(), name_requests.clone());
+    let register = post({
+        let (table, registered) = (table.clone(), registered.clone());
+        move |axum::Json(body): axum::Json<Value>| {
+            let name = body["query"]["type"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let found = table.iter().position(|g| g.name == name);
+            registered.lock().unwrap().push(name);
+            let answer = found.map(|i| stub_search(i, &table[i], false));
+            async move {
+                match answer {
+                    Some(found) => axum::Json(found).into_response(),
+                    None => (StatusCode::BAD_REQUEST, "unknown").into_response(),
+                }
+            }
         }
-    };
+    });
+    let one = get({
+        let (table, read) = (table.clone(), searches_read.clone());
+        move |Path(id): Path<String>| {
+            read.lock().unwrap().push(id.clone());
+            let found = table
+                .iter()
+                .enumerate()
+                .find(|(i, _)| stub_id(*i) == id)
+                .map(|(i, g)| stub_search(i, g, true));
+            async move {
+                match found {
+                    Some(found) => axum::Json(found).into_response(),
+                    None => StatusCode::NOT_FOUND.into_response(),
+                }
+            }
+        }
+    });
+    let latest = get({
+        let table = table.clone();
+        move |Query(q): Query<HashMap<String, String>>| {
+            let wanted = q.get("ids").cloned().unwrap_or_default();
+            let items: Vec<Value> = table
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| wanted.contains(&stub_id(*i)))
+                .map(|(i, g)| {
+                    json!({"id": stub_id(i), "state": "active", "currency": "exalted",
+                        "latest": stub_price(g, false)})
+                })
+                .collect();
+            async move { axum::Json(json!({"items": items, "not_found": []})) }
+        }
+    });
     let tracker = axum::Router::new()
-        .route(
-            "/api/v1/searches",
-            post({
-                let (table, registered) = (table.clone(), registered.clone());
-                move |axum::Json(body): axum::Json<Value>| {
-                    let name = body["query"]["type"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_string();
-                    let found = table.iter().position(|g| g.name == name);
-                    registered.lock().unwrap().push(name);
-                    let answer = found.map(|i| (stub_id(i), price(&table[i])));
-                    async move {
-                        match answer {
-                            Some((id, latest)) => axum::Json(json!({"id": id, "realm": "poe2",
-                                "league": "Standard", "label": "x", "state": "active",
-                                "refresh_interval_s": 900, "latest": latest,
-                                "next_refresh_at": null}))
-                            .into_response(),
-                            None => {
-                                (axum::http::StatusCode::BAD_REQUEST, "unknown").into_response()
-                            }
-                        }
-                    }
-                }
-            }),
-        )
-        .route(
-            "/api/v1/latest",
-            get({
-                let table = table.clone();
-                move |Query(q): Query<HashMap<String, String>>| {
-                    let wanted = q.get("ids").cloned().unwrap_or_default();
-                    let items: Vec<Value> = table
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| wanted.contains(&stub_id(*i)))
-                        .map(|(i, g)| {
-                            json!({"id": stub_id(i), "state": "active",
-                            "currency": "exalted", "latest": price(g)})
-                        })
-                        .collect();
-                    async move { axum::Json(json!({"items": items, "not_found": []})) }
-                }
-            }),
-        );
+        .route("/api/v1/item-types", names)
+        .route("/api/v1/searches", register)
+        .route("/api/v1/searches/{id}", one)
+        .route("/api/v1/latest", latest);
     GemStack {
-        trade_url: serve(trade).await,
+        trade_url: "https://trade.test".into(),
         tracker_url: serve(tracker).await,
-        trade_paths,
         registered,
+        name_requests,
+        searches_read,
     }
 }
 

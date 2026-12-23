@@ -1,20 +1,26 @@
-//! Reading and writing the trade site's queries: a search id holds its query,
-//! gzipped and base64url-encoded.
+//! The trade site's queries, read and written locally; nothing is sent
+//! anywhere. A queue entry's trade link (ADR 0012) holds its query in the
+//! search id, gzipped and base64url-encoded: it is decoded to tell what kind
+//! of item the link looks for. The gem search the tracker is given is built
+//! here too.
 
+use std::collections::HashMap;
 use std::io::Read;
 
 use base64::Engine;
 use serde_json::json;
 
+use poe_queue_application::port::outbound::trade::LinkCategories;
 use poe_queue_domain::item::category::ItemCategory;
+use poe_queue_domain::trade::TradeSearchLink;
 
 /// A decoded search id larger than this is refused rather than inflated.
-pub(super) const MAX_QUERY_BYTES: u64 = 64 * 1024;
+const MAX_QUERY_BYTES: u64 = 64 * 1024;
 
 /// The query a search id holds: current ids are the query JSON, gzipped and
 /// base64url-encoded (`H4sI…`). `None` for any other id, or one that doesn't
 /// decode to a JSON object.
-pub(super) fn decode_search_id(id: &str) -> Option<serde_json::Value> {
+fn decode_search_id(id: &str) -> Option<serde_json::Value> {
     let gzipped = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(id.trim_end_matches('='))
         .ok()?;
@@ -33,7 +39,7 @@ pub(super) fn decode_search_id(id: &str) -> Option<serde_json::Value> {
 
 /// The kind of item a query looks for: its category filter, else its base
 /// type. The site writes a type as text, or as an object for variants.
-pub(super) fn query_category(query: &serde_json::Value) -> Option<ItemCategory> {
+fn query_category(query: &serde_json::Value) -> Option<ItemCategory> {
     query
         .pointer("/filters/type_filters/filters/category/option")
         .and_then(|o| o.as_str())
@@ -47,7 +53,8 @@ pub(super) fn query_category(query: &serde_json::Value) -> Option<ItemCategory> 
 /// The query for instant buyout listings of the gem (not in-person trade),
 /// corrupted, level 21+, 20%+ quality, five support sockets. The price
 /// tracker adds the sorting.
-pub(super) fn search_query(name: &str) -> serde_json::Value {
+#[must_use]
+pub fn search_query(name: &str) -> serde_json::Value {
     json!({
         "status": { "option": "securable" },
         "type": name,
@@ -65,8 +72,42 @@ pub(super) fn search_query(name: &str) -> serde_json::Value {
 /// The id the site gave in December 2026 for
 /// `{"query":{"status":{"option":"online"},"type":"Divine Orb"}}`.
 #[cfg(test)]
-pub(super) const DIVINE_ORB_SEARCH: &str =
+const DIVINE_ORB_SEARCH: &str =
     "H4sIAAAAAAAAA6tWKi5JLCktVrKqVsovKMnMz1OyUsrPy8nMS1Wq1VEqqSxIBQq4ZJYBBRT8i5KUagEn-4_fMgAAAA";
+
+/// Decoded search ids kept for `category`. Ids come from users, so the cache
+/// is emptied when full rather than grown.
+const MAX_CATEGORIES: usize = 2048;
+
+/// What each search id looks for: boards ask on every render, and decoding an
+/// id unzips it.
+#[derive(Default)]
+pub struct LocalLinkCategories {
+    categories: std::sync::Mutex<HashMap<String, Option<ItemCategory>>>,
+}
+
+impl LocalLinkCategories {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl LinkCategories for LocalLinkCategories {
+    fn category(&self, link: &TradeSearchLink) -> Option<ItemCategory> {
+        let id = link.search_id();
+        let mut cache = self.categories.lock().expect("category cache poisoned");
+        if let Some(found) = cache.get(id) {
+            return *found;
+        }
+        let category = decode_search_id(id).and_then(|q| query_category(&q));
+        if cache.len() >= MAX_CATEGORIES {
+            cache.clear();
+        }
+        cache.insert(id.to_string(), category);
+        category
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -123,5 +164,21 @@ mod tests {
             q["filters"]["type_filters"]["filters"]["quality"]["min"],
             20
         );
+    }
+
+    #[test]
+    fn link_categories_are_decoded_once_and_the_cache_stays_small() {
+        let client = LocalLinkCategories::new();
+        let url =
+            format!("https://www.pathofexile.com/trade2/search/poe2/Standard/{DIVINE_ORB_SEARCH}");
+        let link = TradeSearchLink::parse(&url).unwrap();
+        let first = client.category(&link);
+        assert_eq!(client.category(&link), first);
+        assert_eq!(client.categories.lock().unwrap().len(), 1);
+        for n in 0..MAX_CATEGORIES + 10 {
+            let url = format!("https://www.pathofexile.com/trade2/search/poe2/Standard/id{n}");
+            client.category(&TradeSearchLink::parse(&url).unwrap());
+        }
+        assert!(client.categories.lock().unwrap().len() <= MAX_CATEGORIES);
     }
 }

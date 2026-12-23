@@ -15,8 +15,8 @@ use crate::port::outbound::RepoError;
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::tracked_search_repo::{SearchKey, SearchKind, TrackedSearchRepository};
 use crate::port::outbound::tracker::{
-    BatchOutcome, PriceTracker, PriceUnit, TrackedPrice, TrackedState, TrackerError, TrackerId,
-    TrackerQuery,
+    BatchOutcome, PriceTracker, PriceUnit, TrackedItem, TrackedPrice, TrackedState, TrackerError,
+    TrackerId, TrackerQuery,
 };
 
 /// How long a search the tracker refused is left alone.
@@ -164,7 +164,7 @@ pub(crate) enum Standing {
     /// The tracker's state for it isn't one this client knows.
     Unrecognised,
     /// A snapshot that can be shown.
-    Latest(TrackedPrice),
+    Latest(Box<TrackedPrice>),
 }
 
 /// Whether an error says the tracker as a whole isn't taking requests, so
@@ -221,6 +221,31 @@ impl Tracked {
         self.memory
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The cheapest listing's item with its properties, which only the search
+    /// itself serves. `None` while the search has no snapshot with a listing.
+    pub(crate) async fn item_with_properties(
+        &self,
+        key: &SearchKey,
+    ) -> Result<Option<TrackedItem>, TrackerError> {
+        let id = {
+            let memory = self.memory();
+            let listed = memory
+                .seen(key)
+                .and_then(|s| s.latest.as_ref())
+                .is_some_and(|l| l.cheapest_item.is_some());
+            match memory.ids.get(key) {
+                Some(id) if listed => id.clone(),
+                _ => return Ok(None),
+            }
+        };
+        let search = self.tracker.search(&id).await?;
+        Ok(search.latest.and_then(|l| l.cheapest_item))
+    }
+
+    pub(crate) fn announce(&self) {
+        self.events.publish(DomainEvent::PricesRefreshed);
     }
 
     pub(crate) async fn ensure_loaded(&self) -> Result<(), RepoError> {
@@ -479,7 +504,7 @@ impl Tracked {
             Some(Seen {
                 latest: Some(latest),
                 ..
-            }) => Standing::Latest(latest.clone()),
+            }) => Standing::Latest(Box::new(latest.clone())),
         }
     }
 

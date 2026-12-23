@@ -63,6 +63,7 @@ async fn main() {
         jobs::spawn_tracker_sync(
             links.clone(),
             app.crafting.clone(),
+            app.icons.clone(),
             config.tracker.sync_interval,
         );
     }

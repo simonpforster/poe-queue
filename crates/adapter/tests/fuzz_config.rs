@@ -117,7 +117,6 @@ fn valid(key: &str) -> BoxedStrategy<String> {
         "TRACKER_TOKEN" => "[A-Za-z0-9_-]{8,40}".boxed(),
         "TRACKER_CLIENT_KEY_SECRET" => "[A-Za-z0-9]{16,40}".boxed(),
         "POE_LEAGUE" => "[A-Za-z][A-Za-z0-9]{0,20}".boxed(),
-        "TRADE_CONTACT" => "[a-z]{1,8}@[a-z]{1,8}\\.test".boxed(),
         "TRADE_REFRESH_LIMIT" => (1usize..5000).prop_map(|n| n.to_string()).boxed(),
         "K_SERVICE" => Just("svc".to_string()).boxed(),
         _ => duration,
@@ -250,10 +249,10 @@ proptest! {
             .split(' ')
             .filter_map(|pair| pair.split_once('='))
             .filter(|(_, v)| *v != "unset")
-            // The log only says whether a contact or a secret is set, never what it is.
+            // The log only says whether a secret is set, never what it is.
             .map(|(k, v)| {
                 let v = match k {
-                    "TRADE_CONTACT" | "TRACKER_TOKEN" => "x",
+                    "TRACKER_TOKEN" => "x",
                     "TRACKER_CLIENT_KEY_SECRET" => "0123456789abcdef",
                     _ => v,
                 };
@@ -262,13 +261,6 @@ proptest! {
             .collect();
         let again = read(&back).map_err(|e| TestCaseError::fail(format!("{summary}: {e}")))?;
         prop_assert_eq!(again.summary(), summary);
-    }
-
-    #[test]
-    fn the_trade_contact_is_never_logged(contact in "zq-[a-z0-9.@+_-]{3,30}") {
-        let vars = HashMap::from([("TRADE_CONTACT".to_string(), contact.clone())]);
-        let summary = read(&vars).unwrap().summary();
-        prop_assert!(!summary.contains(&contact));
     }
 
     #[test]

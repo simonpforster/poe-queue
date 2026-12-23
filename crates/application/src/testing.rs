@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use poe_queue_domain::audit::entity::AuditEntry;
-use poe_queue_domain::crafting::gem::GemTarget;
+use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
 use poe_queue_domain::group::entity::Group;
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::entity::{PoeItem, PoeItemRecord};
@@ -22,7 +22,7 @@ use poe_queue_domain::user::value::UserId;
 
 use crate::port::outbound::RepoError;
 use crate::port::outbound::audit_repo::AuditRepository;
-use crate::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
+use crate::port::outbound::gem_kind_repo::GemKindRepository;
 use crate::port::outbound::group_repo::GroupRepository;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::league_repo::{KnownLeague, LeagueRepository};
@@ -32,8 +32,8 @@ use crate::port::outbound::pricing::{
 use crate::port::outbound::queue_repo::QueueRepository;
 use crate::port::outbound::tracked_search_repo::{SearchKey, SearchKind, TrackedSearchRepository};
 use crate::port::outbound::tracker::{
-    BatchOutcome, ClientKey, History, LatestPrices, PriceTracker, PriceUnit, Resolution,
-    TrackedSearch, TrackerError, TrackerId, TrackerQuery, TrackerStatus, ViewReport,
+    BatchOutcome, ClientKey, History, ItemTypes, LatestPrices, PriceTracker, PriceUnit, Realm,
+    Resolution, TrackedSearch, TrackerError, TrackerId, TrackerQuery, TrackerStatus, ViewReport,
 };
 use crate::port::outbound::user_repo::UserRepository;
 
@@ -566,40 +566,27 @@ impl AuditRepository for MemAudit {
 }
 
 #[derive(Default)]
-pub struct MemGemPrices {
-    pub records: Mutex<HashMap<(League, String), GemPriceRecord>>,
+pub struct MemGemKinds {
+    pub kinds: Mutex<HashMap<String, GemKind>>,
     pub calls: Calls,
 }
 
 #[async_trait]
-impl GemPriceRepository for MemGemPrices {
-    async fn find(
-        &self,
-        league: &League,
-        target: &GemTarget,
-    ) -> Result<Option<GemPriceRecord>, RepoError> {
-        self.calls.hit();
-        Ok(self
-            .records
-            .lock()
-            .unwrap()
-            .get(&(league.clone(), target.key()))
-            .cloned())
-    }
+impl GemKindRepository for MemGemKinds {
     async fn find_many(
         &self,
-        league: &League,
         targets: &[GemTarget],
-    ) -> Result<HashMap<String, GemPriceRecord>, RepoError> {
+    ) -> Result<HashMap<String, GemKind>, RepoError> {
         self.calls.hit();
-        let records = self.records.lock().unwrap();
+        let kinds = self.kinds.lock().unwrap();
         Ok(targets
             .iter()
-            .filter_map(|t| {
-                let r = records.get(&(league.clone(), t.key()))?;
-                Some((t.key(), r.clone()))
-            })
+            .filter_map(|t| Some((t.key(), *kinds.get(&t.key())?)))
             .collect())
+    }
+    async fn save(&self, target: &GemTarget, kind: GemKind) -> Result<(), RepoError> {
+        self.kinds.lock().unwrap().insert(target.key(), kind);
+        Ok(())
     }
 }
 
@@ -639,6 +626,13 @@ pub struct FakeTracker {
     pub no_batch: std::sync::atomic::AtomicBool,
     /// Answers every batch with this error.
     pub batch_error: Mutex<Option<TrackerError>>,
+    /// What `search` answers, by id.
+    pub searches: Mutex<HashMap<String, Result<TrackedSearch, TrackerError>>>,
+    pub search_calls: Mutex<Vec<String>>,
+    /// What `item_types` answers; `None` is "not ready".
+    pub item_types: Mutex<Option<Result<ItemTypes, TrackerError>>>,
+    /// The `If-None-Match` of each `item_types` call.
+    pub item_type_calls: Mutex<Vec<Option<String>>>,
 }
 
 #[async_trait]
@@ -672,6 +666,31 @@ impl PriceTracker for FakeTracker {
             .get(link)
             .cloned()
             .unwrap_or(Err(TrackerError::Unavailable("down".into())))
+    }
+    async fn search(&self, id: &TrackerId) -> Result<TrackedSearch, TrackerError> {
+        self.search_calls.lock().unwrap().push(id.to_string());
+        self.searches
+            .lock()
+            .unwrap()
+            .get(id.as_str())
+            .cloned()
+            .unwrap_or(Err(TrackerError::NotFound))
+    }
+    async fn item_types(
+        &self,
+        _: Realm,
+        _: &str,
+        if_none_match: Option<&str>,
+    ) -> Result<ItemTypes, TrackerError> {
+        self.item_type_calls
+            .lock()
+            .unwrap()
+            .push(if_none_match.map(ToString::to_string));
+        self.item_types
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(Err(TrackerError::Unavailable("not ready".into())))
     }
     async fn register_batch(
         &self,

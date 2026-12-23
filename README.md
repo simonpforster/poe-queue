@@ -34,7 +34,7 @@ Open http://127.0.0.1:8080 and register an account. The SQLite database is creat
 
 Set these as environment variables or in a `.env` file.
 
-A blank value counts as unset and takes the default. A value that is set but invalid stops startup, and every invalid setting is listed together. The old names of renamed settings (`DATABASE_URL`, `PRICE_REFRESH_MINUTES`) still work for now, with a warning. The trade site settings that went with the request queue (`TRADE_MIN_INTERVAL`, `TRADE_RATE_MARGIN`, `TRADE_QUEUE_SIZE`, `TRADE_PAGE_WAIT`, `TRADE_CACHE_TTL` and the old `TRADE_MIN_INTERVAL_MS`, `TRADE_PAGE_WAIT_SECS`, `TRADE_CACHE_MINUTES`) are gone and ignored.
+A blank value counts as unset and takes the default. A value that is set but invalid stops startup, and every invalid setting is listed together. The old names of renamed settings (`DATABASE_URL`, `PRICE_REFRESH_MINUTES`) still work for now, with a warning. The trade site settings that went with the request queue (`TRADE_MIN_INTERVAL`, `TRADE_RATE_MARGIN`, `TRADE_QUEUE_SIZE`, `TRADE_PAGE_WAIT`, `TRADE_CACHE_TTL` and the old `TRADE_MIN_INTERVAL_MS`, `TRADE_PAGE_WAIT_SECS`, `TRADE_CACHE_MINUTES`) are gone and ignored, and so is `TRADE_CONTACT`: poe-queue sends the trade site no request any more.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
@@ -46,8 +46,7 @@ A blank value counts as unset and takes the default. A value that is set but inv
 | `POE_LEAGUE` | current softcore league | Default league for new groups and price check, e.g. `Standard`. Each group's owner can change its league. Startup fails if the name isn't 1 to 64 characters |
 | `PRICE_REFRESH_INTERVAL` | `30m` | How often to refresh prices from PoE2 Scout. Takes a duration with a unit (`ms`, `s`, `m` or `h`); startup fails on anything else |
 | `POE2SCOUT_URL` | `https://api.poe2scout.com` | PoE2 Scout API base URL: an `http(s)` address without credentials, query or fragment; startup fails on anything else |
-| `TRADE_URL` | `https://www.pathofexile.com` | Official trade site, asked once a day for the names of gems (ADR 0018); prices don't come from it. Same rules as `POE2SCOUT_URL` |
-| `TRADE_CONTACT` | (none) | Contact added to the trade site User-Agent, e.g. an email address, as GGG asks of API clients |
+| `TRADE_URL` | `https://www.pathofexile.com` | Official trade site, for the links to a gem's search on it. Nothing is sent to it: gem names and prices come from the price tracker (ADR 0018). Same rules as `POE2SCOUT_URL` |
 | `TRADE_REFRESH_LIMIT` | `100` | Most searches registered with the price tracker in one sync pass, for links and for gems each (so up to twice this in all); the rest wait for the next. A new search is priced by the tracker at its own pace, a few an hour at first |
 | `TRACKER_URL` | `http://armitage:8079` | poe-trade-tracker, the service that prices trade searches over time (ADR 0018). Same rules as `POE2SCOUT_URL`, or `off`: trade links and 21/20 gems then show no price. Their prices come only from it |
 | `TRACKER_SYNC_INTERVAL` | `5m` | How often open entries' trade link and 21/20 gem prices are read from the tracker and the ones not yet registered with it are registered. A price shows only while the tracker has answered within 3 intervals. A duration with a unit; startup fails on anything else |

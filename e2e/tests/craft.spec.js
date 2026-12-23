@@ -1,8 +1,9 @@
 // Craft versus buy for 21/20 gems (ADR 0011): the price check panel, with
 // and without JavaScript, and the note a queue entry gets once its price
-// arrives. Prices come from the stand-in tracker (stub-pricing.js). A gem
-// whose kind (skill or spirit) was never learnt from listings has a buy price
-// and no craft cost (ADR 0018); no gem here has one stored.
+// arrives. Prices, images and a gem's kind come from the stand-in tracker
+// (stub-pricing.js). A gem whose kind (skill or spirit) isn't known yet has a
+// buy price and no craft cost (ADR 0018); the kind is read once a price shows
+// a listing, a sync later.
 const { test, expect } = require("@playwright/test");
 const { jsLoaded } = require("../js-loaded");
 const { press } = require("../tiles");
@@ -36,7 +37,7 @@ test("price check compares crafting a 21/20 gem with buying one", async ({ page 
 
   const result = page.locator("#gem-craft");
   await expect(result.locator("h2")).toContainText("Spark 21/20");
-  // No listing gave it an image, and no craft cost without its kind.
+  // Nothing is known of it yet: no image, and no craft cost without its kind.
   await expect(result.locator("h2 img.item-icon")).toHaveCount(0);
   await expect(result).toContainText("Craft cost unknown");
   // The tracker registers the gem on the first look; its price arrives with the next sync.
@@ -44,7 +45,13 @@ test("price check compares crafting a 21/20 gem with buying one", async ({ page 
     await panel.getByRole("button", { name: "Compare" }).click();
     await expect(result).toContainText("3 listed", { timeout: 2000 });
   }).toPass({ timeout: 30_000 });
-  await expect(result.locator(".verdict")).toHaveCount(0);
+  // Its kind is read a sync later: then the craft cost and the verdict show, with the listing's image.
+  await expect(async () => {
+    await panel.getByRole("button", { name: "Compare" }).click();
+    await expect(result.locator(".verdict")).toHaveCount(1, { timeout: 2000 });
+    await expect(result).not.toContainText("Craft cost unknown", { timeout: 2000 });
+    await expect(result.locator("h2 img.item-icon")).toHaveCount(1, { timeout: 2000 });
+  }).toPass({ timeout: 30_000 });
   expect(page.url()).toMatch(/\/items$/); // swapped in place
   await expect(result.getByRole("link", { name: /Listings on trade/ })).toHaveAttribute(
     "href",
@@ -101,12 +108,14 @@ test("a 21/20 gem in the queue shows craft versus buy once priced", async ({ pag
   // The trade search runs in the background; the live board updates when it lands.
   const note = page.locator("#queue-list .gem-craft");
   await expect(note).toContainText("buy 5");
-  await expect(note).toContainText("craft ?");
+  // Its kind is read a sync after its price: then there is a craft cost, and the listing's image.
+  await expect(note).toContainText("craft ~7.85", { timeout: 30_000 });
 
   // The entry is valued at the market price, and counts in the total.
   const arc = page.locator("#queue-list li").filter({ hasText: "Arc 21/20" });
   await expect(arc.locator(".price").first()).toHaveText(/^\s*5\s*$/);
   await expect(arc.locator(".price img").first()).toHaveAttribute("alt", "divine");
+  await expect(arc.locator("img.item-icon")).toHaveAttribute("src", /\/gems\/Arc\.png$/, { timeout: 30_000 });
   await expect(page.locator(".board-bar")).toContainText("Total 5");
 
   // Nobody sells Herald of Ice, so it has no price and says why.

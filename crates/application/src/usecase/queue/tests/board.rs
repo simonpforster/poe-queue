@@ -250,6 +250,8 @@ impl PriceTradeLinks for FakeLinks {
                     listings: if priced { 9 } else { 0 },
                     fetched_at: None,
                     category: None,
+                    icon: None,
+                    unique_name: None,
                     problem: (!priced).then_some(TradeLinkProblem::NoListings),
                 }
             })
@@ -345,7 +347,7 @@ async fn trade_links_come_first_then_catalogue_then_gem_prices() {
 }
 
 use crate::port::inbound::trade_link::{PriceTradeLinks, TradeLinkPrice, TradeLinkServiceError};
-use crate::testing::{Calls, MemGemPrices};
+use crate::testing::{Calls, MemGemKinds};
 
 /// Prices every link at 50 exalted, counting its calls.
 #[derive(Default)]
@@ -368,6 +370,8 @@ impl PriceTradeLinks for FixedLinks {
                 listings: 5,
                 fetched_at: None,
                 category: None,
+                icon: None,
+                unique_name: None,
                 problem: None,
             })
             .collect())
@@ -376,30 +380,19 @@ impl PriceTradeLinks for FixedLinks {
 
 async fn seed_board(
     uc: &QueueUseCase,
-    gem_prices: &MemGemPrices,
+    gem_kinds: &MemGemKinds,
     owner: &UserId,
     group_id: &GroupId,
-    league: &League,
     n: usize,
 ) {
-    use crate::port::outbound::gem_price_repo::GemPriceRecord;
     for i in 0..n {
         let name = format!("Gem{i}");
         let target = GemTarget::new(&name).unwrap();
-        gem_prices.records.lock().unwrap().insert(
-            (league.clone(), target.key()),
-            GemPriceRecord {
-                league: league.clone(),
-                target: target.clone(),
-                known: true,
-                kind: None,
-                price_exalted: Some(100.0),
-                listings: 3,
-                search_url: String::new(),
-                icon: None,
-                fetched_at: poe_queue_domain::time::now(),
-            },
-        );
+        gem_kinds
+            .kinds
+            .lock()
+            .unwrap()
+            .insert(target.key(), GemKind::Skill);
         let link = format!("https://www.pathofexile.com/trade2/search/poe2/Standard/id{i}");
         let gem = new_entry(None, Some(&format!("{name} 21/20")), Destination::Queue);
         uc.add(owner, group_id, gem).await.unwrap();
@@ -415,7 +408,6 @@ async fn seed_board(
 /// Repository calls to render a board with `n` priced 21/20 gems, `n`
 /// priced trade links and `n` purchased gems.
 async fn board_calls(n: usize) -> usize {
-    use crate::testing::MemGemPrices;
     use crate::usecase::crafting::gem::GemCraftUseCase;
 
     let league = League::standard();
@@ -440,10 +432,10 @@ async fn board_calls(n: usize) -> usize {
     items.upsert_catalogue(&league, &catalogue).await.unwrap();
     let queues = Arc::new(MemQueues::default());
     let users = Arc::new(MemDisplayNames::default());
-    let gem_prices = Arc::new(MemGemPrices::default());
+    let gem_kinds = Arc::new(MemGemKinds::default());
     let links = Arc::new(FixedLinks::default());
     let events = Arc::new(RecordedEvents::default());
-    let craft = GemCraftUseCase::new(items.clone(), gem_prices.clone(), None);
+    let craft = GemCraftUseCase::new(items.clone(), gem_kinds.clone(), None);
     let uc = QueueUseCase::new(
         groups.clone(),
         queues.clone(),
@@ -456,13 +448,13 @@ async fn board_calls(n: usize) -> usize {
     .with_gem_craft(Arc::new(craft))
     .with_trade_links(links.clone());
 
-    seed_board(&uc, &gem_prices, &owner, group.id(), &league, n).await;
+    seed_board(&uc, &gem_kinds, &owner, group.id(), n).await;
     let before = [
         &groups.calls,
         &items.calls,
         &queues.calls,
         &users.calls,
-        &gem_prices.calls,
+        &gem_kinds.calls,
         &links.calls,
     ]
     .map(Calls::count)
@@ -478,7 +470,7 @@ async fn board_calls(n: usize) -> usize {
         &items.calls,
         &queues.calls,
         &users.calls,
-        &gem_prices.calls,
+        &gem_kinds.calls,
         &links.calls,
     ]
     .map(Calls::count)

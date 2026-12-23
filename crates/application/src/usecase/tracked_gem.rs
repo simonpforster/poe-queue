@@ -8,7 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
-use poe_queue_domain::crafting::gem::GemTarget;
+use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
+use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
 use poe_queue_domain::time::{Duration, Timestamp, now};
 use tracing::warn;
@@ -16,9 +17,12 @@ use tracing::warn;
 use super::tracked::{Pacing, Standing, Tracked};
 use crate::port::inbound::crafting::{CraftServiceError, RefreshGemPrices, TradeProblem};
 use crate::port::outbound::events::EventPublisher;
+use crate::port::outbound::gem_kind_repo::GemKindRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
 use crate::port::outbound::tracked_search_repo::{SearchKey, SearchKind, TrackedSearchRepository};
-use crate::port::outbound::tracker::{PriceTracker, Realm, TrackedOutcome, TrackerQuery};
+use crate::port::outbound::tracker::{
+    PriceTracker, Realm, TrackedItem, TrackedOutcome, TrackerError, TrackerQuery,
+};
 use crate::port::outbound::trade::{GemSearch, GemSearches};
 
 /// How long the trade site's lack of a gem is remembered before asking its
@@ -30,6 +34,8 @@ const MOST_NAMES: usize = 4096;
 const LOOKED_UP_FOR: Duration = Duration::hours(1);
 /// How long a failed load of the gem names is shown as such.
 const NAMES_FAILED_FOR: Duration = Duration::minutes(10);
+/// Most gems whose kind is read from the tracker in one pass.
+const KINDS_PER_PASS: usize = 20;
 
 /// A gem's buy price as the tracker has it, or why there is none.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +47,8 @@ pub struct GemQuote {
     pub fetched_at: Option<Timestamp>,
     /// The search on the trade website.
     pub search_url: Option<String>,
+    /// The cheapest listing's image.
+    pub icon: Option<ItemIcon>,
     pub problem: Option<TradeProblem>,
 }
 
@@ -53,6 +61,7 @@ pub struct TrackedGemPrices {
     tracked: Tracked,
     gems: Arc<dyn GemSearches>,
     queues: Arc<dyn QueueRepository>,
+    kinds: Arc<dyn GemKindRepository>,
     resolved: Mutex<HashMap<SearchKey, Resolved>>,
     /// Gems asked about on a page, and when.
     looked_up: Mutex<HashMap<SearchKey, Timestamp>>,
@@ -73,6 +82,7 @@ impl TrackedGemPrices {
         searches: Arc<dyn TrackedSearchRepository>,
         gems: Arc<dyn GemSearches>,
         queues: Arc<dyn QueueRepository>,
+        kinds: Arc<dyn GemKindRepository>,
         events: Arc<dyn EventPublisher>,
         pacing: Pacing,
     ) -> Self {
@@ -80,6 +90,7 @@ impl TrackedGemPrices {
             tracked: Tracked::new(SearchKind::Gem, tracker, searches, events, pacing),
             gems,
             queues,
+            kinds,
             resolved: Mutex::new(HashMap::new()),
             looked_up: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(HashSet::new()),
@@ -155,6 +166,7 @@ impl TrackedGemPrices {
                     listings: 0,
                     fetched_at: None,
                     search_url: None,
+                    icon: None,
                     problem: Some(TradeProblem::UnknownGem),
                 };
             }
@@ -172,6 +184,7 @@ impl TrackedGemPrices {
                 listings: 0,
                 fetched_at: None,
                 search_url: None,
+                icon: None,
                 problem: Some(TradeProblem::NamesUnavailable),
             };
         }
@@ -181,6 +194,7 @@ impl TrackedGemPrices {
             listings: 0,
             fetched_at: None,
             search_url: search_url.clone(),
+            icon: None,
             problem: Some(problem),
         };
         match self.tracked.standing(&k) {
@@ -210,6 +224,7 @@ impl TrackedGemPrices {
                     listings: latest.total,
                     fetched_at: Some(latest.taken_at),
                     search_url,
+                    icon: latest.cheapest_item.as_ref().and_then(|i| i.icon.clone()),
                     problem,
                 }
             }
@@ -284,7 +299,9 @@ impl RefreshGemPrices for TrackedGemPrices {
     async fn read_queued(&self) -> Result<(), CraftServiceError> {
         let mark = self.tracked.mark();
         let wanted = self.wanted().await?;
-        Ok(self.tracked.read_pass(mark, &wanted).await?)
+        self.tracked.read_pass(mark, &wanted).await?;
+        self.learn_kinds(&wanted).await;
+        Ok(())
     }
 
     async fn register_queued(&self) -> Result<usize, CraftServiceError> {
@@ -293,7 +310,72 @@ impl RefreshGemPrices for TrackedGemPrices {
     }
 }
 
+/// Skill or spirit, from the cheapest listing's properties: spirit gems show
+/// a `Reservation`, skill gems don't. `None` without properties to go by.
+fn kind_of(item: &TrackedItem) -> Option<GemKind> {
+    if item.properties.is_empty() {
+        return None;
+    }
+    Some(if item.property("Reservation").is_some() {
+        GemKind::Spirit
+    } else {
+        GemKind::Skill
+    })
+}
+
 impl TrackedGemPrices {
+    /// Read the kind of the wanted gems that have none stored, once each: the
+    /// properties are on the search, not on the batch `latest`.
+    async fn learn_kinds(&self, wanted: &[(SearchKey, Option<TrackerQuery>)]) {
+        // Every league's search of a gem is a candidate: one may have no listing.
+        let gems: Vec<(&SearchKey, GemTarget)> = wanted
+            .iter()
+            .filter_map(|(k, _)| Some((k, GemTarget::new(&k.1).ok()?)))
+            .collect();
+        let targets: Vec<GemTarget> = gems.iter().map(|(_, t)| t.clone()).collect();
+        let known = match self.kinds.find_many(&targets).await {
+            Ok(known) => known,
+            Err(e) => {
+                warn!(error = %e, "gem kinds not read");
+                return;
+            }
+        };
+        let mut asked = 0;
+        let mut learnt = false;
+        let mut done = HashSet::new();
+        for (k, target) in gems {
+            if known.contains_key(&target.key()) || done.contains(&target.key()) {
+                continue;
+            }
+            if asked >= KINDS_PER_PASS {
+                break;
+            }
+            let item = match self.tracked.item_with_properties(k).await {
+                Ok(Some(item)) => item,
+                Ok(None) => continue,
+                Err(TrackerError::RateLimited { .. } | TrackerError::Unavailable(_)) => break,
+                Err(e) => {
+                    asked += 1;
+                    warn!(gem = %target, error = %e, "gem kind not read");
+                    continue;
+                }
+            };
+            asked += 1;
+            if let Some(kind) = kind_of(&item) {
+                match self.kinds.save(&target, kind).await {
+                    Ok(()) => {
+                        learnt = true;
+                        done.insert(target.key());
+                    }
+                    Err(e) => warn!(gem = %target, error = %e, "gem kind not kept"),
+                }
+            }
+        }
+        if learnt {
+            self.tracked.announce();
+        }
+    }
+
     /// The gems to keep: those of open entries first, with their queries,
     /// then those page lookups asked about lately, which only pages register.
     async fn wanted(&self) -> Result<Vec<(SearchKey, Option<TrackerQuery>)>, CraftServiceError> {
