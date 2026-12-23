@@ -18,7 +18,6 @@ use crate::port::inbound::trade_link::{
     PriceTradeLinks, RefreshTradeLinkPrices, TradeLinkPrice, TradeLinkProblem,
     TradeLinkServiceError,
 };
-use crate::port::outbound::RepoError;
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::price_history_repo::{PriceHistoryRepository, PricePoint, SeriesKey};
@@ -27,12 +26,9 @@ use crate::port::outbound::trade::{TradeError, TradeListing, TradePriority, Trad
 use crate::port::outbound::trade_link_price_repo::{
     LinkSearchOutcome, TradeLinkPriceRecord, TradeLinkPriceRepository,
 };
+use crate::port::outbound::{RepoError, internal_from_repo};
 
-impl From<RepoError> for TradeLinkServiceError {
-    fn from(e: RepoError) -> Self {
-        TradeLinkServiceError::Internal(e.to_string())
-    }
-}
+internal_from_repo!(TradeLinkServiceError);
 
 /// How the cached searches are reused and refreshed.
 #[derive(Debug, Clone, Copy)]

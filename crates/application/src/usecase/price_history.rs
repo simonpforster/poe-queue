@@ -12,7 +12,6 @@ use poe_queue_domain::user::value::UserId;
 
 use crate::port::inbound::price_history::{EntryHistory, HistoryRange, ViewPriceHistory};
 use crate::port::inbound::queue::QueueServiceError;
-use crate::port::outbound::RepoError;
 use crate::port::outbound::group_repo::GroupRepository;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::price_history_repo::{PriceHistoryRepository, PricePoint, SeriesKey};
@@ -47,10 +46,6 @@ impl PriceHistoryUseCase {
     }
 }
 
-fn internal(e: &RepoError) -> QueueServiceError {
-    QueueServiceError::Internal(e.to_string())
-}
-
 /// The change from the newest point to the last priced one at least `window`
 /// before `at`. Only for a newest point that is priced and within `window`
 /// of `at`, so an old price isn't called a day's change.
@@ -80,8 +75,7 @@ impl ViewPriceHistory for PriceHistoryUseCase {
         let found = self
             .groups
             .find_by_id(group)
-            .await
-            .map_err(|e| internal(&e))?
+            .await?
             .ok_or(QueueServiceError::GroupNotFound)?;
         if !found.access_for(viewer).can_view() {
             return Err(QueueServiceError::GroupNotFound);
@@ -89,16 +83,14 @@ impl ViewPriceHistory for PriceHistoryUseCase {
         let entry = self
             .queues
             .find_entry(group, entry)
-            .await
-            .map_err(|e| internal(&e))?
+            .await?
             .ok_or(QueueError::NotFound)?;
         let entry_name = match (entry.custom_name(), entry.poe_item_id()) {
             (Some(name), _) => name.to_string(),
             (None, Some(id)) => self
                 .items
                 .find_by_id(id)
-                .await
-                .map_err(|e| internal(&e))?
+                .await?
                 .map_or_else(|| UNKNOWN_ENTRY.to_string(), |i| i.name().to_string()),
             (None, None) => UNKNOWN_ENTRY.to_string(),
         };
@@ -124,8 +116,7 @@ impl ViewPriceHistory for PriceHistoryUseCase {
         let mut points = self
             .history
             .series(&SeriesKey::trade_link(&link), since)
-            .await
-            .map_err(|e| internal(&e))?;
+            .await?;
         let has_history = !points.is_empty();
         let (change_24h, change_7d) = (
             change_over(&points, Duration::hours(24), at),

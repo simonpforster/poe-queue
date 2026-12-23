@@ -12,21 +12,17 @@ use crate::port::inbound::item::{
     ItemServiceError, ItemView, MIN_QUERY_LEN, RefreshPrices, RefreshReport, SearchItems,
 };
 use crate::port::inbound::league::QueryLeagues;
-use crate::port::outbound::RepoError;
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::league_repo::{KnownLeague, LeagueRepository};
 use crate::port::outbound::pricing::PricingService;
+use crate::port::outbound::{RepoError, internal_from_repo};
 
 const SEARCH_LIMIT: u32 = 20;
 /// `api_id` of the Divine Orb, used to show large prices in divines.
 pub(crate) const DIVINE_API_ID: &str = "divine";
 
-impl From<RepoError> for ItemServiceError {
-    fn from(e: RepoError) -> Self {
-        ItemServiceError::Internal(e.to_string())
-    }
-}
+internal_from_repo!(ItemServiceError);
 
 pub struct ItemUseCase {
     items: Arc<dyn ItemRepository>,

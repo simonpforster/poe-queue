@@ -16,18 +16,14 @@ use poe_queue_domain::queue::entity::QueueItem;
 use poe_queue_domain::trade::TradeSearchLink;
 
 use crate::port::inbound::entry_icon::{EntryIconError, KeepEntryIcons};
-use crate::port::outbound::RepoError;
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::gem_price_repo::GemPriceRepository;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
 use crate::port::outbound::trade_link_price_repo::TradeLinkPriceRepository;
+use crate::port::outbound::{RepoError, internal_from_repo};
 
-impl From<RepoError> for EntryIconError {
-    fn from(e: RepoError) -> Self {
-        EntryIconError::Internal(e.to_string())
-    }
-}
+internal_from_repo!(EntryIconError);
 
 pub struct EntryIconUseCase {
     queues: Arc<dyn QueueRepository>,
