@@ -11,32 +11,6 @@ use support::{TestApp, between, next_html, spawn};
 /// Without a league list, Standard is the only league on offer.
 const LEAGUE: &str = "Standard";
 
-async fn seed_price(app: &TestApp, api_id: &str, name: &str, exalted: f64) {
-    let id = uuid::Uuid::new_v4().to_string();
-    let now = poe_queue_domain::time::to_db_string(poe_queue_domain::time::now());
-    sqlx::query(
-        "INSERT INTO poe_items (id, api_id, name, category, icon_url, is_currency, cached_at)
-         VALUES (?, ?, ?, 'currency', '', 1, ?)",
-    )
-    .bind(&id)
-    .bind(api_id)
-    .bind(name)
-    .bind(&now)
-    .execute(&app.db)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO item_prices (poe_item_id, league, price_exalted, updated_at) VALUES (?, ?, ?, ?)",
-    )
-    .bind(&id)
-    .bind(LEAGUE)
-    .bind(exalted)
-    .bind(&now)
-    .execute(&app.db)
-    .await
-    .unwrap();
-}
-
 /// Craft inputs: one attempt costs 0.75 + 4 × 3.25 + 154.5 + 4.75 = 173 ex,
 /// so the average craft is 8 × 173 + 970 = 2354 ex, about 7.8 divine.
 async fn seed_catalogue(app: &TestApp) {
@@ -48,7 +22,7 @@ async fn seed_catalogue(app: &TestApp) {
         ("uncut-skill-gem-18", "Uncut Skill Gem (Level 18)", 0.75),
         ("uncut-skill-gem-20", "Uncut Skill Gem (Level 20)", 970.0),
     ] {
-        seed_price(app, api_id, name, ex).await;
+        app.seed_item(api_id, name, &[(LEAGUE, ex)]).await;
     }
 }
 

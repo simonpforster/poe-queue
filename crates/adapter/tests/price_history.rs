@@ -2,14 +2,12 @@
 
 mod support;
 
-use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use base64::Engine;
 use poe_queue_adapter::outbound::persistence::price_history_repo::SqlitePriceHistoryRepository;
 use poe_queue_application::port::outbound::price_history_repo::{
     PriceHistoryRepository, PricePoint, PriceSource, SeriesKey,
@@ -19,15 +17,8 @@ use poe_queue_application::port::outbound::trade_link_price_repo::LinkSearchOutc
 use poe_queue_domain::league::League;
 use poe_queue_domain::time::{Duration as TimeDelta, from_unix_seconds, now};
 use reqwest::StatusCode;
-use serde_json::{Value, json};
-use support::{TestApp, Via, spawn, spawn_with};
-
-#[derive(Clone, Copy)]
-enum Market {
-    Selling,
-    SoldOut,
-    Rejecting,
-}
+use serde_json::json;
+use support::{Market, TestApp, Via, serve, spawn, spawn_with, trade_link};
 
 /// Answers searches by `market`, counting them.
 async fn trade_site(market: Arc<Mutex<Market>>, searches: Arc<AtomicUsize>) -> String {
@@ -57,17 +48,7 @@ async fn trade_site(market: Arc<Mutex<Market>>, searches: Arc<AtomicUsize>) -> S
     let router = Router::new()
         .route("/api/trade2/search/poe2/{league}", post(search))
         .route("/api/trade2/fetch/{ids}", get(fetch));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    url
-}
-
-fn trade_link(query: &Value) -> String {
-    let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
-    gz.write_all(query.to_string().as_bytes()).unwrap();
-    let id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(gz.finish().unwrap());
-    format!("https://www.pathofexile.com/trade2/search/poe2/Standard/{id}")
+    serve(router).await
 }
 
 async fn point_outcomes(app: &TestApp) -> Vec<String> {

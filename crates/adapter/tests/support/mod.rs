@@ -157,6 +157,55 @@ impl TestApp {
             .unwrap()
     }
 
+    /// Registers from an address of its own, past the per-address limit. Needs
+    /// `trusted_proxy_hops = 1`.
+    pub async fn register_from(&self, i: usize) -> User {
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", format!("10.0.0.{i}").parse().unwrap());
+        let email = format!("user{i}@example.test");
+        let form = [
+            ("display_name", "User"),
+            ("email", &email),
+            ("password", PASSWORD),
+        ];
+        let res = self.post_with("/register", None, Via::Page, &form, h).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        User {
+            cookie: session_cookie(&res),
+        }
+    }
+
+    /// A catalogue item with a price per league, in exalted. Returns its id.
+    pub async fn seed_item(&self, api_id: &str, name: &str, prices: &[(&str, f64)]) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = poe_queue_domain::time::to_db_string(poe_queue_domain::time::now());
+        sqlx::query(
+            "INSERT INTO poe_items (id, api_id, name, category, icon_url, is_currency, cached_at)
+             VALUES (?, ?, ?, 'currency', '', 1, ?)",
+        )
+        .bind(&id)
+        .bind(api_id)
+        .bind(name)
+        .bind(&now)
+        .execute(&self.db)
+        .await
+        .unwrap();
+        for (league, price) in prices {
+            sqlx::query(
+                "INSERT INTO item_prices (poe_item_id, league, price_exalted, updated_at)
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(&id)
+            .bind(league)
+            .bind(price)
+            .bind(&now)
+            .execute(&self.db)
+            .await
+            .unwrap();
+        }
+        id
+    }
+
     pub async fn register(&self, name: &str, email: &str) -> User {
         let res = self
             .post(
@@ -329,4 +378,30 @@ pub async fn next_html(ws: &mut Socket) -> String {
         Pushed::Html(h) => h,
         other @ Pushed::Closed(_) => panic!("expected HTML, got {other:?}"),
     }
+}
+
+/// A trade link whose search id holds `query`, as the site's do.
+pub fn trade_link(query: &serde_json::Value) -> String {
+    use base64::Engine;
+    use std::io::Write;
+    let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
+    gz.write_all(query.to_string().as_bytes()).unwrap();
+    let id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(gz.finish().unwrap());
+    format!("https://www.pathofexile.com/trade2/search/poe2/Standard/{id}")
+}
+
+/// What a stand-in trade site answers searches with.
+#[derive(Clone, Copy)]
+pub enum Market {
+    Selling,
+    SoldOut,
+    Rejecting,
+}
+
+/// Serves `router` on a port of its own and returns its base URL.
+pub async fn serve(router: axum::Router) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    url
 }

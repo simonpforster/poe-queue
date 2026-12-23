@@ -13,7 +13,7 @@ use poe_queue_application::port::outbound::gem_price_repo::{GemPriceRecord, GemP
 use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::league::League;
 use poe_queue_domain::time::{Duration as TimeDelta, now};
-use support::{Via, spawn, spawn_with};
+use support::{Via, serve, spawn, spawn_with};
 
 type Seen = Arc<Mutex<Vec<String>>>;
 
@@ -35,10 +35,7 @@ async fn trade_site(delay: Duration, answer: fn() -> Response) -> (String, Seen)
             answer()
         }
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (url, seen)
+    (serve(app).await, seen)
 }
 
 #[tokio::test]

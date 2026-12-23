@@ -2,13 +2,11 @@
 
 mod support;
 
-use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use base64::Engine;
 use poe_queue_adapter::outbound::persistence::item_repo::SqliteItemRepository;
 use poe_queue_adapter::outbound::persistence::queue_repo::SqliteQueueRepository;
 use poe_queue_application::port::inbound::entry_icon::KeepEntryIcons;
@@ -18,8 +16,10 @@ use poe_queue_domain::item::entity::PoeItem;
 use poe_queue_domain::league::League;
 use reqwest::StatusCode;
 use reqwest::header::CACHE_CONTROL;
-use serde_json::{Value, json};
-use support::{TestApp, User, Via, between, content_type, spawn, spawn_with};
+use serde_json::json;
+use support::{
+    Market, TestApp, User, Via, between, content_type, serve, spawn, spawn_with, trade_link,
+};
 
 const CDN: &str = "https://web.poecdn.com/gen/image";
 
@@ -103,22 +103,6 @@ async fn member(app: &TestApp) -> (User, String) {
     (alice, group)
 }
 
-/// A trade link whose search id holds `query`, as the site's do.
-fn trade_link(query: &Value) -> String {
-    let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
-    gz.write_all(query.to_string().as_bytes()).unwrap();
-    let id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(gz.finish().unwrap());
-    format!("https://www.pathofexile.com/trade2/search/poe2/Standard/{id}")
-}
-
-/// What the stand-in trade site answers searches with.
-#[derive(Clone, Copy)]
-enum Market {
-    Selling,
-    SoldOut,
-    Rejecting,
-}
-
 async fn trade_site(market: Arc<Mutex<Market>>) -> String {
     let search = move || {
         let market = *market.lock().unwrap();
@@ -145,10 +129,7 @@ async fn trade_site(market: Arc<Mutex<Market>>) -> String {
     let router = Router::new()
         .route("/api/trade2/search/poe2/{league}", post(search))
         .route("/api/trade2/fetch/{ids}", get(fetch));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    url
+    serve(router).await
 }
 
 /// Wait for the background search to store `outcome`, then make it stale.

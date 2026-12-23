@@ -11,7 +11,7 @@ use futures_util::SinkExt;
 use reqwest::StatusCode;
 use reqwest::header::{HeaderMap, HeaderValue};
 use support::fuzz::{Rng, check_html, iterations};
-use support::{TestApp, User, Via, location, next_html, session_cookie, spawn, spawn_with};
+use support::{TestApp, User, Via, location, next_html, spawn, spawn_with};
 use tokio_tungstenite::tungstenite::Message;
 
 impl Rng {
@@ -102,17 +102,6 @@ async fn entry_ids(app: &TestApp, group: &str) -> Vec<String> {
         .unwrap()
 }
 
-async fn seed_item(app: &TestApp, api_id: &str, name: &str, price: f64) {
-    let id = uuid::Uuid::new_v4().to_string();
-    let now = poe_queue_domain::time::to_db_string(poe_queue_domain::time::now());
-    sqlx::query("INSERT INTO poe_items (id, api_id, name, category, icon_url, is_currency, cached_at) VALUES (?, ?, ?, 'currency', '', 1, ?)")
-        .bind(&id).bind(api_id).bind(name).bind(&now)
-        .execute(&app.db).await.unwrap();
-    sqlx::query("INSERT INTO item_prices (poe_item_id, league, price_exalted, updated_at) VALUES (?, 'Standard', ?, ?)")
-        .bind(&id).bind(price).bind(&now)
-        .execute(&app.db).await.unwrap();
-}
-
 /// Queue positions are 0..n, and nothing else has one.
 async fn assert_positions(app: &TestApp, group: &str) {
     let rows: Vec<(String, Option<i64>)> = sqlx::query_as(
@@ -140,7 +129,8 @@ async fn random_forms_never_break_a_page() {
     let mut rng = Rng::new(1);
     let alice = app.register("<zq>\"zq=\"'zq='", "alice@example.test").await;
     let group = app.create_group(&alice, "<zq>\"zq=\"'zq='").await;
-    seed_item(&app, "x", "<zq> \"zq=\" orb", 3.0).await;
+    app.seed_item("x", "<zq> \"zq=\" orb", &[("Standard", 3.0)])
+        .await;
     let mut ws = app.connect_ws(&group, Some(&alice), None).await.unwrap();
     for i in 0..iterations() {
         let ids = entry_ids(&app, &group).await;
@@ -538,7 +528,8 @@ async fn concurrent_queue_changes_keep_positions_contiguous() {
 #[tokio::test]
 async fn long_searches_are_not_server_errors() {
     let app = spawn().await;
-    seed_item(&app, "divine", "Divine Orb", 300.0).await; // LIKE only runs against rows
+    app.seed_item("divine", "Divine Orb", &[("Standard", 300.0)])
+        .await; // LIKE only runs against rows
     let res = app
         .get(&format!("/items?q={}", "a".repeat(50_001)), None)
         .await;
@@ -548,130 +539,10 @@ async fn long_searches_are_not_server_errors() {
 #[tokio::test]
 async fn a_nul_in_a_search_does_not_match_everything() {
     let app = spawn().await;
-    seed_item(&app, "divine", "Zorb Stone", 300.0).await;
+    app.seed_item("divine", "Zorb Stone", &[("Standard", 300.0)])
+        .await;
     let page = app.page("/items?q=%00zzz", None).await;
     assert!(!page.contains("Zorb Stone"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn concurrent_joins_all_count() {
-    let app = std::sync::Arc::new(spawn_with(|c| c.server.trusted_proxy_hops = 1).await);
-    let owner = register_from(&app, 0).await;
-    let group = app.create_group(&owner, "Raid").await;
-    let code = app.invite_code(&owner, &group).await;
-    let mut users = vec![];
-    for i in 1..=8 {
-        users.push(register_from(&app, i).await);
-    }
-    let joins: Vec<_> = users
-        .into_iter()
-        .map(|u| {
-            let (app, code) = (app.clone(), code.clone());
-            tokio::spawn(async move {
-                app.post(
-                    "/groups/join",
-                    Some(&u),
-                    Via::Page,
-                    &[("invite_code", &code)],
-                )
-                .await
-                .status()
-            })
-        })
-        .collect();
-    let mut joined = 1;
-    for j in joins {
-        joined += i64::from(j.await.unwrap() == StatusCode::SEE_OTHER);
-    }
-    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM group_members WHERE group_id = ?")
-        .bind(&group)
-        .fetch_one(&app.db)
-        .await
-        .unwrap();
-    assert_eq!(stored, joined, "members told they joined");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_kicked_member_stays_out() {
-    let app = std::sync::Arc::new(spawn().await);
-    let owner = app.register("Owner", "owner@example.test").await;
-    let bob = app.register("Bob", "bob@example.test").await;
-    let mut back = 0;
-    for round in 0..20 {
-        let group = app.create_group(&owner, "Raid").await;
-        let code = app.invite_code(&owner, &group).await;
-        app.join(&bob, &code).await;
-        let bob_id: String = sqlx::query_scalar(
-            "SELECT user_id FROM group_members WHERE group_id = ? AND role = 'member'",
-        )
-        .bind(&group)
-        .fetch_one(&app.db)
-        .await
-        .unwrap();
-        let kick = format!("/groups/{group}/members/{bob_id}/kick");
-        let regen = format!("/groups/{group}/invite/regenerate");
-        let (k, r) = tokio::join!(
-            app.post(&kick, Some(&owner), Via::Page, &[]),
-            app.post(&regen, Some(&owner), Via::Page, &[]),
-        );
-        assert!(
-            k.status() == StatusCode::SEE_OTHER && r.status() == StatusCode::SEE_OTHER,
-            "round {round}"
-        );
-        back += i32::from(
-            app.get(&format!("/groups/{group}"), Some(&bob))
-                .await
-                .status()
-                == StatusCode::OK,
-        );
-    }
-    assert_eq!(
-        back, 0,
-        "rounds of 20 in which the kicked member still had access"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_deleted_group_stays_deleted() {
-    let app = std::sync::Arc::new(spawn().await);
-    let owner = app.register("Owner", "owner@example.test").await;
-    let mut back = 0;
-    for _ in 0..20 {
-        let group = app.create_group(&owner, "Raid").await;
-        let (delete, regen) = (
-            format!("/groups/{group}/delete"),
-            format!("/groups/{group}/invite/regenerate"),
-        );
-        let (d, _) = tokio::join!(
-            app.post(&delete, Some(&owner), Via::Page, &[]),
-            app.post(&regen, Some(&owner), Via::Page, &[]),
-        );
-        assert_eq!(location(&d), "/dashboard");
-        back += i32::from(
-            app.get(&format!("/groups/{group}"), Some(&owner))
-                .await
-                .status()
-                == StatusCode::OK,
-        );
-    }
-    assert_eq!(back, 0, "rounds of 20 in which the deleted group came back");
-}
-
-/// Registers from an address of its own, past the per-address limit.
-async fn register_from(app: &TestApp, i: usize) -> User {
-    let mut h = HeaderMap::new();
-    h.insert("x-forwarded-for", format!("10.0.0.{i}").parse().unwrap());
-    let email = format!("user{i}@example.test");
-    let form = [
-        ("display_name", "User"),
-        ("email", &email),
-        ("password", support::PASSWORD),
-    ];
-    let res = app.post_with("/register", None, Via::Page, &form, h).await;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    User {
-        cookie: session_cookie(&res),
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -839,13 +710,15 @@ async fn huge_socket_messages_close_the_socket() {
 #[tokio::test]
 async fn extreme_prices_are_shown_sensibly() {
     let app = spawn().await;
-    seed_item(&app, "tiny", "Tiny Shard", 0.004).await;
+    app.seed_item("tiny", "Tiny Shard", &[("Standard", 0.004)])
+        .await;
     let page = app.page("/items?q=Tiny", None).await;
     assert!(
         !page.contains("price\" title=\"0.00 exalted\""),
         "0.004 shown as 0"
     );
-    seed_item(&app, "divine", "Divine Orb", 5e-324).await;
+    app.seed_item("divine", "Divine Orb", &[("Standard", 5e-324)])
+        .await;
     let page = app.page("/items?q=Tiny", None).await;
     assert!(!page.contains(">inf "), "{page}");
 }
