@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use support::{Via, spawn_with};
+use support::{Via, serve, spawn_with};
 
 const GEMS: &str = r#"{"result":[{"id":"gem","entries":[{"type":"Spark"}]}]}"#;
 
@@ -37,10 +37,7 @@ where
             answer(&path)
         }
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (url, seen)
+    (serve(app).await, seen)
 }
 
 #[tokio::test]
