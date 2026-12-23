@@ -255,6 +255,12 @@ fn assert_clean(body: &str, what: &str) {
     for bad in ["NaN", "inf"] {
         assert!(find_word(body, bad).is_none(), "{bad} as text for {what}");
     }
+    let longest = body
+        .split(|c: char| !c.is_ascii_digit())
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    assert!(longest <= 14, "a {longest}-digit number for {what}");
 }
 
 #[tokio::test]
@@ -304,7 +310,6 @@ async fn stored_numbers_and_hostile_names_render_inert() {
 }
 
 #[tokio::test]
-#[ignore = "F-chart-range: NaN, infinite or absurdly large stored numbers reach the SVG"]
 async fn damaged_stored_numbers_render_inert() {
     let w = world().await;
     let link = TradeSearchLink::parse(OTHER_LINK).unwrap();

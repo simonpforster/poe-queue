@@ -167,7 +167,7 @@ pub(crate) async fn divine_rate(
         .find_by_api_id(league, DIVINE_API_ID)
         .await?
         .and_then(|d| d.current_price().map(|p| p.amount))
-        .filter(|rate| *rate > 0.0))
+        .filter(|rate| rate.is_finite() && *rate > 0.0))
 }
 
 pub(crate) fn item_view(
@@ -175,7 +175,11 @@ pub(crate) fn item_view(
     divine_rate: Option<f64>,
     stale_after: Duration,
 ) -> ItemView {
-    let price_exalted = item.current_price().map(|p| p.amount);
+    // A price that isn't a number (a damaged row) is no price at all.
+    let price_exalted = item
+        .current_price()
+        .map(|p| p.amount)
+        .filter(|a| a.is_finite());
     ItemView {
         id: item.id().clone(),
         name: item.name().to_string(),
@@ -466,5 +470,26 @@ mod tests {
         *f.leagues.unassigned.lock().unwrap() = true;
         f.uc.prepare_leagues().await.unwrap();
         assert_eq!(*f.leagues.assigned.lock().unwrap(), None, "not guessed");
+    }
+
+    #[test]
+    fn a_price_that_is_not_finite_is_no_price() {
+        let priced = |amount: f64| {
+            let mut item = PoeItem::new(
+                "a".into(),
+                "Thing".into(),
+                None,
+                "currency".into(),
+                String::new(),
+                false,
+            );
+            item.update_price(Price::exalted(amount));
+            item_view(&item, Some(300.0), Duration::hours(1))
+        };
+        for bad in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            let v = priced(bad);
+            assert_eq!((v.price_exalted, v.price_divine), (None, None), "{bad}");
+        }
+        assert_eq!(priced(600.0).price_divine, Some(2.0));
     }
 }

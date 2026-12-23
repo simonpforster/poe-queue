@@ -240,7 +240,6 @@ async fn hostile_catalogue_rows_render_inert_in_search_results() {
 }
 
 #[tokio::test]
-#[ignore = "F-price-inf: an infinite catalogue price is shown as \"inf exalted\""]
 async fn infinite_catalogue_prices_are_not_shown_as_text() {
     let (app, alice, ..) = setup(true).await;
     let body = app.page("/items?q=Ring", Some(&alice)).await;
