@@ -362,7 +362,7 @@ test("tiles carry marks for notes, a trade link, and nothing when there is neith
 for (const [what, handle] of [
   ["is blocked", (route) => route.abort()],
   ["is missing", (route) => route.fulfill({ status: 404, body: "" })],
-  ["takes longer than the loader waits", async (route) => { await new Promise((r) => setTimeout(r, 6800)); await route.continue(); }],
+  ["takes longer than the loader waits", async (route) => { await new Promise((r) => setTimeout(r, 10800)); await route.continue(); }],
 ]) {
   test(`the page stays the plain page when app.css ${what}`, async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
@@ -371,7 +371,7 @@ for (const [what, handle] of [
     const page = await context.newPage();
     await page.goto(url);
     // The loader gives up: no scripts, and the layout is the one without JS.
-    await expect(page.locator("html:not(.jsl)")).toHaveCount(1, { timeout: 15_000 });
+    await expect(page.locator("html:not(.jsl)")).toHaveCount(1, { timeout: 20_000 });
     await page.waitForTimeout(800);
     await expect(page.locator("html.js")).toHaveCount(0);
     expect(await page.evaluate(() => !!window.dragula || !!document.querySelector("script[src*='app.js']"))).toBe(false);
@@ -394,4 +394,27 @@ test("a page without a deferred stylesheet loads its scripts straight away", asy
   await expect(page.locator("html.js")).toHaveCount(1);
   expect(await page.locator("link[rel=stylesheet]").count()).toBe(0);
   await context.close();
+});
+
+test("a long purchased list is open without JavaScript, and when the stylesheet fails", async ({ browser }) => {
+  const owner = await open({ width: 1400, height: 900 });
+  for (let i = 1; i <= 6; i++) {
+    await owner.request.post(`${url}/entries`, { form: { custom_name: `Bought ${i}`, destination: "queue" } });
+    const html = await (await owner.request.get(url)).text();
+    const purchase = html.match(/"([^"]*\/purchase)"/)[1];
+    await owner.request.post(new URL(purchase, url).toString());
+  }
+  await owner.context().close();
+
+  for (const [what, options, blocked] of [["no JavaScript", { javaScriptEnabled: false }, false], ["a blocked stylesheet", {}, true]]) {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 900 }, ...options });
+    await context.addCookies(cookies);
+    if (blocked) await context.route("**/static/app.css*", (route) => route.abort());
+    const page = await context.newPage();
+    await page.goto(url);
+    if (blocked) await expect(page.locator("html:not(.jsl)")).toHaveCount(1, { timeout: 20_000 });
+    await expect(page.locator("#purchased .rail-body"), what).toBeVisible();
+    await expect(page.locator("#purchased li.entry").first(), what).toBeVisible();
+    await context.close();
+  }
 });

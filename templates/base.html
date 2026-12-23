@@ -156,8 +156,8 @@
       .jsl body:has(.nav-search) .board-bar{top:var(--nav-h,3.4rem)}
       html.jsl{scroll-padding-top:calc(var(--nav-h,3.4rem) + 6rem)}
       .jsl .rail-toggle{display:inline-flex;margin-left:auto}
-      html[data-staging=closed]:not(.dragging) #staging .rail-body,html[data-purchased=closed]:not(.dragging) #purchased .rail-body{display:none}
-      html[data-staging=closed]:not(.dragging) #staging .rail-head,html[data-purchased=closed]:not(.dragging) #purchased .rail-head{margin-bottom:0}
+      html.jsl[data-staging=closed]:not(.dragging) #staging .rail-body,html.jsl[data-purchased=closed]:not(.dragging) #purchased .rail-body{display:none}
+      html.jsl[data-staging=closed]:not(.dragging) #staging .rail-head,html.jsl[data-purchased=closed]:not(.dragging) #purchased .rail-head{margin-bottom:0}
     }
     @media(min-width:1280px){
       .container.wide{max-width:1320px}
@@ -166,12 +166,12 @@
       #staging{grid-column:1;grid-row:1}
       #queue{grid-column:2;grid-row:1}
       #purchased{grid-column:3;grid-row:1;justify-self:end}
-      html[data-staging=closed]{--rail-l:4rem}
-      html[data-purchased=closed]{--rail-r:4rem}
+      html.jsl[data-staging=closed]{--rail-l:4rem}
+      html.jsl[data-purchased=closed]{--rail-r:4rem}
       .rail .tile{flex:0 0 112px}
-      html[data-staging=closed]:not(.dragging) #staging .rail-head,html[data-purchased=closed]:not(.dragging) #purchased .rail-head{flex-direction:column;gap:var(--s3)}
-      html[data-staging=closed]:not(.dragging) #staging h2,html[data-purchased=closed]:not(.dragging) #purchased h2{writing-mode:vertical-rl}
-      html[data-staging=closed]:not(.dragging) #staging .rail-toggle,html[data-purchased=closed]:not(.dragging) #purchased .rail-toggle{margin:0}
+      html.jsl[data-staging=closed]:not(.dragging) #staging .rail-head,html.jsl[data-purchased=closed]:not(.dragging) #purchased .rail-head{flex-direction:column;gap:var(--s3)}
+      html.jsl[data-staging=closed]:not(.dragging) #staging h2,html.jsl[data-purchased=closed]:not(.dragging) #purchased h2{writing-mode:vertical-rl}
+      html.jsl[data-staging=closed]:not(.dragging) #staging .rail-toggle,html.jsl[data-purchased=closed]:not(.dragging) #purchased .rail-toggle{margin:0}
       #staging .tiles>:nth-child(n) .tip{left:0;right:auto}
       #purchased .tiles>:nth-child(n) .tip{left:auto;right:0}
     }
@@ -190,7 +190,7 @@
     summary{cursor:pointer}
     summary h2{display:inline}
   </style>
-  {#- Loader notes: scripts load after first paint (ADR 0004); a page with app.css waits for it so app.js never runs ahead of its rules, and if it fails or takes over 6s the page stays as it is without JS. localStorage is read last because it throws where storage is blocked. -#}
+  {#- Loader notes: scripts load after first paint (ADR 0004); a page with app.css waits for it so app.js never runs ahead of its rules, and if it fails or takes over 10s the page stays as it is without JS. localStorage is read last because it throws where storage is blocked. -#}
   {#- The only inline script. Keep its body constant (URLs go in attributes), so a
       strict CSP can allow it by hash. The confirm guard is here, not in app.js,
       so that deleting something asks first even before app.js has loaded. #}
@@ -217,7 +217,7 @@
           c.rel='stylesheet';c.href=css;
           c.onload=function(){go(1)};c.onerror=function(){go()};
           document.head.appendChild(c);
-          setTimeout(go,6000);
+          setTimeout(go,10000);
         })});
       },{once:true});
       var t=localStorage.getItem('theme');
