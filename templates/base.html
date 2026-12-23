@@ -136,7 +136,8 @@
     {#- The top bar on a group page: a search that opens a dropdown of results while focus is in it, and a menu drawer for the rest of the group. Without JS both sit in the page. -#}
     .nav-search{position:relative;flex:1;max-width:30rem;margin:0 var(--s4)}
     .dropdown{margin-top:var(--s2)}
-    .jsl .dropdown{display:none}
+    .jsl .dropdown{display:none;position:absolute;left:0;right:0;top:100%;z-index:25;margin:0;padding:var(--s3);max-height:70vh;overflow:auto;background:var(--bg-card);border:1px solid var(--accent);border-radius:var(--r-lg);box-shadow:0 10px 30px var(--shadow)}
+    .jsl .nav-search:focus-within:not(.shut) .dropdown{display:block}
     {#- The board: a bar that stays in view, then the lists. From 1280px staging and purchased sit in collapsible rails either side of the queue; phones show one list at a time. .jsl is set by the loader, so these layouts hold before app.js has run. -#}
     html{scroll-padding-top:5rem}
     {#- Not a box of its own, so the bar sticks for the whole page, not just the board. -#}
@@ -194,7 +195,7 @@
       so that deleting something asks first even before app.js has loaded. #}
   <script id="loader" data-js="{{ crate::inbound::http::assets::url("fixi.js") }} {{ crate::inbound::http::assets::url("app.js") }}" data-dragula="{{ crate::inbound::http::assets::url("dragula.min.js") }}" data-ws="{{ crate::inbound::http::assets::url("ws.js") }}" data-css="{{ crate::inbound::http::assets::url("app.css") }}">
     (function(){
-      var urls=document.currentScript.dataset.js.split(' ');
+      var urls=document.currentScript.dataset.js.split(' '),css=document.currentScript.dataset.css;
       document.documentElement.classList.add('jsl');
       document.addEventListener('submit',function(e){
         var m=(e.submitter&&e.submitter.dataset.confirm)||e.target.dataset.confirm;
@@ -203,6 +204,7 @@
       // Load interactive JS after first paint (ADR 0004). Pages work without it.
       document.addEventListener('DOMContentLoaded',function(){
         requestAnimationFrame(function(){requestAnimationFrame(function(){
+          var c=document.createElement('link');c.rel='stylesheet';c.id='appcss';c.href=css;document.head.appendChild(c);
           urls.forEach(function(src){
             var s=document.createElement('script');s.src=src;s.async=false;document.head.appendChild(s);
           });

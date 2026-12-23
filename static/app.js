@@ -2,12 +2,11 @@
 (function(){
   var urls = document.getElementById("loader").dataset;
   // html.js waits for the stylesheet so nothing is hidden or moved before its rules are there.
-  var sheet = document.createElement("link");
-  sheet.rel = "stylesheet";
-  sheet.href = urls.css;
+  var sheet = document.getElementById("appcss");
   function ready(){ document.documentElement.classList.add("js"); }
-  sheet.onload = sheet.onerror = ready;
-  document.head.appendChild(sheet);
+  if (!sheet || sheet.sheet) ready();
+  else ["load", "error"].forEach(function(t){ sheet.addEventListener(t, ready); });
+  setTimeout(ready, 3000); // a stalled stylesheet must not leave the page without html.js
 
   document.addEventListener("click", function(e){
     if (!e.target.closest(".theme-toggle")) return;
