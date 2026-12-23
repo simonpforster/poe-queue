@@ -401,7 +401,12 @@ test("a page whose stylesheet was too slow is reloaded, and the test says so", a
         first = false;
         await held;
       }
-      await route.continue();
+      try {
+        await route.continue();
+      } catch (error) {
+        // The reload that follows can cancel the held request first.
+        if (!/closed|aborted|already handled/i.test(error.message)) throw error;
+      }
     });
     await page.goto(url, { waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => !document.documentElement.classList.contains("jsl"), null, { timeout: 30_000 });
