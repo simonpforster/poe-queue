@@ -336,3 +336,25 @@ test("the JS-only stylesheet arrives with app.js, and html.js waits for it", asy
   expect(await plain.evaluate(() => getComputedStyle(document.querySelector("#group")).position)).toBe("static");
   await context.close();
 });
+
+test("tiles carry marks for notes, a trade link, and nothing when there is neither", async () => {
+  const page = await open({ width: 1400, height: 900 });
+  const post = (form) => page.request.post(`${url}/entries`, { form: { destination: "queue", ...form } });
+  await post({ custom_name: "Plain one" });
+  await post({ custom_name: "Noted one", notes: "Needs life" });
+  await post({ custom_name: "Linked one", trade_link: "https://www.pathofexile.com/trade2/search/poe2/Standard/abc" });
+  await post({ custom_name: "Both one", notes: "Both", trade_link: "https://www.pathofexile.com/trade2/search/poe2/Standard/abd" });
+  await page.reload();
+  const marks = async (name) => {
+    const tile = page.locator("#queue-list li.entry").filter({ hasText: name });
+    const mk = tile.locator(".tile-icon .mk");
+    return (await mk.count()) ? (await mk.textContent()).trim() : "";
+  };
+  expect(await marks("Plain one")).toBe("");
+  expect(await marks("Noted one")).toBe("\u2022");
+  expect(await marks("Linked one")).toBe("\u2197");
+  expect(await marks("Both one")).toBe("\u2022\u2197");
+  // Decorative: the card holds the same facts for assistive tech.
+  await expect(page.locator("#queue-list li.entry").filter({ hasText: "Both one" }).locator(".tile-icon")).toHaveAttribute("aria-hidden", "true");
+  await page.context().close();
+});

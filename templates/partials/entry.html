@@ -4,7 +4,7 @@
 {%- import "partials/item_icon.html" as icons -%}
 {%- import "partials/price.html" as price -%}
 {%- macro icon(e, can_move) -%}
-<span class="tile-icon{% if can_move %} drag-handle{% endif %}" aria-hidden="true">{% call icons::icon(e.icon_url, e.fallback_icon) %}{% endcall %}</span>
+<span class="tile-icon{% if can_move %} drag-handle{% endif %}" aria-hidden="true">{% call icons::icon(e.icon_url, e.fallback_icon) %}{% endcall %}{% if e.notes.is_some() || e.trade_link.is_some() %}<span class="mk">{% if e.notes.is_some() %}&bull;{% endif %}{% if e.trade_link.is_some() %}&#8599;{% endif %}</span>{% endif %}{% if let Some(g) = e.gem_craft %}{% if let Some(v) = g.verdict %}<b class="mp{% if v.craft %} c{% endif %}">{% if v.craft %}craft{% else %}buy{% endif %}</b>{% endif %}{% endif %}</span>
 <span class="tname" aria-hidden="true">{{ e.display_name }}</span>
 {%- endmacro -%}
 {%- macro details(e) -%}
