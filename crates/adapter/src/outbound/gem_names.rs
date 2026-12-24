@@ -1,7 +1,8 @@
 //! The gems the trade site lists, from the tracker's list of item types
 //! (ADR 0018) or, first, `RePoE`'s (`repoe.rs`, ADR 0019), so a gem entry's
-//! name can be spelled the way the site wants it. The tracker's list is kept for an hour and asked for again with its `ETag`, so an
-//! unchanged list costs a `304`.
+//! name can be spelled the way the site wants it. The tracker's list is kept
+//! for an hour and asked for again with its `ETag`, so an unchanged list
+//! costs a `304`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -194,12 +195,28 @@ impl GemSearches for TrackerGemNames {
 
 /// How many names of a source one but not the other has are listed in the log.
 const SAMPLE: usize = 20;
+/// How long after a failed comparison before the next try.
+const COMPARE_RETRY: Duration = Duration::from_mins(10);
 
 #[derive(Default)]
 struct Compared {
     /// The `RePoE` version last compared with the tracker's names.
     done: Option<String>,
     running: bool,
+    /// After a failed attempt, not before.
+    retry_at: Option<Instant>,
+}
+
+/// Clears `running` however the comparison ends, a panic included.
+struct Running(Arc<std::sync::Mutex<Compared>>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .running = false;
+    }
 }
 
 /// Gem names from `RePoE` (ADR 0019), the tracker's list of item types for what
@@ -228,22 +245,29 @@ impl GemNames {
                 .comparison
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if comparison.running || comparison.done.as_deref() == Some(&list.version) {
+            if comparison.running
+                || comparison.done.as_deref() == Some(&list.version)
+                || comparison.retry_at.is_some_and(|at| Instant::now() < at)
+            {
                 return;
             }
             comparison.running = true;
         }
         let (list, tracker, comparison) =
             (list.clone(), self.tracker.clone(), self.comparison.clone());
+        let running = Running(comparison);
         tokio::spawn(async move {
             let theirs = tracker.load().await;
-            let mut comparison = comparison
+            let mut comparison = running
+                .0
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            comparison.running = false;
-            if let Ok(theirs) = theirs {
-                comparison.done = Some(list.version.clone());
-                log_comparison(&list, &theirs);
+            match theirs {
+                Ok(theirs) => {
+                    comparison.done = Some(list.version.clone());
+                    log_comparison(&list, &theirs);
+                }
+                Err(_) => comparison.retry_at = Some(Instant::now() + COMPARE_RETRY),
             }
         });
     }

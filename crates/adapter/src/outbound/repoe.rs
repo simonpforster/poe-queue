@@ -56,6 +56,8 @@ struct State {
     next_at: i64,
     failures: u32,
     fetching: bool,
+    /// A version whose list was refused: not downloaded again until it changes.
+    rejected: Option<String>,
 }
 
 struct Inner {
@@ -237,16 +239,24 @@ impl Inner {
         if old.as_ref().is_some_and(|l| l.version == version) {
             return Ok(None);
         }
+        if self.state().rejected.as_deref() == Some(&version) {
+            return Err(format!("version {version} was refused already"));
+        }
         let names = parse_gems(&self.get("skill_gems.min.json").await?)
             .map_err(|e| format!("skill_gems.min.json not read: {e}"))?;
         let old_len = old.map_or(0, |l| l.by_lowercase.len());
         let list = GemList::new(version, names);
         let len = list.by_lowercase.len();
-        if len < FEWEST_NAMES {
-            return Err(format!("only {len} gem names found"));
-        }
-        if len * 100 < old_len * (100 - LARGEST_SHRINK_PERCENT) {
-            return Err(format!("the list shrank from {old_len} to {len} names"));
+        let refused = if len < FEWEST_NAMES {
+            Some(format!("only {len} gem names found"))
+        } else if len * 100 < old_len * (100 - LARGEST_SHRINK_PERCENT) {
+            Some(format!("the list shrank from {old_len} to {len} names"))
+        } else {
+            None
+        };
+        if let Some(reason) = refused {
+            self.state().rejected = Some(list.version);
+            return Err(reason);
         }
         Ok(Some(list))
     }
@@ -510,6 +520,21 @@ mod tests {
             "440 of 600 not believed"
         );
         assert_eq!(hits(&log, "skill_gems.min.json"), 3);
+    }
+
+    #[tokio::test]
+    async fn a_refused_version_is_not_downloaded_again() {
+        let (base, log) = server(vec![
+            answer("version.txt", 200, "1\n"),
+            answer("skill_gems.min.json", 200, gem_json(100)),
+        ])
+        .await;
+        let gems = RepoeGemNames::new(&base, None).await.unwrap();
+        assert!(ask(&gems).await.is_none());
+        due(&gems);
+        assert!(ask(&gems).await.is_none());
+        assert_eq!(hits(&log, "version.txt"), 2);
+        assert_eq!(hits(&log, "skill_gems.min.json"), 1);
     }
 
     #[tokio::test]
