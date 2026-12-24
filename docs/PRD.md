@@ -225,8 +225,8 @@ Follow-ups after Phase 6, roughly in priority order.
 - [x] **Price entries from their trade link.** The median of the 5 cheapest instant buyout listings of the linked search, ahead of the catalogue price; clear notes for bad, expired or empty searches (see ADR 0012).
 - [x] **Item images from trade listings** (issues #25, #26). 21/20 gem entries, the craft-versus-buy panel and trade-linked custom entries show the item's image from their cached trade search; trade-linked entries also name the unique they list (see ADR 0011, ADR 0012).
 - [x] **Every entry has an image, and keeps it.** Entries store the last image a lookup found, custom names borrow a matching catalogue item's, and anything else shows a category icon or a placeholder (see ADR 0013).
-- [x] **A queue for trade site requests.** Superseded: poe-queue sends the trade site no request now (ADR 0018).
-- [x] **Price history of trade searches.** The entry card charts the tracker's history of the search (see ADR 0016, superseded by ADR 0018).
+- [x] ~~**A queue for trade site requests.**~~ Superseded: poe-queue sends the trade site no request now (ADR 0018).
+- [x] **Price history of trade searches** (ADR 0016, superseded by ADR 0018). The entry card charts the tracker's history of the search .
 - [x] **Prices from poe-trade-tracker.** Trade links and 21/20 gems are priced, charted and named by the tracker; gem kinds come from poe2db (see ADR 0018, ADR 0019).
 - [x] **UI refresh.** Staging and purchased fold into rails, phone tabs and a sticky bar, items are added from a search in the top bar, and the group menu opens in a drawer (#82, #84).
 - [x] **Configurable register rate limit.** `REGISTER_LIMIT` sets the registrations allowed per address in an hour (default 10; see ADR 0009, #83).

@@ -1,4 +1,4 @@
-{#- A trade search's price over time, drawn as inline SVG (ADR 0016): the line is the median, shaded stretches are "none listed", a vertical bar is where the search expired. -#}
+{#- A trade search's price over time, drawn as inline SVG (ADR 0018, from the tracker's history; ADR 0016 is superseded): the line is the median, shaded stretches are "none listed", a vertical bar is where the search expired. -#}
 {%- if c.has_points -%}
 <figure class="pchart-fig">
   <svg viewBox="0 0 {{ c.width }} {{ c.height }}" role="img" aria-label="{{ c.summary() }}" preserveAspectRatio="none">
