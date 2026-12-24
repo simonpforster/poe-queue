@@ -51,4 +51,6 @@ pub trait ItemRepository: Send + Sync {
     ) -> Result<HashMap<String, PoeItem>, RepoError>;
     /// Most recent price update in `league`, if it has any prices.
     async fn last_price_update(&self, league: &League) -> Result<Option<Timestamp>, RepoError>;
+    /// Whether the catalogue holds items but none has a `catalogue_id` yet.
+    async fn lacks_catalogue_ids(&self) -> Result<bool, RepoError>;
 }

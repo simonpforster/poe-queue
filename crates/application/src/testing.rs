@@ -211,6 +211,11 @@ impl ItemRepository for MemItems {
             .map(|(_, (_, at))| *at)
             .max())
     }
+    async fn lacks_catalogue_ids(&self) -> Result<bool, RepoError> {
+        self.calls.hit();
+        let items = self.items.lock().unwrap();
+        Ok(!items.is_empty() && items.values().all(|i| i.catalogue_id().is_none()))
+    }
 }
 
 /// Leagues, plus the leagues groups use (set by tests).

@@ -238,6 +238,16 @@ impl ItemRepository for SqliteItemRepository {
                 .map_err(|e| db_err(&e))?;
         latest.as_deref().map(parse_db_string).transpose()
     }
+
+    async fn lacks_catalogue_ids(&self) -> Result<bool, RepoError> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM poe_items)
+                 AND NOT EXISTS (SELECT 1 FROM poe_items WHERE catalogue_id IS NOT NULL)",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| db_err(&e))
+    }
 }
 
 #[derive(sqlx::FromRow)]

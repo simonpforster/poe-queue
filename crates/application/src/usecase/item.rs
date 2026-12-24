@@ -220,6 +220,11 @@ impl SearchItems for ItemUseCase {
 #[async_trait]
 impl RefreshPrices for ItemUseCase {
     async fn needs_refresh(&self) -> Result<bool, ItemServiceError> {
+        // Fresh prices from before migration 019 have no ids, so refresh once. Only
+        // when none has one: items PoE2 Scout sends without an id stay NULL for good.
+        if self.items.lacks_catalogue_ids().await? {
+            return Ok(true);
+        }
         for league in self.leagues_needed().await? {
             let fresh = match self.items.last_price_update(&league).await? {
                 Some(at) => now() - at <= self.stale_after,
@@ -274,6 +279,7 @@ mod tests {
 
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
+    use crate::port::outbound::item_repo::ItemRepository;
     use crate::port::outbound::pricing::{ExternalLeague, PricingError};
     use crate::testing::{FakePricing, MemItems, MemLeagues, external as ext};
     use crate::usecase::league::LeagueUseCase;
@@ -339,7 +345,7 @@ mod tests {
         let f = setup(pricing(&[(
             "Conquerors",
             vec![
-                ext("divine", "Divine Orb", Some(300.0)),
+                with_id(ext("divine", "Divine Orb", Some(300.0)), 1),
                 ext(
                     "unique/Headhunter Heavy Belt",
                     "Headhunter",
@@ -363,6 +369,55 @@ mod tests {
         let unpriced = f.uc.search(&league, "unpriced").await.unwrap();
         assert_eq!(unpriced[0].price_exalted, None);
         assert!(unpriced[0].price_stale);
+    }
+
+    fn with_id(
+        mut e: crate::port::outbound::pricing::ExternalPricedItem,
+        id: i64,
+    ) -> crate::port::outbound::pricing::ExternalPricedItem {
+        e.catalogue_id = Some(id);
+        e
+    }
+
+    #[tokio::test]
+    async fn fresh_prices_without_any_catalogue_id_need_a_refresh() {
+        let f = setup(pricing(&[(
+            "Conquerors",
+            vec![with_id(ext("divine", "Divine Orb", Some(300.0)), 1)],
+        )]));
+        // What the database holds after migration 019: fresh prices, no ids.
+        f.items
+            .upsert_catalogue(
+                &l("Conquerors"),
+                &[PoeItem::new(
+                    "divine".into(),
+                    "Divine Orb".into(),
+                    None,
+                    "currency".into(),
+                    String::new(),
+                    true,
+                )],
+            )
+            .await
+            .unwrap();
+        assert!(f.items.lacks_catalogue_ids().await.unwrap());
+        assert!(f.uc.needs_refresh().await.unwrap());
+        f.uc.refresh().await.unwrap();
+        assert!(!f.uc.needs_refresh().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_item_that_keeps_no_catalogue_id_does_not_force_a_refresh() {
+        let f = setup(pricing(&[(
+            "Conquerors",
+            vec![
+                with_id(ext("divine", "Divine Orb", Some(300.0)), 1),
+                ext("unique/No Id", "No Id", Some(5.0)),
+            ],
+        )]));
+        f.uc.refresh().await.unwrap();
+        assert!(!f.items.lacks_catalogue_ids().await.unwrap());
+        assert!(!f.uc.needs_refresh().await.unwrap());
     }
 
     #[tokio::test]
