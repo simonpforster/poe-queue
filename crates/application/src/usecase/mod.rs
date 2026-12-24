@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod catalogue_history;
 pub mod crafting;
 pub mod entry_icon;
 pub mod group;

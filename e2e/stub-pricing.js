@@ -151,6 +151,26 @@ const items = [
   { CategoryApiId: "currency", Text: "Currency", ApiId: "sep", CurrentPrice: 0, IconUrl: null },
 ];
 
+// The catalogue's own ids and price history (ADR 0020): a lineage support gem
+// at 150 exalted, hourly, climbing to its price across the hours asked for.
+const LINEAGE = { ItemId: 4597, ApiId: "einhars-beastrite", Text: "Einhar's Beastrite", price: 150 };
+items.push({
+  ItemId: LINEAGE.ItemId, CategoryApiId: "lineagesupportgems", Text: LINEAGE.Text, Name: null, Type: null,
+  ApiId: LINEAGE.ApiId, CurrentPrice: LINEAGE.price, IconUrl: icon(LINEAGE.ApiId),
+});
+function catalogueHistory(league, itemId, params) {
+  if (!(league in PRICE_SCALE) || Number(itemId) !== LINEAGE.ItemId) return null;
+  const hours = Math.min(Number(params.get("logCount")) || 1, 3000);
+  const now = Date.now();
+  const latest = LINEAGE.price * PRICE_SCALE[league];
+  const PriceHistory = Array.from({ length: hours }, (_, i) => ({
+    Price: latest * (1 - (0.5 * i) / Math.max(hours - 1, 1)),
+    Time: new Date(now - i * 3600_000).toISOString(),
+    Quantity: 10,
+  }));
+  return { PriceHistory, HasMore: false };
+}
+
 http
   .createServer((req, res) => {
     const url = decodeURIComponent(req.url.split("?")[0]);
@@ -237,6 +257,11 @@ http
       return;
     }
     if (url === "/poe2/Leagues") return json(LEAGUES);
+    const hist = url.match(/^\/poe2\/Leagues\/(.+)\/Items\/(\d+)\/History$/);
+    if (hist) {
+      const found = catalogueHistory(hist[1], hist[2], new URL(req.url, "http://stub").searchParams);
+      return found ? json(found) : json({ detail: "not found" }, 404);
+    }
     const league = url.match(/^\/poe2\/Leagues\/(.+)\/Items$/)?.[1];
     if (league in PRICE_SCALE) {
       const scale = PRICE_SCALE[league];

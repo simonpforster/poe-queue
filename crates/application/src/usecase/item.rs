@@ -110,6 +110,7 @@ impl ItemUseCase {
                     e.icon_url,
                     e.is_currency,
                 );
+                item.set_catalogue_id(e.catalogue_id);
                 if let Some(ex) = e.price_exalted.filter(|p| *p > 0.0) {
                     item.update_price(Price::exalted(ex));
                 }

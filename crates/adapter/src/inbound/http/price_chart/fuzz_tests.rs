@@ -5,7 +5,7 @@
 use askama::Template;
 use proptest::prelude::*;
 
-use poe_queue_application::port::inbound::price_history::EntryHistory;
+use poe_queue_application::port::inbound::price_history::{EntryHistory, HistorySource};
 use poe_queue_application::port::outbound::tracker::{HistoryPoint, PriceUnit, TrackedOutcome};
 use poe_queue_domain::time::{Duration, from_unix_seconds, now};
 
@@ -91,7 +91,8 @@ fn history(points: Vec<HistoryPoint>, c24: Option<f64>, c7: Option<f64>) -> Entr
         note: None,
         change_24h: c24,
         change_7d: c7,
-        has_search: true,
+        source: HistorySource::Trade,
+        chartable: true,
         entry_name: "x".into(),
     }
 }

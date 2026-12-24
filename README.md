@@ -28,7 +28,7 @@ git config core.hooksPath .githooks   # enable the quality-gate hooks
 cargo run
 ```
 
-Open http://127.0.0.1:8080 and register an account. The SQLite database is created at `data/poe-queue.db` and migrations run on startup. Prices are fetched from PoE2 Scout in the background shortly after startup; **Price check** in the nav searches them.
+Open http://127.0.0.1:8080 and register an account. The SQLite database is created at `data/poe-queue.db` and migrations run on startup. Prices are fetched from PoE2 Scout in the background shortly after startup, and a catalogue entry's price chart reads its history from there when it opens (ADR 0020); **Price check** in the nav searches them.
 
 ### Configuration
 

@@ -1,6 +1,7 @@
-//! The price history of an entry's trade search, read from the tracker
-//! (ADR 0018). Nothing is stored here, and nothing else stands in when the
-//! tracker has none.
+//! The price history of the price an entry shows: its trade search's, read
+//! from the tracker (ADR 0018), else its catalogue item's, read from `PoE2`
+//! Scout (ADR 0020). Nothing is stored here, and nothing stands in when a
+//! source has none.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -8,17 +9,20 @@ use std::time::{Duration as StdDuration, Instant};
 
 use async_trait::async_trait;
 use poe_queue_domain::group::value::GroupId;
-use poe_queue_domain::item::value::MOST_SHOWN_EXALTED;
+use poe_queue_domain::item::value::{MOST_SHOWN_EXALTED, PoeItemId};
 use poe_queue_domain::queue::error::QueueError;
 use poe_queue_domain::queue::value::QueueItemId;
 use poe_queue_domain::time::{Duration, Timestamp, now, to_unix_seconds};
 use poe_queue_domain::trade::TradeSearchLink;
 use poe_queue_domain::user::value::UserId;
 
+use poe_queue_domain::league::League;
+
 use crate::port::inbound::price_history::{
-    EntryHistory, HistoryNote, HistoryRange, ViewPriceHistory,
+    EntryHistory, HistoryNote, HistoryRange, HistorySource, ViewPriceHistory,
 };
 use crate::port::inbound::queue::QueueServiceError;
+use crate::port::outbound::catalogue_history::CataloguePoint;
 use crate::port::outbound::group_repo::GroupRepository;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
@@ -27,6 +31,8 @@ use crate::port::outbound::tracker::{
     History, HistoryPoint, PriceTracker, PriceUnit, Resolution, TrackedOutcome, TrackerError,
     TrackerId,
 };
+use crate::usecase::catalogue_history::CachedCatalogueHistory;
+use crate::usecase::item::divine_rate;
 use crate::usecase::view_reporter::{ViewReporter, link_key};
 
 const UNKNOWN_ENTRY: &str = "Unknown item";
@@ -37,7 +43,7 @@ const CARD_DAYS: i64 = 8;
 const CARD_RESOLUTION: Resolution = Resolution::Hour;
 /// The detail page reaches back about a league (four months) in 6 hour
 /// buckets: 480 of the tracker's 1,500 at most.
-const DETAIL_DAYS: i64 = 120;
+pub const DETAIL_DAYS: i64 = 120;
 const DETAIL_RESOLUTION: Resolution = Resolution::Hours6;
 
 /// How long a read of the tracker is reused, for failures as well, so a card
@@ -59,6 +65,7 @@ pub struct PriceHistoryUseCase {
     tracker: Option<Arc<dyn PriceTracker>>,
     /// `None` without a service token and a client key secret.
     views: Option<Arc<ViewReporter>>,
+    catalogue: CachedCatalogueHistory,
     cache: Mutex<HashMap<CacheKey, Cached>>,
 }
 
@@ -70,6 +77,7 @@ impl PriceHistoryUseCase {
         searches: Arc<dyn TrackedSearchRepository>,
         tracker: Option<Arc<dyn PriceTracker>>,
         views: Option<Arc<ViewReporter>>,
+        catalogue: CachedCatalogueHistory,
     ) -> Self {
         Self {
             groups,
@@ -78,6 +86,7 @@ impl PriceHistoryUseCase {
             searches,
             tracker,
             views,
+            catalogue,
             cache: Mutex::new(HashMap::new()),
         }
     }
@@ -145,6 +154,49 @@ impl PriceHistoryUseCase {
         }
     }
 
+    /// The history of the entry's catalogue item in the group's league.
+    async fn fill_from_catalogue(
+        &self,
+        shown: &mut EntryHistory,
+        league: &League,
+        item: &PoeItemId,
+        range: HistoryRange,
+        at: Timestamp,
+    ) -> Result<(), QueueServiceError> {
+        let Some(catalogue_id) = self
+            .items
+            .find_by_id(item)
+            .await?
+            .and_then(|i| i.catalogue_id())
+        else {
+            shown.note = Some(HistoryNote::NoCatalogueId);
+            return Ok(());
+        };
+        let days = match range {
+            HistoryRange::Week => CARD_DAYS,
+            HistoryRange::All => DETAIL_DAYS,
+        };
+        let Some(read) = self
+            .catalogue
+            .read(league, catalogue_id, range, at - Duration::days(days))
+            .await
+        else {
+            shown.note = Some(HistoryNote::CatalogueUnavailable);
+            return Ok(());
+        };
+        let rate = divine_rate(self.items.as_ref(), league).await?;
+        let (points, unit) = catalogue_points(&read, rate);
+        shown.has_history = !points.is_empty();
+        shown.unit = unit;
+        shown.change_24h = change_over(&points, Duration::hours(24), at);
+        shown.change_7d = change_over(&points, Duration::days(7), at);
+        shown.points = match range {
+            HistoryRange::Week => within(points, 7, at),
+            HistoryRange::All => points,
+        };
+        Ok(())
+    }
+
     async fn tracker_id(&self, key: &SearchKey) -> Option<TrackerId> {
         match self
             .searches
@@ -203,6 +255,47 @@ fn within(points: Vec<HistoryPoint>, days: i64, at: Timestamp) -> Vec<HistoryPoi
         .collect()
 }
 
+/// A catalogue history as chart points, in divine once the newest price is
+/// worth one. The history has no rate of its own for each point, so the
+/// league's current one stands in for all of them. The catalogue's quantity
+/// is not a count of listings, so none is given.
+fn catalogue_points(read: &[CataloguePoint], rate: Option<f64>) -> (Vec<HistoryPoint>, PriceUnit) {
+    let divine = rate
+        .zip(read.last())
+        .is_some_and(|(rate, newest)| newest.price_exalted / rate >= 1.0);
+    let (rate, unit) = match rate {
+        Some(rate) if divine => (rate, PriceUnit::Divine),
+        _ => (1.0, PriceUnit::Base),
+    };
+    let points = read
+        .iter()
+        .map(|p| {
+            let price = p.price_exalted / rate;
+            HistoryPoint {
+                at: p.at,
+                median: Some(price),
+                low: Some(price),
+                high: Some(price),
+                total: 0,
+                outcome: TrackedOutcome::Priced,
+            }
+        })
+        .collect();
+    (points, unit)
+}
+
+/// Which price an entry's chart is of: its trade search's when it has one (the
+/// price the board shows first), else its catalogue item's.
+fn source_of(has_search: bool, has_item: bool) -> Option<HistorySource> {
+    if has_search {
+        Some(HistorySource::Trade)
+    } else if has_item {
+        Some(HistorySource::Catalogue)
+    } else {
+        None
+    }
+}
+
 fn note_for(e: &TrackerError) -> HistoryNote {
     match e {
         TrackerError::NotFound => HistoryNote::UnknownSearch,
@@ -241,23 +334,29 @@ impl ViewPriceHistory for PriceHistoryUseCase {
                 .map_or_else(|| UNKNOWN_ENTRY.to_string(), |i| i.name().to_string()),
             (None, None) => UNKNOWN_ENTRY.to_string(),
         };
+        let link = entry
+            .trade_link()
+            .and_then(|url| TradeSearchLink::parse(url).ok());
+        let source = source_of(link.is_some(), entry.poe_item_id().is_some());
         let mut shown = EntryHistory {
             points: Vec::new(),
             unit: PriceUnit::Base,
             change_24h: None,
             change_7d: None,
-            has_search: false,
+            source: source.unwrap_or(HistorySource::Trade),
+            chartable: source.is_some(),
             has_history: false,
             note: None,
             entry_name,
         };
-        let link = entry
-            .trade_link()
-            .and_then(|url| TradeSearchLink::parse(url).ok());
+        if let (HistorySource::Catalogue, Some(item)) = (shown.source, entry.poe_item_id()) {
+            self.fill_from_catalogue(&mut shown, found.league(), item, range, now())
+                .await?;
+            return Ok(shown);
+        }
         let Some(link) = link else {
             return Ok(shown);
         };
-        shown.has_search = true;
         let Some(tracker) = &self.tracker else {
             shown.note = Some(HistoryNote::NoTracker);
             return Ok(shown);
@@ -366,5 +465,63 @@ mod tests {
         let points = vec![priced(200, 1.0), priced(167, 2.0), priced(1, 3.0)];
         let kept = within(points, 7, now());
         assert_eq!(kept.len(), 2);
+    }
+
+    fn scout(hours_ago: i64, price_exalted: f64) -> CataloguePoint {
+        CataloguePoint {
+            at: now() - Duration::hours(hours_ago),
+            price_exalted,
+        }
+    }
+
+    #[test]
+    fn a_trade_link_is_charted_from_the_tracker_and_else_a_catalogue_item() {
+        assert_eq!(source_of(true, true), Some(HistorySource::Trade));
+        assert_eq!(source_of(true, false), Some(HistorySource::Trade));
+        assert_eq!(source_of(false, true), Some(HistorySource::Catalogue));
+        assert_eq!(source_of(false, false), None);
+    }
+
+    #[test]
+    fn a_catalogue_price_under_a_divine_stays_in_exalted() {
+        let read = [scout(2, 100.0), scout(0, 299.0)];
+        let (points, unit) = catalogue_points(&read, Some(300.0));
+        assert_eq!(unit, PriceUnit::Base);
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[1].median, Some(299.0));
+        assert!(points.iter().all(|p| p.outcome == TrackedOutcome::Priced));
+    }
+
+    #[test]
+    fn a_catalogue_price_of_a_divine_switches_every_point_at_todays_rate() {
+        let read = [scout(2, 150.0), scout(0, 600.0)];
+        let (points, unit) = catalogue_points(&read, Some(300.0));
+        assert_eq!(unit, PriceUnit::Divine);
+        assert_eq!(points[0].median, Some(0.5));
+        assert_eq!(points[1].median, Some(2.0));
+    }
+
+    #[test]
+    fn without_a_divine_rate_a_catalogue_history_stays_in_exalted() {
+        let (points, unit) = catalogue_points(&[scout(0, 600.0)], None);
+        assert_eq!((unit, points[0].median), (PriceUnit::Base, Some(600.0)));
+        assert_eq!(catalogue_points(&[], Some(300.0)).0.len(), 0);
+    }
+
+    #[test]
+    fn a_catalogue_history_has_the_same_changes_as_a_trade_one() {
+        let read: Vec<_> = (0..=200)
+            .rev()
+            .map(|h| {
+                scout(
+                    h,
+                    100.0 + 100.0 / 200.0 * f64::from(i32::try_from(200 - h).unwrap()),
+                )
+            })
+            .collect();
+        let (points, _) = catalogue_points(&read, None);
+        let day = change_over(&points, Duration::hours(24), now()).unwrap();
+        assert!(day > 0.0);
+        assert!(change_over(&points, Duration::days(7), now()).is_some());
     }
 }

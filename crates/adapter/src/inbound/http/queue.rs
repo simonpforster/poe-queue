@@ -180,11 +180,12 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
         name_required: item.is_none(),
         custom_name: e.custom_name.unwrap_or_default(),
         display_name: e.display_name,
-        history_url: e
-            .trade_link
-            .as_deref()
-            .filter(|url| TradeSearchLink::parse(url).is_ok())
-            .map(|_| format!("/groups/{group_id}/entries/{}/history", e.id.as_uuid())),
+        // A trade search or a catalogue item has a history (ADR 0020).
+        history_url: (e.item.is_some()
+            || e.trade_link
+                .as_deref()
+                .is_some_and(|url| TradeSearchLink::parse(url).is_ok()))
+        .then(|| format!("/groups/{group_id}/entries/{}/history", e.id.as_uuid())),
         trade_link: e.trade_link,
         trade_note: e.trade_price.as_ref().filter(|_| open).and_then(trade_note),
         notes: e.notes,

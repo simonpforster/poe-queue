@@ -1,5 +1,5 @@
-//! Price history charts of an entry's trade search (ADR 0018, from the tracker's history; ADR 0016 is superseded): inline SVG
-//! drawn on the server, loaded when a card opens.
+//! Price history charts of an entry: its trade search's (ADR 0018, from the tracker's history; ADR 0016 is superseded), else its catalogue
+//! item's (ADR 0020, from `PoE2` Scout's): inline SVG drawn on the server, loaded when a card opens.
 
 use std::fmt::Write as _;
 
@@ -11,7 +11,7 @@ use uuid::Uuid;
 use poe_queue_application::port::inbound::auth::AuthenticatedUser;
 use poe_queue_application::port::inbound::group::QueryGroups;
 use poe_queue_application::port::inbound::price_history::{
-    EntryHistory, HistoryNote, HistoryRange, ViewPriceHistory,
+    EntryHistory, HistoryNote, HistoryRange, HistorySource, ViewPriceHistory,
 };
 use poe_queue_application::port::inbound::queue::QueueServiceError;
 use poe_queue_application::port::outbound::tracker::{HistoryPoint, PriceUnit, TrackedOutcome};
@@ -59,7 +59,10 @@ pub struct Change {
 
 /// A chart ready to draw. Coordinates are in the SVG's own units.
 pub struct ChartView {
-    pub has_search: bool,
+    /// The entry has a trade search or a catalogue item to chart.
+    pub chartable: bool,
+    source: HistorySource,
+    unit: PriceUnit,
     pub has_history: bool,
     pub has_points: bool,
     /// Why there is nothing to draw, when the price service is the reason.
@@ -118,6 +121,10 @@ fn note_text(note: HistoryNote) -> &'static str {
         }
         HistoryNote::UnknownSearch => "The price service doesn't know this search.",
         HistoryNote::Unavailable => "The price service didn't answer: no price history for now.",
+        HistoryNote::NoCatalogueId => "No price history for this item yet.",
+        HistoryNote::CatalogueUnavailable => {
+            "The price source didn't answer: no price history for now."
+        }
     }
 }
 
@@ -256,7 +263,9 @@ impl ChartView {
     fn build(history: &EntryHistory, size: Size, at: Timestamp) -> Self {
         let (width, height) = size.dimensions();
         let mut view = Self {
-            has_search: history.has_search,
+            chartable: history.chartable,
+            source: history.source,
+            unit: history.unit,
             has_history: history.has_history,
             has_points: !history.points.is_empty(),
             note: history.note.map(note_text),
@@ -362,10 +371,25 @@ impl ChartView {
         }
     }
 
+    /// Drawn from the catalogue, not the tracker: no listings to count.
+    #[must_use]
+    pub fn catalogue(&self) -> bool {
+        self.source == HistorySource::Catalogue
+    }
+
+    /// The prices are in divine, all at the league's rate of now.
+    #[must_use]
+    pub fn at_todays_rate(&self) -> bool {
+        self.catalogue() && self.unit == PriceUnit::Divine
+    }
+
     /// What a screen reader gets in place of the picture.
     #[must_use]
     pub fn summary(&self) -> String {
         let mut text = format!("Price history: {}", self.caption);
+        if self.at_todays_rate() {
+            text.push_str(", in divine at today's rate for every point");
+        }
         for (label, c) in [("24h", &self.change_24h), ("7d", &self.change_7d)] {
             if let Some(c) = c {
                 let _ = write!(text, ", {label} {}", c.text);

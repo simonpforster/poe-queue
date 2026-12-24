@@ -16,6 +16,8 @@ pub struct ExternalPricedItem {
     pub price_exalted: Option<f64>,
     /// Stackable items (currency, runes, gems…) rather than uniques.
     pub is_currency: bool,
+    /// The source's own id for the item, which its history is read by.
+    pub catalogue_id: Option<i64>,
 }
 
 /// A league as the source names it.
