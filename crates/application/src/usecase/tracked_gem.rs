@@ -85,6 +85,11 @@ pub struct TrackedGemPrices {
     icons: Mutex<HashMap<SearchKey, ItemIcon>>,
 }
 
+/// poe2db may write an apostrophe the typographic way, the trade site doesn't.
+fn straight(name: &str) -> String {
+    name.replace(['\u{2019}', '\u{2018}'], "'")
+}
+
 fn key(league: &League, target: &GemTarget) -> SearchKey {
     (league.as_str().to_string(), target.key())
 }
@@ -150,11 +155,15 @@ impl TrackedGemPrices {
                 found
             }
             Err(e) => {
-                warn!(gem = %target, error = %e, "gem names not read");
-                *self
+                let was_failing = self
                     .names_failed
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(now());
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .replace(now());
+                // Once per outage, not once per gem and pass.
+                if was_failing.is_none() {
+                    warn!(gem = %target, error = %e, "gem names not read");
+                }
                 None
             }
         }
@@ -355,7 +364,7 @@ impl TrackedGemPrices {
         };
         let spirit: HashSet<String> = list
             .iter()
-            .filter_map(|name| GemTarget::new(name).ok())
+            .filter_map(|name| GemTarget::new(&straight(name)).ok())
             .map(|t| t.key())
             .collect();
         let mut seen = HashSet::new();
@@ -386,8 +395,12 @@ impl TrackedGemPrices {
         };
         let mut changed = false;
         for (target, kind) in gems {
-            if known.get(&target.key()) == Some(&kind) {
+            let stored = known.get(&target.key());
+            if stored == Some(&kind) {
                 continue;
+            }
+            if stored == Some(&GemKind::Spirit) {
+                warn!(gem = %target, "poe2db's list no longer has a spirit gem: now a skill gem");
             }
             match self.kinds.save(&target, kind).await {
                 Ok(()) => changed = true,

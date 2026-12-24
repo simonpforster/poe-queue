@@ -246,8 +246,9 @@ struct TrackedPrices {
 
 /// Trade link and gem prices, from the tracker only (ADR 0018). With
 /// `TRACKER_URL=off` they stay unpriced.
-fn tracked(
+async fn tracked(
     config: &AppConfig,
+    pool: &SqlitePool,
     tracking: &Tracking,
     out: &Outbound,
     gem_kinds: &Arc<SqliteGemKindRepository>,
@@ -276,7 +277,9 @@ fn tracked(
         searches.clone(),
         GemSources {
             names: Arc::new(TrackerGemNames::new(tracker.clone(), &config.trade.url)),
-            spirit: Arc::new(Poe2dbSpiritGems::new(&config.pricing.poe2db_url)?),
+            spirit: Arc::new(
+                Poe2dbSpiritGems::new(&config.pricing.poe2db_url, Some(pool.clone())).await?,
+            ),
             kinds: gem_kinds.clone(),
         },
         out.queue_repo.clone(),
@@ -308,7 +311,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
     let TrackedPrices {
         links: trade_links,
         gems: tracked_gems,
-    } = tracked(config, &tracking, &out, &gem_kinds, &events)?;
+    } = tracked(config, &pool, &tracking, &out, &gem_kinds, &events).await?;
 
     // Wire use cases
     let auth_use_case = Arc::new(AuthUseCase::new(out.user_repo.clone(), password_hasher));
