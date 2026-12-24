@@ -1,0 +1,232 @@
+//! Reads of a catalogue item's price history, reused for a while (ADR 0020).
+//! Nothing is stored: a restart starts the cache empty.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration as StdDuration, Instant};
+
+use poe_queue_domain::league::League;
+use poe_queue_domain::time::Timestamp;
+
+use crate::port::inbound::price_history::HistoryRange;
+use crate::port::outbound::catalogue_history::{CatalogueHistory, CataloguePoint};
+
+/// The data is hourly and the catalogue refreshes every 30 minutes.
+const FRESH_FOR: StdDuration = StdDuration::from_mins(30);
+/// A failure is kept briefly, so an outage isn't asked about by every card.
+const FAILURE_FOR: StdDuration = StdDuration::from_mins(2);
+/// A read that takes longer is given up on: the page shows a note instead.
+const READ_TIMEOUT: StdDuration = StdDuration::from_secs(10);
+const LIMIT: usize = 256;
+
+type Key = (League, i64, HistoryRange);
+/// `Err` is a failed read, which says nothing more than that.
+type Read = Result<Arc<[CataloguePoint]>, ()>;
+/// One read of a key, held across the request so a second asker waits for it.
+type Slot = Arc<tokio::sync::Mutex<Option<(Instant, Read)>>>;
+
+pub struct CachedCatalogueHistory {
+    source: Arc<dyn CatalogueHistory>,
+    slots: Mutex<HashMap<Key, Slot>>,
+    fresh_for: StdDuration,
+    failure_for: StdDuration,
+}
+
+impl CachedCatalogueHistory {
+    #[must_use]
+    pub fn new(source: Arc<dyn CatalogueHistory>) -> Self {
+        Self::with_lifetimes(source, FRESH_FOR, FAILURE_FOR)
+    }
+
+    #[must_use]
+    pub fn with_lifetimes(
+        source: Arc<dyn CatalogueHistory>,
+        fresh_for: StdDuration,
+        failure_for: StdDuration,
+    ) -> Self {
+        Self {
+            source,
+            slots: Mutex::new(HashMap::new()),
+            fresh_for,
+            failure_for,
+        }
+    }
+
+    /// The item's prices since `since`, oldest first, from the cache while it
+    /// is fresh; one request at a time per league, item and range. `None` when
+    /// the source failed or took too long.
+    pub async fn read(
+        &self,
+        league: &League,
+        catalogue_id: i64,
+        range: HistoryRange,
+        since: Timestamp,
+    ) -> Option<Arc<[CataloguePoint]>> {
+        let slot = self.slot((league.clone(), catalogue_id, range));
+        let mut held = slot.lock().await;
+        if let Some((when, read)) = held.as_ref() {
+            let lifetime = if read.is_ok() {
+                self.fresh_for
+            } else {
+                self.failure_for
+            };
+            if when.elapsed() < lifetime {
+                return read.clone().ok();
+            }
+        }
+        let read = match tokio::time::timeout(
+            READ_TIMEOUT,
+            self.source.history(league, catalogue_id, since),
+        )
+        .await
+        {
+            Ok(Ok(points)) => Ok(points.into()),
+            Ok(Err(e)) => {
+                tracing::debug!(error = %e, "no catalogue price history");
+                Err(())
+            }
+            Err(_) => {
+                tracing::debug!("catalogue price history timed out");
+                Err(())
+            }
+        };
+        *held = Some((Instant::now(), read.clone()));
+        read.ok()
+    }
+
+    fn slot(&self, key: Key) -> Slot {
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        if slots.len() >= LIMIT && !slots.contains_key(&key) {
+            // A slot someone holds is in use; the rest are only memory.
+            slots.retain(|_, slot| Arc::strong_count(slot) > 1);
+            if slots.len() >= LIMIT {
+                slots.clear();
+            }
+        }
+        slots.entry(key).or_default().clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use async_trait::async_trait;
+    use poe_queue_domain::time::{Duration, now};
+
+    use super::*;
+    use crate::port::outbound::pricing::PricingError;
+
+    struct Source {
+        calls: AtomicUsize,
+        fail: bool,
+    }
+
+    impl Source {
+        fn new(fail: bool) -> Arc<Self> {
+            Arc::new(Self {
+                calls: AtomicUsize::new(0),
+                fail,
+            })
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl CatalogueHistory for Source {
+        async fn history(
+            &self,
+            _: &League,
+            _: i64,
+            since: Timestamp,
+        ) -> Result<Vec<CataloguePoint>, PricingError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            // Another asker has time to arrive while the read is out.
+            tokio::task::yield_now().await;
+            if self.fail {
+                return Err(PricingError::Unavailable("down".into()));
+            }
+            Ok(vec![CataloguePoint {
+                at: since,
+                price_exalted: 1.0,
+            }])
+        }
+    }
+
+    fn league() -> League {
+        League::new("Standard").unwrap()
+    }
+
+    async fn read(cache: &CachedCatalogueHistory, id: i64, range: HistoryRange) -> bool {
+        cache
+            .read(&league(), id, range, now() - Duration::days(8))
+            .await
+            .is_some()
+    }
+
+    #[tokio::test]
+    async fn a_fresh_read_is_reused_per_league_item_and_range() {
+        let source = Source::new(false);
+        let cache = CachedCatalogueHistory::new(source.clone());
+        assert!(read(&cache, 1, HistoryRange::Week).await);
+        assert!(read(&cache, 1, HistoryRange::Week).await);
+        assert_eq!(source.calls(), 1);
+        assert!(read(&cache, 2, HistoryRange::Week).await);
+        assert!(read(&cache, 1, HistoryRange::All).await);
+        let other = League::new("Hardcore").unwrap();
+        let since = now() - Duration::days(8);
+        assert!(
+            cache
+                .read(&other, 1, HistoryRange::Week, since)
+                .await
+                .is_some()
+        );
+        assert_eq!(source.calls(), 4);
+    }
+
+    #[tokio::test]
+    async fn askers_at_once_share_one_request() {
+        let source = Source::new(false);
+        let cache = CachedCatalogueHistory::new(source.clone());
+        let (a, b, c) = tokio::join!(
+            read(&cache, 1, HistoryRange::Week),
+            read(&cache, 1, HistoryRange::Week),
+            read(&cache, 1, HistoryRange::Week)
+        );
+        assert!(a && b && c);
+        assert_eq!(source.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failure_is_kept_for_a_while_and_then_asked_again() {
+        let source = Source::new(true);
+        let cache = CachedCatalogueHistory::new(source.clone());
+        assert!(!read(&cache, 1, HistoryRange::Week).await);
+        assert!(!read(&cache, 1, HistoryRange::Week).await);
+        assert_eq!(
+            source.calls(),
+            1,
+            "not asked again within the failure's life"
+        );
+
+        let source = Source::new(true);
+        let cache =
+            CachedCatalogueHistory::with_lifetimes(source.clone(), FRESH_FOR, StdDuration::ZERO);
+        assert!(!read(&cache, 1, HistoryRange::Week).await);
+        assert!(!read(&cache, 1, HistoryRange::Week).await);
+        assert_eq!(source.calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_stale_read_is_asked_again() {
+        let source = Source::new(false);
+        let cache =
+            CachedCatalogueHistory::with_lifetimes(source.clone(), StdDuration::ZERO, FAILURE_FOR);
+        assert!(read(&cache, 1, HistoryRange::Week).await);
+        assert!(read(&cache, 1, HistoryRange::Week).await);
+        assert_eq!(source.calls(), 2);
+    }
+}

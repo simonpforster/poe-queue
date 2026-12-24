@@ -1,5 +1,5 @@
-//! The price history of an entry's trade search, read from the tracker
-//! (ADR 0018).
+//! The price history of an entry: its trade search's, read from the tracker
+//! (ADR 0018), else its catalogue item's, read from `PoE2` Scout (ADR 0020).
 
 use async_trait::async_trait;
 use poe_queue_domain::group::value::GroupId;
@@ -18,7 +18,16 @@ pub enum HistoryRange {
     All,
 }
 
-/// Why an entry with a trade search has no history to show.
+/// Where an entry's history comes from: the price the entry shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistorySource {
+    /// Its trade link's search, from the tracker.
+    Trade,
+    /// Its catalogue item, from `PoE2` Scout.
+    Catalogue,
+}
+
+/// Why an entry with something to chart has no history to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryNote {
     /// `TRACKER_URL=off`.
@@ -29,6 +38,11 @@ pub enum HistoryNote {
     UnknownSearch,
     /// The tracker didn't answer, or answered something unusable.
     Unavailable,
+    /// `PoE2` Scout hasn't told us the item's id yet (the catalogue refresh
+    /// fills it in), so its history can't be asked for.
+    NoCatalogueId,
+    /// `PoE2` Scout didn't answer, or answered something unusable.
+    CatalogueUnavailable,
 }
 
 /// What an entry's chart is drawn from.
@@ -38,17 +52,20 @@ pub struct EntryHistory {
     /// history yet.
     pub points: Vec<HistoryPoint>,
     /// What the points' prices are in: divine once the price is worth one,
-    /// else exalted.
+    /// else exalted. A catalogue item's points are all at the league's
+    /// current rate.
     pub unit: PriceUnit,
     /// Change of the median over the last 24 hours and 7 days, as a
     /// fraction (0.1 is up 10%); `None` without a priced point that old.
     pub change_24h: Option<f64>,
     pub change_7d: Option<f64>,
-    /// The entry has a trade link that is a trade search.
-    pub has_search: bool,
-    /// The search has history, though maybe none in the range asked for.
+    pub source: HistorySource,
+    /// The entry has something to chart: a trade link that is a trade
+    /// search, or a catalogue item.
+    pub chartable: bool,
+    /// The source has history, though maybe none in the range asked for.
     pub has_history: bool,
-    /// Why there is no history, for a search with none to show.
+    /// Why there is no history, for an entry with none to show.
     pub note: Option<HistoryNote>,
     /// The name the board shows for the entry.
     pub entry_name: String,
@@ -56,7 +73,8 @@ pub struct EntryHistory {
 
 #[async_trait]
 pub trait ViewPriceHistory: Send + Sync {
-    /// The history of the entry's trade search, for anyone who may see the
+    /// The history of the price the entry shows (its trade search, else its
+    /// catalogue item), for anyone who may see the
     /// group (the same rule as the group page).
     ///
     /// # Errors

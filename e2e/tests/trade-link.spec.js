@@ -154,6 +154,34 @@ test("a link entry's card chart and history page are drawn from the tracker's hi
   expect(problems).toEqual([]);
 });
 
+test("a lineage support's card chart is drawn from the catalogue's history", async ({ page }) => {
+  const problems = [];
+  page.on("pageerror", (e) => problems.push(e.message));
+  const stamp = Date.now();
+  await page.goto("/register");
+  await page.fill("#display_name", "Lineage");
+  await page.fill("#email", `lineage${stamp}@example.test`);
+  await page.fill("#password", PASSWORD);
+  await Promise.all([page.waitForURL(/\/dashboard$/), page.click("button[type=submit]")]);
+  await page.fill('input[name="name"]', "Lineage Group");
+  await Promise.all([page.waitForURL(/\/groups\//), page.click('form[action="/groups"] button[type=submit]')]);
+  await jsReady(page);
+
+  await page.fill('input[name="q"]', "beastrite");
+  const row = page.locator("#add-results li.item", { hasText: "Einhar's Beastrite" }).first();
+  await row.getByRole("button", { name: "Queue" }).click();
+  const gem = page.locator("#queue-list li.entry").filter({ hasText: "Einhar's Beastrite" });
+  await expect(gem).toHaveCount(1);
+  await gem.hover();
+  const chart = gem.locator(".pchart");
+  await expect(chart.locator("svg")).toBeVisible();
+  await expect(chart).toContainText("now 150");
+  await Promise.all([page.waitForURL(/\/history$/), chart.getByRole("link", { name: "history" }).click()]);
+  await expect(page.getByRole("heading", { name: "Price history of Einhar's Beastrite" })).toBeVisible();
+  await expect(page.locator(".pchart-wide svg")).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
 test("trade link prices render without JavaScript", async ({ browser }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
   const page = await context.newPage();

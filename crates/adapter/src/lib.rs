@@ -24,6 +24,7 @@ use poe_queue_application::port::outbound::tracked_search_repo::TrackedSearchRep
 use poe_queue_application::port::outbound::tracker::{PriceTracker, TrackerError};
 use poe_queue_application::port::outbound::trade::GemSearches;
 use poe_queue_application::usecase::auth::AuthUseCase;
+use poe_queue_application::usecase::catalogue_history::CachedCatalogueHistory;
 use poe_queue_application::usecase::crafting::gem::GemCraftUseCase;
 use poe_queue_application::usecase::entry_icon::EntryIconUseCase;
 use poe_queue_application::usecase::group::GroupUseCase;
@@ -227,7 +228,8 @@ impl Tracking {
     }
 }
 
-/// Price history of link entries, read from the tracker (ADR 0018).
+/// Price history of link entries, read from the tracker (ADR 0018), and of
+/// catalogue entries, read from `PoE2` Scout (ADR 0020).
 fn price_history(out: &Outbound, tracking: &Tracking) -> Arc<PriceHistoryUseCase> {
     Arc::new(PriceHistoryUseCase::new(
         out.group_repo.clone(),
@@ -236,6 +238,7 @@ fn price_history(out: &Outbound, tracking: &Tracking) -> Arc<PriceHistoryUseCase
         tracking.searches.clone(),
         tracking.client.clone(),
         tracking.views.clone(),
+        CachedCatalogueHistory::new(out.pricing.clone()),
     ))
 }
 

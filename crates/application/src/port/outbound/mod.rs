@@ -1,4 +1,5 @@
 pub mod audit_repo;
+pub mod catalogue_history;
 pub mod events;
 pub mod gem_kind_repo;
 pub mod group_repo;

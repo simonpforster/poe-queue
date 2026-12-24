@@ -15,7 +15,7 @@ use super::{db_err, parse_db_string, parse_uuid, placeholders};
 
 /// Item columns plus its price in the league bound as `?1`.
 const SELECT: &str = "SELECT i.id, i.api_id, i.name, i.base_type, i.category, i.icon_url,
-                             i.is_currency, i.cached_at,
+                             i.is_currency, i.cached_at, i.catalogue_id,
                              p.price_exalted, p.updated_at AS price_updated_at
                       FROM poe_items i
                       LEFT JOIN item_prices p ON p.poe_item_id = i.id AND p.league = ?1";
@@ -64,15 +64,16 @@ impl ItemRepository for SqliteItemRepository {
             // Existing items keep their id; RETURNING gives whichever id is stored.
             let id: String = sqlx::query_scalar(
                 "INSERT INTO poe_items (id, api_id, name, base_type, category, icon_url,
-                     is_currency, cached_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                     is_currency, cached_at, catalogue_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(api_id) DO UPDATE SET
                      name = excluded.name,
                      base_type = excluded.base_type,
                      category = excluded.category,
                      icon_url = COALESCE(NULLIF(excluded.icon_url, ''), poe_items.icon_url),
                      is_currency = excluded.is_currency,
-                     cached_at = excluded.cached_at
+                     cached_at = excluded.cached_at,
+                     catalogue_id = COALESCE(excluded.catalogue_id, poe_items.catalogue_id)
                  RETURNING id",
             )
             .bind(item.id().as_uuid().to_string())
@@ -83,6 +84,7 @@ impl ItemRepository for SqliteItemRepository {
             .bind(item.icon_url())
             .bind(item.is_currency())
             .bind(to_db_string(*item.cached_at()))
+            .bind(item.catalogue_id())
             .fetch_one(&mut *tx)
             .await
             .map_err(|e| db_err(&e))?;
@@ -248,6 +250,7 @@ struct ItemRow {
     icon_url: String,
     is_currency: bool,
     cached_at: String,
+    catalogue_id: Option<i64>,
     price_exalted: Option<f64>,
     price_updated_at: Option<String>,
 }
@@ -270,6 +273,7 @@ impl ItemRow {
                 .map(parse_db_string)
                 .transpose()?,
             cached_at: parse_db_string(&self.cached_at)?,
+            catalogue_id: self.catalogue_id,
         }))
     }
 }

@@ -11,11 +11,13 @@ use serde::Deserialize;
 use serde::de::{self, Deserializer};
 use tokio::sync::Mutex;
 
+use poe_queue_application::port::outbound::catalogue_history::{CatalogueHistory, CataloguePoint};
 use poe_queue_application::port::outbound::pricing::{
     ExternalLeague, ExternalPricedItem, PricingError, PricingService,
 };
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
+use poe_queue_domain::time::{Timestamp, now, parse_db_string};
 
 use crate::url::encode_component;
 
@@ -24,6 +26,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const USER_AGENT: &str = concat!("poe-queue/", env!("CARGO_PKG_VERSION"));
 /// Separator rows in the catalogue, not real items.
 const SEPARATOR_API_ID: &str = "sep";
+/// The history has a point an hour; a read never asks for more than a league
+/// of them (four months, with room to spare).
+const MAX_LOG_COUNT: i64 = 3_000;
 
 pub struct Poe2ScoutClient {
     http: reqwest::Client,
@@ -101,6 +106,45 @@ impl PricingService for Poe2ScoutClient {
     }
 }
 
+#[async_trait]
+impl CatalogueHistory for Poe2ScoutClient {
+    async fn history(
+        &self,
+        league: &League,
+        catalogue_id: i64,
+        since: Timestamp,
+    ) -> Result<Vec<CataloguePoint>, PricingError> {
+        // One point an hour, newest first: ask for the hours back to `since`
+        // and one over, so the point just before it is there to compare with.
+        let log_count = ((now() - since).whole_hours() + 2).clamp(2, MAX_LOG_COUNT);
+        let path = format!(
+            "/poe2/Leagues/{}/Items/{catalogue_id}/History?logCount={log_count}",
+            encode_component(league.as_str())
+        );
+        let response: HistoryDto = self.get(&path).await?;
+        Ok(parse_history(response, since))
+    }
+}
+
+/// Oldest first, from `since`. A point that isn't a time and a positive price
+/// is skipped: it is no price, not a reason to lose the others.
+fn parse_history(response: HistoryDto, since: Timestamp) -> Vec<CataloguePoint> {
+    let mut points: Vec<CataloguePoint> = response
+        .price_history
+        .into_iter()
+        .filter_map(|p| {
+            let price = p.price.filter(|v| v.is_finite() && *v > 0.0)?;
+            let at = parse_db_string(p.time.as_deref()?).ok()?;
+            (at >= since).then_some(CataloguePoint {
+                at,
+                price_exalted: price,
+            })
+        })
+        .collect();
+    points.sort_by_key(|p| p.at);
+    points
+}
+
 /// Skips malformed items, so one of them doesn't cost the league its prices.
 fn parse_items(raw: Vec<serde_json::Value>) -> Result<Vec<ExternalPricedItem>, PricingError> {
     let total = raw.len();
@@ -136,7 +180,23 @@ struct LeagueDto {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
+struct HistoryDto {
+    price_history: Vec<HistoryPointDto>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct HistoryPointDto {
+    #[serde(default, deserialize_with = "lenient")]
+    price: Option<f64>,
+    time: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
 struct ItemDto {
+    #[serde(default, deserialize_with = "lenient")]
+    item_id: Option<i64>,
     category_api_id: String,
     text: String,
     name: Option<String>,
@@ -158,6 +218,7 @@ impl ItemDto {
             .map(|u| u.replacen("poecdn.com//", "poecdn.com/", 1))
             .filter(|u| ItemIcon::parse(u).is_some())
             .unwrap_or_default();
+        let catalogue_id = self.item_id;
         let price_exalted = self.current_price.filter(|p| p.is_finite() && *p > 0.0);
         Some(match self.api_id {
             // Stackable items (currency, runes, gems…) have a stable API id.
@@ -169,6 +230,7 @@ impl ItemDto {
                 icon_url,
                 price_exalted,
                 is_currency: true,
+                catalogue_id,
             },
             // Uniques: key on the full text, e.g. "Headhunter Heavy Belt".
             None => ExternalPricedItem {
@@ -179,6 +241,7 @@ impl ItemDto {
                 icon_url,
                 price_exalted,
                 is_currency: false,
+                catalogue_id,
             },
         })
     }
@@ -197,6 +260,27 @@ fn number_or_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::E
         Some(Raw::Num(n)) => Ok(Some(n)),
         Some(Raw::Str(s)) => s.trim().parse().map(Some).map_err(de::Error::custom),
     }
+}
+
+/// A number, or one in a string; anything else is no number, since the item
+/// or point it belongs to is still worth keeping for its other fields.
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + std::str::FromStr,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw<T> {
+        Num(T),
+        Str(String),
+        Other(de::IgnoredAny),
+    }
+    Ok(match Option::<Raw<T>>::deserialize(d)? {
+        Some(Raw::Num(n)) => Some(n),
+        Some(Raw::Str(s)) => s.trim().parse().ok(),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
@@ -270,6 +354,56 @@ mod tests {
             parse_items(vec![]).unwrap(),
             [] as [poe_queue_application::port::outbound::pricing::ExternalPricedItem; 0]
         );
+    }
+
+    #[test]
+    fn keeps_the_catalogue_id_when_it_is_a_number_or_a_numeral() {
+        let ids: Vec<_> = parse().iter().map(|i| i.catalogue_id).collect();
+        assert_eq!(ids, [Some(22), Some(291), Some(105)]);
+        let odd = json!({"ItemId": "x", "CategoryApiId": "currency", "Text": "A", "ApiId": "a"});
+        let items = parse_items(vec![odd]).unwrap();
+        assert_eq!(
+            items[0].catalogue_id, None,
+            "a bad id is no id, not a bad item"
+        );
+    }
+
+    fn history(json: &str) -> Vec<CataloguePoint> {
+        let since = parse_db_string("2026-12-24T10:00:00Z").unwrap();
+        parse_history(serde_json::from_str(json).unwrap(), since)
+    }
+
+    #[test]
+    fn history_comes_oldest_first_from_the_time_asked() {
+        let points = history(
+            r#"{"PriceHistory":[
+              {"Price":12.5,"Time":"2026-12-24T12:47:20.4033480Z","Quantity":42},
+              {"Price":"10","Time":"2026-12-24T11:47:20.4033480Z","Quantity":24},
+              {"Price":9,"Time":"2026-12-24T09:47:20.4033480Z","Quantity":1}],"HasMore":true}"#,
+        );
+        let prices: Vec<f64> = points.iter().map(|p| p.price_exalted).collect();
+        assert_eq!(
+            prices,
+            [10.0, 12.5],
+            "oldest first, the older point left out"
+        );
+    }
+
+    #[test]
+    fn history_skips_points_that_are_not_a_time_and_a_price() {
+        let points = history(
+            r#"{"PriceHistory":[
+              {"Price":0,"Time":"2026-12-24T12:00:00Z"},
+              {"Price":-1,"Time":"2026-12-24T12:00:00Z"},
+              {"Price":null,"Time":"2026-12-24T12:00:00Z"},
+              {"Price":"n/a","Time":"2026-12-24T12:00:00Z"},
+              {"Price":3,"Time":"yesterday"},
+              {"Price":3},
+              {"Price":4,"Time":"2026-12-24T13:00:00Z"}]}"#,
+        );
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0].price_exalted, 4.0);
+        assert_eq!(history(r#"{"PriceHistory":[]}"#).len(), 0);
     }
 
     #[test]

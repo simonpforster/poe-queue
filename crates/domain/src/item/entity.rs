@@ -14,6 +14,7 @@ pub struct PoeItem {
     is_currency: bool,
     last_price_update: Option<Timestamp>,
     cached_at: Timestamp,
+    catalogue_id: Option<i64>,
 }
 
 /// The persisted fields of a [`PoeItem`], for rebuilding one from storage.
@@ -29,6 +30,7 @@ pub struct PoeItemRecord {
     pub is_currency: bool,
     pub last_price_update: Option<Timestamp>,
     pub cached_at: Timestamp,
+    pub catalogue_id: Option<i64>,
 }
 
 impl PoeItem {
@@ -52,6 +54,7 @@ impl PoeItem {
             is_currency,
             last_price_update: None,
             cached_at: now(),
+            catalogue_id: None,
         }
     }
 
@@ -68,6 +71,7 @@ impl PoeItem {
             is_currency,
             last_price_update,
             cached_at,
+            catalogue_id,
         } = record;
         Self {
             id,
@@ -80,12 +84,17 @@ impl PoeItem {
             is_currency,
             last_price_update,
             cached_at,
+            catalogue_id,
         }
     }
 
     pub fn update_price(&mut self, price: Price) {
         self.current_price = Some(price);
         self.last_price_update = Some(now());
+    }
+
+    pub fn set_catalogue_id(&mut self, id: Option<i64>) {
+        self.catalogue_id = id;
     }
 
     #[must_use]
@@ -144,5 +153,11 @@ impl PoeItem {
     #[must_use]
     pub fn cached_at(&self) -> &Timestamp {
         &self.cached_at
+    }
+
+    /// The catalogue's own id for the item, when it has told us.
+    #[must_use]
+    pub fn catalogue_id(&self) -> Option<i64> {
+        self.catalogue_id
     }
 }

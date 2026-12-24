@@ -82,6 +82,7 @@ impl MemItems {
             is_currency: item.is_currency(),
             last_price_update: price.map(|(_, at)| at),
             cached_at: *item.cached_at(),
+            catalogue_id: item.catalogue_id(),
         })
     }
 }
@@ -115,6 +116,9 @@ impl ItemRepository for MemItems {
                 is_currency: item.is_currency(),
                 last_price_update: None,
                 cached_at: *item.cached_at(),
+                catalogue_id: item
+                    .catalogue_id()
+                    .or(map.get(item.api_id()).and_then(PoeItem::catalogue_id)),
             });
             map.insert(item.api_id().into(), stored);
             if let (Some(p), Some(at)) = (item.current_price(), item.last_price_update()) {
@@ -273,6 +277,7 @@ pub fn external(api_id: &str, name: &str, price: Option<f64>) -> ExternalPricedI
         icon_url: String::new(),
         price_exalted: price,
         is_currency: true,
+        catalogue_id: None,
     }
 }
 
