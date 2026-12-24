@@ -14,7 +14,7 @@ use poe_queue_domain::league::League;
 use poe_queue_domain::time::{Duration, Timestamp, now};
 use tracing::warn;
 
-use super::tracked::{Pacing, Standing, Tracked};
+use super::tracked::{ItemRead, Pacing, Standing, Tracked};
 use crate::port::inbound::crafting::{CraftServiceError, RefreshGemPrices, TradeProblem};
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::gem_kind_repo::GemKindRepository;
@@ -383,8 +383,13 @@ impl TrackedGemPrices {
                 break;
             }
             let item = match self.tracked.item_with_properties(k).await {
-                Ok(Some(item)) => item,
-                Ok(None) => continue,
+                Ok(ItemRead::Item(item)) => item,
+                Ok(ItemRead::NotAsked) => continue,
+                Ok(ItemRead::Empty) => {
+                    asked += 1;
+                    self.retry_kind_later(&target);
+                    continue;
+                }
                 Err(TrackerError::RateLimited { .. } | TrackerError::Unavailable(_)) => break,
                 Err(e) => {
                     asked += 1;

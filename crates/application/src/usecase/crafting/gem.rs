@@ -598,6 +598,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_search_that_answers_without_an_item_is_not_asked_again_at_once() {
+        let f = fixture(true, vec![]).await;
+        arc_with_properties(&f, &[("Level", "21")]);
+        f.tracker
+            .searches
+            .lock()
+            .unwrap()
+            .insert(ID_ARC.into(), Ok(found(ID_ARC, TrackedState::Active, None)));
+        f.page("Arc").await;
+        f.uc.refresh_queued().await.unwrap();
+        f.uc.refresh_queued().await.unwrap();
+        assert_eq!(f.tracker.search_calls.lock().unwrap().len(), 1);
+        assert_eq!(f.page("Arc").await.kind, None);
+    }
+
+    #[tokio::test]
     async fn only_a_plain_gem_is_a_skill_gem() {
         let f = fixture(true, vec![]).await;
         arc_with_properties(&f, &[("Quality", "+20%")]);

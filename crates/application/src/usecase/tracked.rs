@@ -181,6 +181,15 @@ fn stops_registering(e: &TrackerError) -> bool {
     tracker_is_out(e) || matches!(e, TrackerError::RateLimited { .. })
 }
 
+/// What reading a search's item came to.
+pub(crate) enum ItemRead {
+    /// No request was made: nothing known of the search yet shows a listing.
+    NotAsked,
+    /// The search was read and has no item.
+    Empty,
+    Item(Box<TrackedItem>),
+}
+
 /// One kind of search (links, or gems) registered with the tracker.
 pub(crate) struct Tracked {
     kind: SearchKind,
@@ -224,11 +233,11 @@ impl Tracked {
     }
 
     /// The cheapest listing's item with its properties, which only the search
-    /// itself serves. `None` while the search has no snapshot with a listing.
+    /// itself serves.
     pub(crate) async fn item_with_properties(
         &self,
         key: &SearchKey,
-    ) -> Result<Option<TrackedItem>, TrackerError> {
+    ) -> Result<ItemRead, TrackerError> {
         let id = {
             let memory = self.memory();
             let listed = memory
@@ -237,7 +246,7 @@ impl Tracked {
                 .is_some_and(|l| l.cheapest_item.is_some());
             match memory.ids.get(key) {
                 Some(id) if listed => id.clone(),
-                _ => return Ok(None),
+                _ => return Ok(ItemRead::NotAsked),
             }
         };
         if let Some(retry_after_secs) = self.gate.backing_off() {
@@ -252,7 +261,10 @@ impl Tracked {
                 return Err(e);
             }
         };
-        Ok(search.latest.and_then(|l| l.cheapest_item))
+        Ok(search
+            .latest
+            .and_then(|l| l.cheapest_item)
+            .map_or(ItemRead::Empty, |item| ItemRead::Item(Box::new(item))))
     }
 
     pub(crate) fn announce(&self) {
