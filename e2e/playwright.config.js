@@ -55,6 +55,8 @@ module.exports = defineConfig({
         COOKIE_SECURE: "false",
         POE2SCOUT_URL: `http://127.0.0.1:${STUB_PORT}`,
         POE2DB_URL: `http://127.0.0.1:${STUB_PORT}`,
+        // The stub's /item-types names the gems, which is the fallback.
+        REPOE_URL: "off",
         TRADE_URL: `http://127.0.0.1:${STUB_PORT}`,
         TRACKER_URL: `http://127.0.0.1:${STUB_PORT}`,
         TRACKER_SYNC_INTERVAL: "5s",

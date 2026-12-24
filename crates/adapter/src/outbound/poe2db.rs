@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use poe_queue_application::port::outbound::spirit_gems::{SpiritGems, SpiritGemsError};
 use sqlx::SqlitePool;
 
-const USER_AGENT: &str = concat!("poe-queue/", env!("CARGO_PKG_VERSION"));
+pub(super) const USER_AGENT: &str = concat!("poe-queue/", env!("CARGO_PKG_VERSION"));
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const REFRESH_AFTER: Duration = Duration::from_hours(24);
 const FIRST_RETRY: Duration = Duration::from_mins(30);
