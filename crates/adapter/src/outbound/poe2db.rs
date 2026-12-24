@@ -64,21 +64,29 @@ impl Poe2dbSpiritGems {
             .timeout(REQUEST_TIMEOUT)
             .build()?;
         let mut state = State::default();
-        if let Some(pool) = &store
-            && let Ok(Some((attempted, failures, names))) =
-                sqlx::query_as::<_, (i64, i64, Option<String>)>(
-                    "SELECT attempted_at, failures, names FROM spirit_gem_list WHERE id = 1",
-                )
-                .fetch_optional(pool)
-                .await
-        {
-            state.failures = u32::try_from(failures).unwrap_or(0);
-            state.next_at = attempted.saturating_add(wait_secs(REFRESH_AFTER, state.failures));
-            state.names = names
-                .and_then(|json| serde_json::from_str::<HashSet<String>>(&json).ok())
-                .map(Arc::new);
-            if state.names.is_none() {
-                state.next_at = 0;
+        if let Some(pool) = &store {
+            let saved = sqlx::query_as::<_, (i64, i64, Option<String>)>(
+                "SELECT attempted_at, failures, names FROM spirit_gem_list WHERE id = 1",
+            )
+            .fetch_optional(pool)
+            .await;
+            match saved {
+                Ok(Some((attempted, failures, names))) => {
+                    state.failures = u32::try_from(failures).unwrap_or(0);
+                    state.next_at =
+                        attempted.saturating_add(wait_secs(REFRESH_AFTER, state.failures));
+                    match names.map(|json| serde_json::from_str::<HashSet<String>>(&json)) {
+                        Some(Ok(names)) => state.names = Some(Arc::new(names)),
+                        Some(Err(e)) => {
+                            tracing::warn!(error = %e, "saved spirit gem list unreadable");
+                            state.next_at = 0;
+                        }
+                        // A first run that failed: the wait stays.
+                        None => {}
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!(error = %e, "saved spirit gem list not read"),
             }
         }
         Ok(Self {
@@ -102,6 +110,15 @@ fn wait_secs(refresh_after: Duration, failures: u32) -> i64 {
             .min(LONGEST_RETRY),
     };
     i64::try_from(wait.as_secs()).unwrap_or(i64::MAX)
+}
+
+/// Clears `fetching` however a refresh ends, a panic included.
+struct Fetching(Arc<Inner>);
+
+impl Drop for Fetching {
+    fn drop(&mut self) {
+        self.0.state().fetching = false;
+    }
 }
 
 impl Inner {
@@ -207,8 +224,8 @@ impl SpiritGems for Poe2dbSpiritGems {
             (answer, start)
         };
         if start {
-            let inner = self.inner.clone();
-            tokio::spawn(async move { inner.refresh().await });
+            let guard = Fetching(self.inner.clone());
+            tokio::spawn(async move { guard.0.refresh().await });
         }
         answer
     }
