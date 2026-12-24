@@ -32,7 +32,7 @@ The chart shows the history of the price the entry shows: a trade link that is a
 ## Consequences
 
 - Catalogue history costs nothing to store and goes back as far as PoE2 Scout keeps it. It depends on PoE2 Scout being up when a chart opens.
-- `poe_items` gains a column, filled by the first catalogue refresh after the upgrade.
+- `poe_items` gains a column, filled by the first catalogue refresh after the upgrade. Startup runs that refresh even when cached prices are fresh, if the catalogue has items and none has an id; items PoE2 Scout sends without one stay NULL and don't force a refresh.
 - A refresh that fails keeps the points the cache had, as stale ones, and asks again after 2 minutes.
 - `ItemId` is taken as stable and the same in every league (checked for two leagues on 2026-12-24); a refresh that lacks one keeps the stored id.
 - The chart's unit comes from the newest history point, the card's from the item's current price; close to 1 div they can differ by a refresh.
