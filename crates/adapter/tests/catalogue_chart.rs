@@ -10,6 +10,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode as Status;
 use axum::response::IntoResponse;
 use axum::routing::get;
+use poe_queue_adapter::outbound::persistence::item_repo::SqliteItemRepository;
+use poe_queue_application::port::outbound::item_repo::ItemRepository;
 use poe_queue_domain::time::{now, to_db_string};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -222,6 +224,23 @@ async fn an_item_without_a_catalogue_id_has_no_chart_yet_and_asks_nothing() {
         "{html}"
     );
     assert_eq!(reads(&s).len(), 0);
+}
+
+#[tokio::test]
+async fn the_catalogue_lacks_ids_only_while_no_item_has_one() {
+    let s = setup().await;
+    let items = SqliteItemRepository::new(s.app.db.clone());
+    assert!(!items.lacks_catalogue_ids().await.unwrap());
+    sqlx::query("UPDATE poe_items SET catalogue_id = NULL")
+        .execute(&s.app.db)
+        .await
+        .unwrap();
+    assert!(items.lacks_catalogue_ids().await.unwrap());
+    sqlx::query("UPDATE poe_items SET catalogue_id = 7 WHERE api_id = 'divine'")
+        .execute(&s.app.db)
+        .await
+        .unwrap();
+    assert!(!items.lacks_catalogue_ids().await.unwrap());
 }
 
 #[tokio::test]
