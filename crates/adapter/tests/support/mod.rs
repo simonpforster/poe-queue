@@ -438,16 +438,17 @@ impl StubGem {
     }
 }
 
-/// A stand-in for poe-trade-tracker, as gems use it: their names, their
-/// searches and their prices. Never the real one.
+/// Stand-ins for poe-trade-tracker, as gems use it, for their searches and
+/// prices, and for `RePoE`, which names them. Never the real ones.
 pub struct GemStack {
     /// Where the trade site would be: only for the links people browse.
     pub trade_url: String,
     pub tracker_url: String,
     /// The gem names registered with the tracker, in order.
     pub registered: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    /// The `If-None-Match` of each request for the list of gem names.
-    pub name_requests: std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>,
+    pub repoe_url: String,
+    /// How many times the stand-in for `RePoE` was asked for its gem list.
+    pub repoe_requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// A stand-in for poe2db, serving its list of spirit gems.
     pub poe2db_url: String,
     /// How many times its list was asked for.
@@ -481,39 +482,34 @@ fn stub_search(index: usize, gem: &StubGem) -> serde_json::Value {
         "next_refresh_at": null, "latest": stub_price(gem)})
 }
 
-/// The list of gem names, with an `ETag` an unchanged list answers `304` to.
-fn names_route(
-    table: std::sync::Arc<Vec<StubGem>>,
-    seen: std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>,
-) -> axum::routing::MethodRouter {
-    use axum::http::{HeaderMap, StatusCode, header};
-    use axum::response::IntoResponse;
-    use serde_json::{Value, json};
-
-    const NAMES_ETAG: &str = "W/\"gem-names\"";
-    axum::routing::get(move |headers: HeaderMap| {
-        let sent = headers
-            .get(header::IF_NONE_MATCH)
-            .and_then(|v| v.to_str().ok())
-            .map(ToString::to_string);
-        let unchanged = sent.as_deref() == Some(NAMES_ETAG);
-        seen.lock().unwrap().push(sent);
-        let entries: Vec<Value> = table
-            .iter()
-            .map(|g| json!({"base_type": g.name, "name": null}))
-            .collect();
-        async move {
-            if unchanged {
-                return (StatusCode::NOT_MODIFIED, [(header::ETAG, NAMES_ETAG)]).into_response();
-            }
-            (
-                [(header::ETAG, NAMES_ETAG)],
-                axum::Json(json!({"realm": "poe2", "categories": [
-                    {"id": "gem", "label": "Gems", "entries": entries}]})),
-            )
-                .into_response()
-        }
-    })
+/// `RePoE`'s version and gem list as far as they matter: `gems`, padded to
+/// the length of a real list, which a shorter one is not taken for.
+pub async fn repoe(gems: &[&str]) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let list: serde_json::Map<String, serde_json::Value> = gems
+        .iter()
+        .map(ToString::to_string)
+        .chain((0..600).map(|n| format!("Filler Gem {n}")))
+        .map(|name| {
+            let item = serde_json::json!({"base_item": {
+                "display_name": name, "release_state": "released"}});
+            (name, item)
+        })
+        .collect();
+    let list = serde_json::Value::Object(list).to_string();
+    let requests = std::sync::Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let router = axum::Router::new()
+        .route("/version.txt", axum::routing::get(|| async { "1.0.0" }))
+        .route(
+            "/skill_gems.min.json",
+            axum::routing::get(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                let list = list.clone();
+                async move { ([("content-type", "application/json")], list) }
+            }),
+        );
+    (serve(router).await, requests)
 }
 
 /// A tracker that lists these gems, registers them by query and prices them
@@ -530,8 +526,8 @@ pub async fn gem_stack(gems: Vec<StubGem>) -> GemStack {
     let (poe2db_url, poe2db_requests) = poe2db(&gems).await;
     let table = Arc::new(gems);
     let registered: Arc<Mutex<Vec<String>>> = Arc::default();
-    let name_requests: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
-    let names = names_route(table.clone(), name_requests.clone());
+    let (repoe_url, repoe_requests) =
+        repoe(&table.iter().map(|g| g.name).collect::<Vec<_>>()).await;
     let register = post({
         let (table, registered) = (table.clone(), registered.clone());
         move |axum::Json(body): axum::Json<Value>| {
@@ -567,14 +563,14 @@ pub async fn gem_stack(gems: Vec<StubGem>) -> GemStack {
         }
     });
     let tracker = axum::Router::new()
-        .route("/api/v1/item-types", names)
         .route("/api/v1/searches", register)
         .route("/api/v1/latest", latest);
     GemStack {
         trade_url: "https://trade.test".into(),
         tracker_url: serve(tracker).await,
         registered,
-        name_requests,
+        repoe_url,
+        repoe_requests,
         poe2db_url,
         poe2db_requests,
     }
@@ -619,12 +615,25 @@ pub async fn spawn_gems_without_poe2db(stack: &GemStack) -> TestApp {
 
 async fn spawn_gems_at(stack: &GemStack, poe2db: &str) -> TestApp {
     let (trade, tracker) = (stack.trade_url.clone(), stack.tracker_url.clone());
-    let poe2db = poe2db.to_string();
-    spawn_with(|c| {
+    let (poe2db, repoe) = (poe2db.to_string(), stack.repoe_url.clone());
+    let app = spawn_with(|c| {
         c.trade.url = trade;
         c.pricing.poe2db_url = poe2db;
+        c.pricing.repoe_url = Some(repoe);
         c.tracker.url = Some(tracker);
         c.tracker.sync_interval = Duration::from_millis(100);
     })
-    .await
+    .await;
+    // The names load in the background after the first lookup.
+    for _ in 0..100 {
+        if !app
+            .page("/items?gem=warm-up", None)
+            .await
+            .contains("Gem names unavailable")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    app
 }

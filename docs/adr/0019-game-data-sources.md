@@ -18,7 +18,7 @@ This ADR also records every source looked at, so a similar question later (which
 A gem's kind comes from **poe2db's Spirit Gems page**, `https://poe2db.tw/us/Spirit_Gems`, the list of gems cut from Uncut Spirit Gems. poe-queue fetches it about once a day and makes no other request to poe2db.
 
 - A gem **named on the list** is `spirit`.
-- A gem **the tracker's gem names know** (the trade site lists it) and that is **not on a successfully loaded list** is `skill`. A complete list makes this a deduction, not a guess.
+- A gem **RePoE's gem names know** and that is **not on a successfully loaded list** is `skill`. A complete list makes this a deduction, not a guess.
 - With **no list loaded** (first run with poe2db down), the stored `gem_kinds` stay, and a gem with none shows "Craft cost unknown".
 - Results are stored in `gem_kinds`, so restarts and poe2db outages keep them. A later list overwrites a stored kind that disagrees (the earlier `Reservation` rule's mistakes mend themselves).
 - The fetch is one request with a generic `poe-queue/<version>` User-Agent and no personal details, made in a task of its own so a sync pass never waits on poe2db (the first pass after a start may run before the list is there; the next one has it). A failure keeps the previous list, is waited out for 30 minutes, doubling up to 12 hours, and only the first failure is logged until a fetch works.
@@ -31,15 +31,15 @@ A gem's kind comes from **poe2db's Spirit Gems page**, `https://poe2db.tw/us/Spi
 
 ### Gem names from RePoE
 
-The tracker is retiring `/item-types`, which only mirrors GGG's item list, so **RePoE now names the gems** and the tracker's list is the fallback until the switch-over. The names only spell a gem the way the trade site wants it in a gem query (`outbound/gem_names.rs`); kinds stay on poe2db.
+The tracker retired `/item-types`, which only mirrored GGG's item list, so **RePoE is the only source of gem names** and poe-queue no longer calls that endpoint. The names only spell a gem the way the trade site wants it in a gem query (`outbound/gem_names.rs`); kinds stay on poe2db.
 
 - `skill_gems.min.json` (about 1.25 MB, 132 KB gzipped, which is asked for), the `base_item.display_name` of every gem whose `base_item.release_state` is `released`. RePoE lists about 1,410 names and the trade site about 1,000; the extras (ascendancy, default-attack and triggered gems) are harmless in a spelling map. All 1,003 names in Exiled-Exchange-2's list, taken from the trade site, match RePoE's spelling exactly.
-- `version.txt` is polled about hourly and the gem file is downloaded again only when the version changes; RePoE follows game patches within hours. `REPOE_URL` (default `https://repoe-fork.github.io/poe2`, `off` for none) sets the address; the e2e suite sets `off` and the tracker's names answer, so the fallback is what it covers.
+- `version.txt` is polled about hourly and the gem file is downloaded again only when the version changes; RePoE follows game patches within hours. `REPOE_URL` (default `https://repoe-fork.github.io/poe2`, `off` for none) sets the address; `off` leaves gem names unavailable. The e2e suite and the integration tests point it at a small stand-in.
 - The fetch runs in a task of its own, one polite request pair an hour with the generic `poe-queue/<version>` User-Agent and no personal details. A failure is waited out for 5 minutes, doubling up to an hour, and only the first is logged. A list of fewer than 500 names, or one more than 25% smaller than the last good one, is a failure and the old list stays.
 - The list and its version are kept in `repoe_gem_names` (migration 018), so a restart neither loses them nor downloads again.
-- A lookup uses RePoE's spelling first and asks the tracker's list only when RePoE has no list yet or doesn't know the name.
-- Once per new RePoE list, the log says how many names each source has and up to 20 names only one of them has (`gem names compared`), to prepare the switch-over after a game patch with both running. After it, poe-queue stops calling `/item-types`.
-- RePoE also names gems the trade site doesn't list (ascendancy, default-attack and triggered gems). They now resolve as found and are registered with the tracker, where they sit pending, instead of showing "unknown gem". The step 2 comparison checks this.
+- A lookup never waits on RePoE. With no list yet (a fresh database and RePoE unreachable) or with `REPOE_URL=off`, it answers "gem names unavailable", never "unknown gem".
+- RePoE also names gems the trade site doesn't list (ascendancy, default-attack and triggered gems). They resolve as found and are registered with the tracker, where they sit pending.
+- **Step 2 result (2026-12-24):** RePoE 1.0.1.2.2 (1,410 names) against the tracker's `/item-types` (1,050 entries, a copy of the trade site's list): all 1,005 named trade gems match a RePoE name exactly, case included. The 45 entries RePoE lacks are the generic "Uncut Skill/Spirit/Support Gem" bases, which aren't named gems. RePoE has 405 names the trade site doesn't, and no simple field separates the tradable ones (filtering on `crafting_types` or `is_lineage` drops 136 to 226 real gems), so the list stays unfiltered. The owner then approved the switch.
 - Terms: the data is MIT-licensed code with game data owned by Grinding Gear Games; the test fixture is a small excerpt.
 
 ## Sources examined
@@ -54,7 +54,7 @@ The tracker is retiring `/item-types`, which only mirrors GGG's item list, so **
    - `/us/Spirit_Gems` lists the gems cut from Uncut Spirit Gems ("An Uncut Spirit Gem ... can be used to engrave a persistent buff skill"), with counters "Spirit Gems /60" and "Spirit Gems Gemcutting /30". `/us/Skill_Gems` is the skill list. A gem's own page shows "Reservation: 30 Spirit" and a "From" line naming the uncut gem; its Class field says "Skill Gems" for both kinds, so Class is no use.
    - HTML only: no API, JSON or export. `robots.txt` disallows only `/*/marked` and `/*/markdown_history`. Content is CC BY-NC-SA 3.0 (`/us/General_disclaimer`); nothing there on automated access, so poe-queue stays at one small request a day. No patch label on the list pages, so freshness is whatever the site last updated.
    - **Pitfall:** a naive regex for gem links missed War Banner, Herald of Ice and Ghost Dance. Gem links carry a class (`gemitem` in the class tables, `gem_red`, `gem_green` and `gem_blue` elsewhere, and look-alikes such as `gem_tags` exist), and the address is written both as `/us/Name` and as a bare `Name`. The parser (`outbound/poe2db.rs`) therefore takes every `<a>` with an exact gem class, strips inline markup from its text, decodes HTML entities (`&#39;`), and is tested against a trimmed copy of the page (`crates/adapter/tests/data/poe2db-spirit-gems.html`, an excerpt with the 60 names of 2026-12-24). If poe2db changes its markup the list shrinks below the sanity floor and the fetch counts as failed, which keeps the stored kinds.
-4. **poe-trade-tracker** (ADR 0018): names (`/item-types`), prices, history and the cheapest listing's image, name and rarity (`/latest`). Not the uncut gem. Its properties (`GET /searches/{id}`) are view-counted.
+4. **poe-trade-tracker** (ADR 0018): prices, history and the cheapest listing's image, name and rarity (`/latest`). Not the uncut gem. Its properties (`GET /searches/{id}`) are view-counted.
 5. **PoE2 Scout** (ADR 0003): catalogue prices, including Uncut Gems by level, which price the craft inputs. Not gem kinds.
 
 ## Consequences
