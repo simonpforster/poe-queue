@@ -10,7 +10,7 @@
       <button type="button" class="btn btn-sm" data-copy-overlay hidden>Copy</button>
     </div>
     {% if link.starts_with("/") %}<p class="small">Put the address of this server in front of it.</p>{% endif %}
-    <p class="small"><strong>Copy it now.</strong> It is shown only this once, because only a fingerprint of it is kept. If you lose it, regenerate the link: reloading this page shows nothing, and regenerating makes a new link and stops the old one. Add it to OBS or Streamlabs as a browser source. Anyone with the link can see your next queue items, even if the group is private.</p>
+    <p class="small"><strong>Copy it now.</strong> It is shown only this once, because only a fingerprint of it is kept. If you lose it, regenerate the link. Reloading this page won't show it again; if your browser offers to resend the form, that makes a new link and stops this one. Add it to OBS or Streamlabs as a browser source. Anyone with the link can see your next queue items, even if the group is private.</p>
   </div>
   {% endif %}
   <form method="post" action="/groups/{{ id }}/overlay/settings" class="row">
