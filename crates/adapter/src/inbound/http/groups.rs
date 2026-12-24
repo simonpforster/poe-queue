@@ -267,7 +267,7 @@ pub async fn disable_overlay(
 ) -> Response {
     let group_id = GroupId::from_uuid(id);
     let result = state.groups.disable_overlay(&user.user_id, &group_id).await;
-    group_result(&state, user, group_id, result).await
+    overlay_result(&state, user, group_id, result).await
 }
 
 pub async fn set_overlay_settings(

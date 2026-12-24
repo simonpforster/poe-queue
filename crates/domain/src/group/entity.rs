@@ -460,7 +460,7 @@ mod tests {
             GroupError::OverlayAlreadyEnabled
         );
         let second = g.issue_overlay_token(&owner, true).unwrap();
-        assert_ne!(first, second);
+        assert_ne!(first.hash(), second.hash());
         assert_eq!(g.overlay_token_hash(), Some(&second.hash()));
 
         assert!(g.set_overlay_settings(&owner, settings).unwrap());

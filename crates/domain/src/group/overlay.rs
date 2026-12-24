@@ -90,7 +90,7 @@ pub struct Overlay {
 }
 
 /// The secret in an overlay link. Shown once when made; only its hash is kept.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct OverlayToken(String);
 
 impl OverlayToken {
@@ -179,7 +179,7 @@ mod tests {
     #[test]
     fn tokens_are_long_unique_url_safe_and_hash_stably() {
         let (a, b) = (OverlayToken::generate(), OverlayToken::generate());
-        assert_ne!(a, b);
+        assert_ne!(a.hash(), b.hash());
         assert!(a.as_str().len() >= 43, "at least 128 bits");
         assert!(a.as_str().bytes().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(a.hash(), OverlayTokenHash::of(a.as_str()));

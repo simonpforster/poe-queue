@@ -4,7 +4,7 @@ mod support;
 
 use poe_queue_domain::group::overlay::OverlayTokenHash;
 use reqwest::StatusCode;
-use support::{TestApp, User, Via, between, spawn};
+use support::{TestApp, User, Via, between, location, spawn};
 
 /// The link in the answer to a create or regenerate request, as its token.
 fn token_in(page: &str) -> String {
@@ -145,9 +145,24 @@ async fn the_link_is_shown_once_and_only_its_hash_is_stored() {
         .post(&overlay("disable"), Some(&alice), Via::Page, &[])
         .await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&res), format!("{path}/overlay"));
     assert!(!is_live(&app, &second).await);
     let page = app.page(&format!("{path}/overlay"), Some(&alice)).await;
     assert!(page.contains("Create overlay link"));
     let activity = app.page(&format!("{path}/activity"), Some(&alice)).await;
     assert!(activity.contains("turned off the stream overlay"));
+}
+
+#[tokio::test]
+async fn out_of_range_stored_settings_do_not_stop_the_group_loading() {
+    let (app, alice, _bob, group) = setup().await;
+    sqlx::query("UPDATE groups SET overlay_depth = 99, overlay_layout = 'diagonal'")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let page = app
+        .page(&format!("/groups/{group}/overlay"), Some(&alice))
+        .await;
+    assert!(page.contains(r#"name="depth" min="1" max="10" value="10""#));
+    assert!(page.contains(r#"<option value="horizontal" selected>"#));
 }

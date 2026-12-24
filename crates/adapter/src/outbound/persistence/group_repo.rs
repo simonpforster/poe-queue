@@ -8,7 +8,8 @@ use poe_queue_application::port::outbound::group_repo::GroupRepository;
 use poe_queue_domain::group::entity::Group;
 use poe_queue_domain::group::member::Membership;
 use poe_queue_domain::group::overlay::{
-    Overlay, OverlayDepth, OverlayLayout, OverlaySettings, OverlayTokenHash,
+    DEFAULT_OVERLAY_DEPTH, MAX_OVERLAY_DEPTH, MIN_OVERLAY_DEPTH, Overlay, OverlayDepth,
+    OverlayLayout, OverlaySettings, OverlayTokenHash,
 };
 use poe_queue_domain::group::value::{GroupId, Role, Visibility};
 use poe_queue_domain::league::League;
@@ -69,7 +70,7 @@ impl SqliteGroupRepository {
         rows.into_iter()
             .map(|r| {
                 let visibility: Visibility = r.visibility.parse().map_err(RepoError::Database)?;
-                let overlay = overlay_of(&r)?;
+                let overlay = overlay_of(&r);
                 Ok(Group::reconstitute(
                     GroupId::from_uuid(parse_uuid(&r.id)?),
                     r.name,
@@ -239,12 +240,20 @@ struct GroupRow {
     created_at: String,
 }
 
-fn overlay_of(row: &GroupRow) -> Result<Overlay, RepoError> {
-    let depth = u8::try_from(row.overlay_depth)
-        .map_err(|e| RepoError::Database(e.to_string()))
-        .and_then(|d| OverlayDepth::new(d).map_err(|e| RepoError::Database(e.to_string())))?;
-    let layout: OverlayLayout = row.overlay_layout.parse().map_err(RepoError::Database)?;
-    Ok(Overlay {
+/// Stored values outside what the form allows are read back as the nearest
+/// valid one, so a bad row can't stop its group from loading.
+fn overlay_of(row: &GroupRow) -> Overlay {
+    let depth = u8::try_from(
+        row.overlay_depth
+            .clamp(i64::from(MIN_OVERLAY_DEPTH), i64::from(MAX_OVERLAY_DEPTH)),
+    )
+    .unwrap_or(DEFAULT_OVERLAY_DEPTH);
+    let depth = OverlayDepth::new(depth).unwrap_or_default();
+    let layout = row
+        .overlay_layout
+        .parse()
+        .unwrap_or(OverlayLayout::Horizontal);
+    Overlay {
         settings: OverlaySettings {
             depth,
             layout,
@@ -254,7 +263,7 @@ fn overlay_of(row: &GroupRow) -> Result<Overlay, RepoError> {
             .overlay_token_hash
             .clone()
             .map(OverlayTokenHash::from_stored),
-    })
+    }
 }
 
 /// Groups from before leagues have '' until the default league is known and
