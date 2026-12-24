@@ -103,7 +103,10 @@ impl OverlayItems {
         let rows = entries
             .into_iter()
             .map(|e| OverlayRow {
-                price: e.divine.filter(|_| settings.show_prices).map(short_amount),
+                price: e.divine.filter(|_| settings.show_prices).map(|d| {
+                    let tilde = if e.estimated { "~" } else { "" };
+                    format!("{tilde}{}", short_amount(d))
+                }),
                 fallback_icon: super::item_icons::icon_ref(e.category),
                 name: e.name,
                 icon_url: e.icon_url,
