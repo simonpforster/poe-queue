@@ -5,8 +5,12 @@
 //! unknown, revoked, group gone) is the same plain 404.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
 use askama::Template;
+use axum::extract::rejection::PathRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Request, State};
 use axum::http::{StatusCode, Uri, header};
@@ -30,7 +34,49 @@ use crate::state::AppState;
 /// Close code for a socket whose link no longer works. The page empties and
 /// stops reconnecting.
 const CLOSE_REVOKED: u16 = 4004;
+/// Close code for a lookup that failed: the client reconnects with backoff
+/// and gets the real answer, rather than keep content that may be revoked.
+const CLOSE_ERROR: u16 = 1011;
 const TOKEN_LEN: usize = 64;
+/// Open sockets per overlay. A browser source needs one; the rest is slack
+/// for reconnects and a second scene.
+const MAX_SOCKETS: usize = 8;
+/// Events that follow one another within this are rendered once.
+const DEBOUNCE: Duration = Duration::from_millis(200);
+
+static OPEN_SOCKETS: LazyLock<Mutex<HashMap<GroupId, usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Counts an open socket for its group until dropped.
+struct SocketSlot(GroupId);
+
+impl SocketSlot {
+    fn take(group_id: &GroupId) -> Option<Self> {
+        let mut open = OPEN_SOCKETS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let n = open.entry(group_id.clone()).or_default();
+        if *n >= MAX_SOCKETS {
+            return None;
+        }
+        *n += 1;
+        Some(Self(group_id.clone()))
+    }
+}
+
+impl Drop for SocketSlot {
+    fn drop(&mut self) {
+        let mut open = OPEN_SOCKETS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(n) = open.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                open.remove(&self.0);
+            }
+        }
+    }
+}
 
 /// One entry as the overlay shows it.
 pub struct OverlayRow {
@@ -38,7 +84,7 @@ pub struct OverlayRow {
     pub icon_url: String,
     /// Shown without an image: see `item_icons::icon_ref`.
     pub fallback_icon: String,
-    /// In divine; `None` hides the price line.
+    /// In divine, `~` first for an estimate; `None` hides the price line.
     pub price: Option<String>,
 }
 
@@ -109,26 +155,24 @@ fn is_token(token: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The overlay for `token` as of now, or `None` when the link doesn't work.
-async fn current(
-    state: &AppState,
-    token: &str,
-) -> Result<Option<(OverlayView, String)>, StatusCode> {
+fn internal(e: &dyn std::fmt::Display) -> StatusCode {
+    tracing::error!("overlay: {e}");
+    StatusCode::INTERNAL_SERVER_ERROR
+}
+
+/// The group a token opens now, or `None` when the link doesn't work.
+async fn lookup(state: &AppState, token: &str) -> Result<Option<OverlayView>, StatusCode> {
     if !is_token(token) {
         return Ok(None);
     }
-    let internal = |e: &dyn std::fmt::Display| {
-        tracing::error!("overlay: {e}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    };
-    let Some(view) = state
+    state
         .groups
         .overlay_for_token(token)
         .await
-        .map_err(|e| internal(&e))?
-    else {
-        return Ok(None);
-    };
+        .map_err(|e| internal(&e))
+}
+
+async fn render(state: &AppState, view: &OverlayView) -> Result<String, StatusCode> {
     let entries = state
         .queue
         .overlay_entries(
@@ -138,42 +182,93 @@ async fn current(
         )
         .await
         .map_err(|e| internal(&e))?;
-    let html = OverlayItems::new(view.settings, entries)
+    OverlayItems::new(view.settings, entries)
         .render()
-        .map_err(|e| internal(&e))?;
-    Ok(Some((view, html)))
+        .map_err(|e| internal(&e))
+}
+
+/// The token in the path. A path that isn't valid text can't hold one.
+fn token_of(path: Result<Path<String>, PathRejection>) -> String {
+    path.map_or_default(|Path(t)| t)
+}
+
+/// Every overlay route, with the headers a token's path needs. Anything
+/// under `/overlay` that isn't one of them is the same 404.
+pub fn router() -> axum::Router<AppState> {
+    use axum::routing::get;
+    axum::Router::new()
+        .route("/overlay/", get(overlay_not_found))
+        .nest(
+            "/overlay",
+            axum::Router::new()
+                .route("/", get(overlay_not_found))
+                .route("/{token}", get(overlay_page))
+                .route("/{token}/", get(overlay_page))
+                .route("/{token}/live", get(overlay_socket))
+                .fallback(overlay_not_found),
+        )
+        .layer(axum::middleware::from_fn(overlay_headers))
 }
 
 /// `GET /overlay/{token}`
-pub async fn overlay_page(State(state): State<AppState>, Path(token): Path<String>) -> Response {
-    match current(&state, &token).await {
-        Ok(Some((_, items))) => render_template(&OverlayPage { items }),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+pub async fn overlay_page(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+) -> Response {
+    let token = token_of(path);
+    let view = match lookup(&state, &token).await {
+        Ok(Some(view)) => view,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(status) => return status.into_response(),
+    };
+    match render(&state, &view).await {
+        Ok(items) => render_template(&OverlayPage { items }),
         Err(status) => status.into_response(),
     }
+}
+
+/// Anything else under `/overlay/`: the same 404, with the same headers.
+pub async fn overlay_not_found() -> StatusCode {
+    StatusCode::NOT_FOUND
 }
 
 /// `GET /overlay/{token}/live`: pushes the overlay's HTML whenever it changes.
 pub async fn overlay_socket(
     State(state): State<AppState>,
-    Path(token): Path<String>,
+    path: Result<Path<String>, PathRejection>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let first = match current(&state, &token).await {
-        Ok(Some(first)) => first,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+    let token = token_of(path);
+    let not_found = || StatusCode::NOT_FOUND.into_response();
+    let first = match lookup(&state, &token).await {
+        Ok(Some(view)) => view,
+        Ok(None) => return not_found(),
         Err(status) => return status.into_response(),
     };
-    // Subscribe, then render again, so no change falls between the two.
-    let events = state.events.subscribe(&first.0.group_id);
-    let (view, html) = match current(&state, &token).await {
-        Ok(Some(now)) => now,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+    let Some(slot) = SocketSlot::take(&first.group_id) else {
+        return not_found();
+    };
+    // Subscribe, then read again, so no change falls between the two.
+    let events = state.events.subscribe(&first.group_id);
+    let (view, html) = match lookup(&state, &token).await {
+        Ok(Some(view)) => match render(&state, &view).await {
+            Ok(html) => (view, html),
+            Err(status) => return status.into_response(),
+        },
+        Ok(None) => return not_found(),
         Err(status) => return status.into_response(),
     };
     ws.max_message_size(MAX_INCOMING_BYTES)
         .max_frame_size(MAX_INCOMING_BYTES)
-        .on_upgrade(move |socket| run(socket, state, token, view.group_id, events, html))
+        .on_upgrade(move |socket| run(socket, state, token, view.group_id, events, html, slot))
+}
+
+async fn close_with(socket: &mut WebSocket, code: u16, reason: &'static str) {
+    let frame = CloseFrame {
+        code,
+        reason: reason.into(),
+    };
+    let _ = socket.send(Message::Close(Some(frame))).await;
 }
 
 async fn run(
@@ -183,6 +278,7 @@ async fn run(
     group_id: GroupId,
     mut events: Receiver<DomainEvent>,
     first: String,
+    _slot: SocketSlot,
 ) {
     // The first message also brings a page that was loaded a while ago, or
     // before a reconnect, up to date.
@@ -204,27 +300,34 @@ async fn run(
                 if let Err(RecvError::Closed) = event {
                     break;
                 }
-                // Coalesce a burst of events into one render.
+                // Let a burst of events settle, then render once.
+                tokio::time::sleep(DEBOUNCE).await;
                 while matches!(events.try_recv(), Ok(_) | Err(TryRecvError::Lagged(_))) {}
 
-                match current(&state, &token).await {
-                    Ok(Some((view, html))) if view.group_id == group_id => {
-                        // Member changes and price refreshes often change nothing shown.
-                        if html != last {
-                            if socket.send(Message::Text(html.clone().into())).await.is_err() {
-                                break;
-                            }
-                            last = html;
-                        }
-                    }
+                let fresh = match lookup(&state, &token).await {
+                    Ok(Some(view)) if view.group_id == group_id => view,
                     // Regenerated, turned off or deleted: stop showing data at once.
                     Ok(_) => {
-                        let frame = CloseFrame { code: CLOSE_REVOKED, reason: "link revoked".into() };
-                        let _ = socket.send(Message::Close(Some(frame))).await;
+                        close_with(&mut socket, CLOSE_REVOKED, "link revoked").await;
                         break;
                     }
-                    // Logged where it happened; try again at the next event.
-                    Err(_) => {}
+                    // Can't tell whether the link still works, so don't keep
+                    // showing data: the client reconnects and gets an answer.
+                    Err(_) => {
+                        close_with(&mut socket, CLOSE_ERROR, "try again").await;
+                        break;
+                    }
+                };
+                let Ok(html) = render(&state, &fresh).await else {
+                    close_with(&mut socket, CLOSE_ERROR, "try again").await;
+                    break;
+                };
+                // Member changes and price refreshes often change nothing shown.
+                if html != last {
+                    if socket.send(Message::Text(html.clone().into())).await.is_err() {
+                        break;
+                    }
+                    last = html;
                 }
             }
             msg = socket.recv() => match msg {
@@ -232,11 +335,7 @@ async fn run(
                 Some(Ok(_)) => {}
             },
             () = stopping(&mut shutdown) => {
-                let frame = CloseFrame {
-                    code: axum::extract::ws::close_code::AWAY,
-                    reason: "server restarting".into(),
-                };
-                let _ = socket.send(Message::Close(Some(frame))).await;
+                close_with(&mut socket, axum::extract::ws::close_code::AWAY, "server restarting").await;
                 break;
             }
             _ = ping.tick() => {
@@ -288,6 +387,7 @@ mod tests {
             icon_url: format!("https://web.poecdn.com/{name}.png"),
             category: None,
             divine,
+            estimated: false,
         }
     }
 
@@ -359,6 +459,14 @@ mod tests {
         assert!(on.contains(r#"alt="divine""#));
         let off = html(settings(OverlayLayout::Horizontal, false), entries());
         assert!(!off.contains("ov-price") && !off.contains("2.5"));
+    }
+
+    #[test]
+    fn an_estimated_price_starts_with_a_tilde() {
+        let mut e = entry("Gem", Some(7.8));
+        e.estimated = true;
+        let out = html(settings(OverlayLayout::Horizontal, true), vec![e]);
+        assert!(out.contains("~7.8"), "{out}");
     }
 
     #[test]

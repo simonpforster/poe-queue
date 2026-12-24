@@ -284,3 +284,74 @@ async fn the_owners_settings_card_previews_the_overlay_from_the_session() {
     let res = s.app.get(&s.group_path("/overlay"), None).await;
     assert_ne!(res.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn stray_overlay_paths_get_the_same_404_with_the_same_headers() {
+    let s = setup().await;
+    let mut seen = Vec::new();
+    for path in [
+        "/overlay".to_string(),
+        "/overlay/".to_string(),
+        format!("/overlay/{}/extra", s.token),
+        "/overlay/%FF".to_string(),
+        format!("/overlay/{}/live/", s.token),
+    ] {
+        let res = s.app.get(&path, None).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(
+            res.headers()
+                .get("cache-control")
+                .map(|v| v.to_str().unwrap()),
+            Some("no-store"),
+            "{path}"
+        );
+        assert_eq!(res.headers()["referrer-policy"], "no-referrer", "{path}");
+        seen.push(res.text().await.unwrap());
+    }
+    assert!(seen.iter().all(|b| *b == seen[0]));
+    let res = s.app.get(&format!("{}/", s.path()), None).await;
+    assert_eq!(res.status(), StatusCode::OK, "a trailing slash is fine");
+}
+
+#[tokio::test]
+async fn a_ninth_socket_for_one_overlay_is_refused() {
+    let s = setup().await;
+    let live = format!("{}/live", s.path());
+    let mut open = Vec::new();
+    for _ in 0..8 {
+        open.push(s.app.connect_ws_at(&live, None, None).await.unwrap());
+    }
+    let refused = s.app.connect_ws_at(&live, None, None).await;
+    assert!(matches!(refused, Err(WsError::Http(r)) if r.status() == 404));
+    drop(open.pop());
+    // The freed slot is taken back once the server notices the close.
+    for _ in 0..50 {
+        if s.app.connect_ws_at(&live, None, None).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("a closed socket never freed its slot");
+}
+
+#[tokio::test]
+async fn a_failed_render_closes_the_socket_instead_of_keeping_old_content() {
+    let s = setup().await;
+    s.app.add_entry(&s.alice, &s.group, "First", false).await;
+    let live = format!("{}/live", s.path());
+    let mut ws = s.app.connect_ws_at(&live, None, None).await.unwrap();
+    next_html(&mut ws).await;
+
+    // The overlay's price read now fails; the add itself still publishes its event.
+    sqlx::query("ALTER TABLE item_prices RENAME TO item_prices_away")
+        .execute(&s.app.db)
+        .await
+        .unwrap();
+    let form = [("custom_name", "Second"), ("destination", "queue")];
+    let url = s.group_path("/entries");
+    s.app.post(&url, Some(&s.alice), Via::Fixi, &form).await;
+    match next_push(&mut ws).await {
+        Pushed::Closed(code) => assert_eq!(code, 1011),
+        Pushed::Html(h) => panic!("stale data after a failed lookup: {h}"),
+    }
+}

@@ -59,10 +59,7 @@ pub fn build_router(state: AppState) -> Router {
         .layer(middleware::from_fn(auth_optional));
 
     // Opened by the token in the path alone, so no session (ADR 0021).
-    let overlay = Router::new()
-        .route("/overlay/{token}", get(overlay::overlay_page))
-        .route("/overlay/{token}/live", get(overlay::overlay_socket))
-        .layer(middleware::from_fn(overlay::overlay_headers));
+    let overlay = overlay::router();
 
     let protected = Router::new()
         .route("/dashboard", get(pages::dashboard_page))

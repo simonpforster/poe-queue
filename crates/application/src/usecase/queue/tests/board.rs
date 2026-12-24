@@ -521,6 +521,7 @@ async fn overlay_entries_are_the_first_queued_in_order_priced_in_divine() {
 
     let two = f.uc.overlay_entries(&f.group, &league, 2).await.unwrap();
     assert_eq!(two.len(), 2);
+    assert!(all.iter().all(|e| !e.estimated));
     let none = f.uc.overlay_entries(&f.group, &league, 0).await.unwrap();
     assert_eq!(none, []);
 }

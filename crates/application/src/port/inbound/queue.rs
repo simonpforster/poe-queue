@@ -175,6 +175,8 @@ pub struct OverlayEntry {
     /// Worth in Divine Orbs; `None` when nothing prices the entry or the
     /// divine rate is unknown.
     pub divine: Option<f64>,
+    /// The value is an expected craft cost, not a market price.
+    pub estimated: bool,
 }
 
 /// What a viewer may do in a group, without loading its queue.
