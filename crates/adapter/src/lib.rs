@@ -278,6 +278,10 @@ async fn tracked(
         Some(url) => Some(RepoeGemNames::new(url, Some(pool.clone())).await?),
         None => None,
     };
+    // Starts the first load now, so no visitor's lookup has to.
+    if let Some(repoe) = &repoe {
+        drop(repoe.list());
+    }
     let names: Arc<dyn GemSearches> = Arc::new(GemNames::new(repoe, &config.trade.url));
     let gems = Arc::new(TrackedGemPrices::new(
         tracker.clone(),

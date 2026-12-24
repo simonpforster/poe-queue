@@ -1,9 +1,10 @@
 // A stand-in for the PoE2 Scout API, so browser tests don't depend on the live
 // service: a few leagues and a fixed catalogue.
 // It also stands in for RePoE, which names the gems (ADR 0019), and for
-// poe-trade-tracker (ADR 0018), item details included: a link is registered by its search id, which
-// holds the query, and priced from the listings in LINKS; a 21/20 gem is
-// registered by its query and priced from the listings in TRADE.
+// poe-trade-tracker (ADR 0018), item details included: a link is registered
+// by its search id, which holds the query, and priced from the listings in
+// LINKS; a 21/20 gem is registered by its query and priced from the listings
+// in TRADE.
 // Items and listings carry icons on the game's image server, as real ones do;
 // the browser tests answer those image requests themselves (item-images.js).
 const crypto = require("crypto");
@@ -163,7 +164,7 @@ http
       res.writeHead(200, { "content-type": "text/html" });
       return res.end(names.map((n) => `<a class="gemitem" href="/us/x">${n}</a>`).join(""));
     }
-    // RePoE's version and gem list, padded to the length the app expects of a real one.
+    // RePoE's version and gem list, padded past the 500 names the app takes for a real list.
     if (url === "/repoe/version.txt") {
       res.writeHead(200, { "content-type": "text/plain" });
       return res.end("1.0.0");
