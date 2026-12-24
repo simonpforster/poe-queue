@@ -17,7 +17,8 @@ use tracing::warn;
 use super::{QueueUseCase, UNKNOWN_ITEM, UNKNOWN_USER};
 use crate::port::inbound::crafting::GemCraftView;
 use crate::port::inbound::queue::{
-    BoardAccess, BoardView, EntryValue, EntryView, PurchasedShown, QueryQueue, QueueServiceError,
+    BoardAccess, BoardView, EntryValue, EntryView, OverlayEntry, PurchasedShown, QueryQueue,
+    QueueServiceError,
 };
 use crate::port::inbound::trade_link::TradeLinkPrice;
 use crate::usecase::item::{divine_rate, item_view};
@@ -262,6 +263,27 @@ impl QueryQueue for QueueUseCase {
             league: group.league().clone(),
             can_modify: access.can_modify(),
         })
+    }
+
+    async fn overlay_entries(
+        &self,
+        group_id: &GroupId,
+        league: &League,
+        depth: usize,
+    ) -> Result<Vec<OverlayEntry>, QueueServiceError> {
+        let queue = GroupQueue::load(group_id.clone(), self.queues.load(group_id).await?);
+        let queued = queue.queued();
+        let first = &queued[..depth.min(queued.len())];
+        let (views, _) = self.views(league, first).await?;
+        Ok(views
+            .into_iter()
+            .map(|e| OverlayEntry {
+                name: e.display_name,
+                icon_url: e.icon_url,
+                category: e.category,
+                divine: e.value.and_then(|v| v.divine),
+            })
+            .collect())
     }
 
     async fn editable_entry(

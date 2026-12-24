@@ -36,10 +36,10 @@ use crate::state::AppState;
 /// the page layout changed, or the group is gone.
 const CLOSE_RELOAD: u16 = 4001;
 /// Keeps idle connections open through proxies that drop silent sockets.
-const PING_EVERY: Duration = Duration::from_secs(30);
+pub(super) const PING_EVERY: Duration = Duration::from_secs(30);
 /// Clients never need to send anything but pongs and closes; a bigger message
 /// ends the connection.
-const MAX_INCOMING_BYTES: usize = 4 * 1024;
+pub(super) const MAX_INCOMING_BYTES: usize = 4 * 1024;
 
 /// What the rest of the page (outside the pushed regions) was rendered for.
 /// When it changes, swapping regions isn't enough and the client reloads.
@@ -158,7 +158,7 @@ async fn run(
 }
 
 /// Resolves once the server starts shutting down.
-async fn stopping(shutdown: &mut tokio::sync::watch::Receiver<bool>) {
+pub(super) async fn stopping(shutdown: &mut tokio::sync::watch::Receiver<bool>) {
     let _ = shutdown.wait_for(|stopping| *stopping).await;
 }
 

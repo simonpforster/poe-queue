@@ -1,0 +1,8 @@
+{%- import "partials/item_icon.html" as icons -%}
+{%- if !rows.is_empty() -%}
+<ol class="ov ov-{{ layout }}">
+{%- for r in rows %}
+<li class="ov-item">{% call icons::icon(r.icon_url, r.fallback_icon) %}{% endcall %}<span class="ov-text"><span class="ov-name">{{ r.name }}</span>{% if let Some(p) = r.price %}<span class="ov-price">{{ p }} <img src="{{ divine_icon }}" alt="divine" width="28" height="28"></span>{% endif %}</span></li>
+{%- endfor %}
+</ol>
+{%- endif -%}

@@ -22,6 +22,14 @@
     <label><input type="checkbox" name="show_prices" value="on"{% if ov.state.settings.show_prices %} checked{% endif %}> Show prices (in divine)</label>
     <button type="submit" class="btn btn-sm">Save</button>
   </form>
+  {% if let Some(pv) = ov.preview %}
+  <div class="form-group">
+    <p><strong>Preview</strong></p>
+    <style>{% include "partials/overlay_style.html" %}</style>
+    <div class="ov-backdrop">{{ pv.html|safe }}{% if pv.empty %}<p class="ov-empty">Nothing is queued, so the overlay shows nothing.</p>{% endif %}</div>
+    <p class="dim small">Your queue as the overlay shows it now, on a dark backdrop so you can tell it is see-through. Reload to refresh it.</p>
+  </div>
+  {% endif %}
   {% if ov.state.enabled %}
   <div class="row">
     <form method="post" action="/groups/{{ id }}/overlay/regenerate" data-confirm="Replace the link? The old one stops working.">

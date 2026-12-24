@@ -87,6 +87,13 @@ Path of Exile 2 players — especially those playing in groups or guilds — nee
 - Auto-reconnect with exponential backoff
 - Events: queue updates, staging updates, member join/leave, price updates
 
+### F10: Stream Overlay
+
+- A page at `/overlay/<token>` for OBS or Streamlabs, opened by the group's secret overlay token alone (owner-managed, works for private groups)
+- Shows the next queued items in queue order, up to a depth of 1 to 10, with icon, name and optionally the price in divine; horizontal or vertical
+- Updates over the real-time socket; a regenerated or disabled link stops showing data immediately
+- The token never appears in logs
+
 ### F7: Audit Log
 
 - Append-only log of all actions within a group
@@ -227,7 +234,7 @@ Follow-ups after Phase 6, roughly in priority order.
 - [x] **Every entry has an image, and keeps it.** Entries store the last image a lookup found, custom names borrow a matching catalogue item's, and anything else shows a category icon or a placeholder (see ADR 0013).
 - [x] ~~**A queue for trade site requests.**~~ Superseded: poe-queue sends the trade site no request now (ADR 0018).
 - [x] **Price history of trade searches** (ADR 0016, superseded by ADR 0018). The entry card charts the tracker's history of the search .
-- [x] **Stream overlay settings** (ADR 0021, part 1). The owner turns on a secret overlay link in group settings (shown once, only its hash stored), and sets depth, layout and prices. The overlay page itself follows.
+- [x] **Stream overlay** (ADR 0021). The owner turns on a secret overlay link in group settings (shown once, only its hash stored), and sets depth, layout and prices, with a preview. `/overlay/<token>` is a transparent page for an OBS or Streamlabs browser source that shows the next queued items and updates live; replacing the link closes it at once.
 - [x] **Prices from poe-trade-tracker.** Trade links and 21/20 gems are priced, charted and named by the tracker; gem kinds come from poe2db (see ADR 0018, ADR 0019).
 - [x] **UI refresh.** Staging and purchased fold into rails, phone tabs and a sticky bar, items are added from a search in the top bar, and the group menu opens in a drawer (#82, #84).
 - [x] **Configurable register rate limit.** `REGISTER_LIMIT` sets the registrations allowed per address in an hour (default 10; see ADR 0009, #83).

@@ -16,6 +16,7 @@ use super::items;
 use super::live;
 use super::middleware::{auth_optional, auth_required};
 use super::origin::reject_cross_origin;
+use super::overlay;
 use super::pages;
 use super::price_chart;
 use super::queue;
@@ -56,6 +57,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/items/gem-craft", get(crafting::gem::gem_craft))
         .route("/invite/{code}", get(invite::view_invite))
         .layer(middleware::from_fn(auth_optional));
+
+    // Opened by the token in the path alone, so no session (ADR 0021).
+    let overlay = Router::new()
+        .route("/overlay/{token}", get(overlay::overlay_page))
+        .route("/overlay/{token}/live", get(overlay::overlay_socket))
+        .layer(middleware::from_fn(overlay::overlay_headers));
 
     let protected = Router::new()
         .route("/dashboard", get(pages::dashboard_page))
@@ -104,6 +111,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .merge(public)
         .merge(optional_auth)
+        .merge(overlay)
         .merge(protected)
         .route("/static/{file}", get(assets::serve))
         .fallback(not_found)
@@ -113,6 +121,15 @@ pub fn build_router(state: AppState) -> Router {
         .layer(middleware::from_fn(reject_cross_origin))
         .layer(middleware::from_fn(error_pages))
         .layer(CompressionLayer::new())
-        .layer(TraceLayer::new_for_http())
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|req: &axum::extract::Request| {
+                tracing::debug_span!(
+                    "request",
+                    method = %req.method(),
+                    uri = %overlay::log_uri(req.uri()),
+                    version = ?req.version(),
+                )
+            }),
+        )
         .with_state(state)
 }

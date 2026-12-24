@@ -312,7 +312,17 @@ impl TestApp {
         user: Option<&User>,
         origin: Option<&str>,
     ) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
-        let mut req = format!("ws://{}/groups/{group}/ws", self.addr)
+        self.connect_ws_at(&format!("/groups/{group}/ws"), user, origin)
+            .await
+    }
+
+    pub async fn connect_ws_at(
+        &self,
+        path: &str,
+        user: Option<&User>,
+        origin: Option<&str>,
+    ) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
+        let mut req = format!("ws://{}{path}", self.addr)
             .into_client_request()
             .unwrap();
         if let Some(u) = user {

@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use sqlx::{AssertSqlSafe, SqliteConnection, SqlitePool};
 
 use poe_queue_application::port::outbound::RepoError;
-use poe_queue_application::port::outbound::group_repo::GroupRepository;
+use poe_queue_application::port::outbound::group_repo::{GroupRepository, OverlayTarget};
 use poe_queue_domain::group::entity::Group;
 use poe_queue_domain::group::member::Membership;
 use poe_queue_domain::group::overlay::{
@@ -170,17 +170,26 @@ impl GroupRepository for SqliteGroupRepository {
         ).await
     }
 
-    async fn find_by_overlay_token(
+    async fn overlay_by_token(
         &self,
         hash: &OverlayTokenHash,
-    ) -> Result<Option<Group>, RepoError> {
-        self.find_one(
-            "SELECT id, name, invite_code, visibility, league, overlay_token_hash, overlay_depth,
-                    overlay_layout, overlay_show_prices, created_at
+    ) -> Result<Option<OverlayTarget>, RepoError> {
+        let row = sqlx::query_as::<_, OverlayRow>(
+            "SELECT id, league, overlay_depth, overlay_layout, overlay_show_prices
              FROM groups WHERE overlay_token_hash = ?",
-            hash.as_str(),
         )
+        .bind(hash.as_str())
+        .fetch_optional(&self.pool)
         .await
+        .map_err(|e| db_err(&e))?;
+        row.map(|r| {
+            Ok(OverlayTarget {
+                group_id: GroupId::from_uuid(parse_uuid(&r.id)?),
+                league: league_of(&r.league)?,
+                settings: settings_of(r.overlay_depth, &r.overlay_layout, r.overlay_show_prices),
+            })
+        })
+        .transpose()
     }
 
     async fn list_for_user(&self, user_id: &UserId) -> Result<Vec<Group>, RepoError> {
@@ -240,25 +249,24 @@ struct GroupRow {
     created_at: String,
 }
 
+#[derive(sqlx::FromRow)]
+struct OverlayRow {
+    id: String,
+    league: String,
+    overlay_depth: i64,
+    overlay_layout: String,
+    overlay_show_prices: bool,
+}
+
 /// Stored values outside what the form allows are read back as the nearest
 /// valid one, so a bad row can't stop its group from loading.
 fn overlay_of(row: &GroupRow) -> Overlay {
-    let depth = u8::try_from(
-        row.overlay_depth
-            .clamp(i64::from(MIN_OVERLAY_DEPTH), i64::from(MAX_OVERLAY_DEPTH)),
-    )
-    .unwrap_or(DEFAULT_OVERLAY_DEPTH);
-    let depth = OverlayDepth::new(depth).unwrap_or_default();
-    let layout = row
-        .overlay_layout
-        .parse()
-        .unwrap_or(OverlayLayout::Horizontal);
     Overlay {
-        settings: OverlaySettings {
-            depth,
-            layout,
-            show_prices: row.overlay_show_prices,
-        },
+        settings: settings_of(
+            row.overlay_depth,
+            &row.overlay_layout,
+            row.overlay_show_prices,
+        ),
         token_hash: row
             .overlay_token_hash
             .clone()
@@ -269,6 +277,17 @@ fn overlay_of(row: &GroupRow) -> Overlay {
 /// Groups from before leagues have '' until the default league is known and
 /// assigned to them (see `ItemUseCase::prepare_leagues`). Until then they
 /// show as Standard.
+fn settings_of(depth: i64, layout: &str, show_prices: bool) -> OverlaySettings {
+    let depth =
+        u8::try_from(depth.clamp(i64::from(MIN_OVERLAY_DEPTH), i64::from(MAX_OVERLAY_DEPTH)))
+            .unwrap_or(DEFAULT_OVERLAY_DEPTH);
+    OverlaySettings {
+        depth: OverlayDepth::new(depth).unwrap_or_default(),
+        layout: layout.parse().unwrap_or(OverlayLayout::Horizontal),
+        show_prices,
+    }
+}
+
 fn league_of(name: &str) -> Result<League, RepoError> {
     if name.is_empty() {
         return Ok(League::standard());

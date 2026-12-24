@@ -61,6 +61,8 @@ pub struct OverlayState {
 #[derive(Debug, Clone)]
 pub struct OverlayView {
     pub group_id: GroupId,
+    /// The league the overlay's prices are in.
+    pub league: League,
     pub settings: OverlaySettings,
 }
 

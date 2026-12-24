@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Queue overlay</title>
+<style>
+html,body{margin:0;padding:0;background:transparent;overflow:hidden}
+body{padding:8px}
+{% include "partials/overlay_style.html" %}
+</style>
+</head>
+<body>
+<main id="overlay">{{ items|safe }}</main>
+<script src="{{ crate::inbound::http::assets::url("overlay.js") }}" defer></script>
+</body>
+</html>
