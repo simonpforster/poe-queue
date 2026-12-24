@@ -108,8 +108,8 @@ pub struct Pricing {
     /// poe2db, whose list of spirit gems says which gems are cut from an
     /// Uncut Spirit Gem (ADR 0019).
     pub poe2db_url: String,
-    /// `RePoE`, which names the gems; `None` (`REPOE_URL=off`) leaves that to
-    /// the tracker (ADR 0019).
+    /// `RePoE`, which names the gems; `None` (`REPOE_URL=off`) leaves gem names
+    /// unavailable (ADR 0019).
     pub repoe_url: Option<String>,
     /// `None` uses the current softcore league reported by `PoE2` Scout.
     pub league: Option<League>,

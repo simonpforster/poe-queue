@@ -148,26 +148,6 @@ impl TrackedItem {
     }
 }
 
-/// One entry of the trade site's list of item types or gems.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ItemTypeEntry {
-    /// The base type, or the gem's name.
-    pub base_type: String,
-    pub name: Option<String>,
-}
-
-/// The tracker's answer for its list of item types.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ItemTypes {
-    /// Unchanged since the version the caller sent.
-    NotModified,
-    Listed {
-        /// To send back as `If-None-Match`.
-        etag: Option<String>,
-        entries: Vec<ItemTypeEntry>,
-    },
-}
-
 /// A search's newest snapshot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackedPrice {
@@ -307,16 +287,6 @@ pub trait PriceTracker: Send + Sync {
         &self,
         queries: &[TrackerQuery],
     ) -> Result<Vec<BatchOutcome>, TrackerError>;
-
-    /// The trade site's items of one category (`gem`) for a realm, as the
-    /// tracker keeps them. `if_none_match` is the `etag` of an earlier answer.
-    /// [`TrackerError::Unavailable`] until the tracker's first fetch is done.
-    async fn item_types(
-        &self,
-        realm: Realm,
-        category: &str,
-        if_none_match: Option<&str>,
-    ) -> Result<ItemTypes, TrackerError>;
 
     /// The newest price of up to 100 searches at once. Not a view.
     async fn latest_many(

@@ -1,9 +1,10 @@
 // A stand-in for the PoE2 Scout API, so browser tests don't depend on the live
 // service: a few leagues and a fixed catalogue.
-// It also stands in for poe-trade-tracker (ADR 0018), gem names and item
-// details included: a link is registered by its search id, which
-// holds the query, and priced from the listings in LINKS; a 21/20 gem is
-// registered by its query and priced from the listings in TRADE.
+// It also stands in for RePoE, which names the gems (ADR 0019), and for
+// poe-trade-tracker (ADR 0018), item details included: a link is registered
+// by its search id, which holds the query, and priced from the listings in
+// LINKS; a 21/20 gem is registered by its query and priced from the listings
+// in TRADE.
 // Items and listings carry icons on the game's image server, as real ones do;
 // the browser tests answer those image requests themselves (item-images.js).
 const crypto = require("crypto");
@@ -76,7 +77,6 @@ const cheapestLink = (type) => ({
   name: null, type_line: type, base_type: type, rarity: "normal", icon: null,
   ...(LINK_ITEMS[type] ?? {}),
 });
-const itemTypesEtag = 'W/"e2e-gem-names"';
 
 /** The tracker's answer for a gem's query: the median of its 5 cheapest listings, in exalted. */
 function gemPrice(query) {
@@ -164,14 +164,18 @@ http
       res.writeHead(200, { "content-type": "text/html" });
       return res.end(names.map((n) => `<a class="gemitem" href="/us/x">${n}</a>`).join(""));
     }
-    if (url === "/api/v1/item-types") {
-      if (req.headers["if-none-match"] === itemTypesEtag) {
-        res.writeHead(304, { etag: itemTypesEtag });
-        return res.end();
-      }
-      res.writeHead(200, { "content-type": "application/json", etag: itemTypesEtag });
-      const entries = Object.keys(TRADE).map((base_type) => ({ base_type, name: null }));
-      return res.end(JSON.stringify({ realm: "poe2", categories: [{ id: "gem", label: "Gems", entries }] }));
+    // RePoE's version and gem list, padded past the 500 names the app takes for a real list.
+    if (url === "/repoe/version.txt") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      return res.end("1.0.0");
+    }
+    if (url === "/repoe/skill_gems.min.json") {
+      const names = [...Object.keys(TRADE), ...Array.from({ length: 600 }, (_, n) => `Filler Gem ${n}`)];
+      const gems = Object.fromEntries(
+        names.map((display_name) => [display_name, { base_item: { display_name, release_state: "released" } }]),
+      );
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify(gems));
     }
     // Registers a link or a query as the tracker does, answering its id.
     const register = (asked) => {

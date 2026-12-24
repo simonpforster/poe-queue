@@ -40,7 +40,7 @@ use crate::config::AppConfig;
 use crate::inbound::http::middleware::security_headers;
 use crate::inbound::http::rate_limit::AuthLimits;
 use crate::inbound::http::router::build_router;
-use crate::outbound::gem_names::{GemNames, TrackerGemNames};
+use crate::outbound::gem_names::GemNames;
 use crate::outbound::persistence::audit_repo::SqliteAuditRepository;
 use crate::outbound::persistence::gem_kind_repo::SqliteGemKindRepository;
 use crate::outbound::persistence::group_repo::SqliteGroupRepository;
@@ -274,14 +274,15 @@ async fn tracked(
         out.links.clone(),
         pacing.clone(),
     ));
-    let tracker_names = TrackerGemNames::new(tracker.clone(), &config.trade.url);
-    let names: Arc<dyn GemSearches> = match &config.pricing.repoe_url {
-        Some(url) => Arc::new(GemNames::new(
-            RepoeGemNames::new(url, Some(pool.clone())).await?,
-            tracker_names,
-        )),
-        None => Arc::new(tracker_names),
+    let repoe = match &config.pricing.repoe_url {
+        Some(url) => Some(RepoeGemNames::new(url, Some(pool.clone())).await?),
+        None => None,
     };
+    // Starts the first load now, so no visitor's lookup has to.
+    if let Some(repoe) = &repoe {
+        drop(repoe.list());
+    }
+    let names: Arc<dyn GemSearches> = Arc::new(GemNames::new(repoe, &config.trade.url));
     let gems = Arc::new(TrackedGemPrices::new(
         tracker.clone(),
         searches.clone(),

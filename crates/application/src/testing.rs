@@ -32,8 +32,8 @@ use crate::port::outbound::pricing::{
 use crate::port::outbound::queue_repo::QueueRepository;
 use crate::port::outbound::tracked_search_repo::{SearchKey, SearchKind, TrackedSearchRepository};
 use crate::port::outbound::tracker::{
-    BatchOutcome, ClientKey, History, ItemTypes, LatestPrices, PriceTracker, PriceUnit, Realm,
-    Resolution, TrackedSearch, TrackerError, TrackerId, TrackerQuery, TrackerStatus, ViewReport,
+    BatchOutcome, ClientKey, History, LatestPrices, PriceTracker, PriceUnit, Resolution,
+    TrackedSearch, TrackerError, TrackerId, TrackerQuery, TrackerStatus, ViewReport,
 };
 use crate::port::outbound::user_repo::UserRepository;
 
@@ -626,10 +626,6 @@ pub struct FakeTracker {
     pub no_batch: std::sync::atomic::AtomicBool,
     /// Answers every batch with this error.
     pub batch_error: Mutex<Option<TrackerError>>,
-    /// What `item_types` answers; `None` is "not ready".
-    pub item_types: Mutex<Option<Result<ItemTypes, TrackerError>>>,
-    /// The `If-None-Match` of each `item_types` call.
-    pub item_type_calls: Mutex<Vec<Option<String>>>,
 }
 
 #[async_trait]
@@ -663,22 +659,6 @@ impl PriceTracker for FakeTracker {
             .get(link)
             .cloned()
             .unwrap_or(Err(TrackerError::Unavailable("down".into())))
-    }
-    async fn item_types(
-        &self,
-        _: Realm,
-        _: &str,
-        if_none_match: Option<&str>,
-    ) -> Result<ItemTypes, TrackerError> {
-        self.item_type_calls
-            .lock()
-            .unwrap()
-            .push(if_none_match.map(ToString::to_string));
-        self.item_types
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or(Err(TrackerError::Unavailable("not ready".into())))
     }
     async fn register_batch(
         &self,

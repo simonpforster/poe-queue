@@ -102,7 +102,9 @@ async fn price_check_compares_crafting_with_buying() {
         "registered once"
     );
     assert_eq!(
-        stack.name_requests.lock().unwrap().len(),
+        stack
+            .repoe_requests
+            .load(std::sync::atomic::Ordering::SeqCst),
         1,
         "the names are loaded once"
     );

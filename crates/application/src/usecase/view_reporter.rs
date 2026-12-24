@@ -286,8 +286,8 @@ mod tests {
     use super::*;
     use crate::port::outbound::RepoError;
     use crate::port::outbound::tracker::{
-        BatchOutcome, History, ItemTypes, LatestPrices, PriceUnit, Realm, Resolution,
-        TrackedSearch, TrackerError, TrackerQuery, TrackerStatus,
+        BatchOutcome, History, LatestPrices, PriceUnit, Resolution, TrackedSearch, TrackerError,
+        TrackerQuery, TrackerStatus,
     };
     use async_trait::async_trait;
     use poe_queue_domain::time::{Timestamp, from_unix_seconds};
@@ -312,14 +312,6 @@ mod tests {
             _: &TrackerQuery,
             _: Option<&ClientKey>,
         ) -> Result<TrackedSearch, TrackerError> {
-            unreachable!()
-        }
-        async fn item_types(
-            &self,
-            _: Realm,
-            _: &str,
-            _: Option<&str>,
-        ) -> Result<ItemTypes, TrackerError> {
             unreachable!()
         }
         async fn register_batch(

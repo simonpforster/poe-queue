@@ -60,7 +60,7 @@ fn problem_text(problem: TradeProblem, target: &str) -> String {
             "The price service answered in a way this version can't read: no price.".to_string()
         }
         TradeProblem::NamesUnavailable => {
-            "Gem names unavailable: the trade site's list of gems didn't load; try again later."
+            "Gem names unavailable: the list of gem names isn't loaded; try again later."
                 .to_string()
         }
     }
