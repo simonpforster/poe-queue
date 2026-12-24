@@ -3,7 +3,6 @@ pub mod gem_kind_repo;
 pub mod group_repo;
 pub mod item_repo;
 pub mod league_repo;
-pub mod price_history_repo;
 pub mod queue_repo;
 pub mod tracked_search_repo;
 pub mod user_repo;

@@ -4,15 +4,6 @@ use poe_queue_domain::item::category::ItemCategory;
 use poe_queue_domain::league::League;
 use poe_queue_domain::trade::TradeSearchLink;
 
-/// One listing's asking price, in the currency the seller chose.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TradeListing {
-    pub amount: f64,
-    /// The trade site's currency id, e.g. `divine`, `exalted` or `chaos`;
-    /// the same ids as the price catalogue's `api_id`.
-    pub currency: String,
-}
-
 #[derive(Debug, Clone, thiserror::Error, PartialEq)]
 pub enum TradeError {
     #[error("gem names unavailable: {0}")]

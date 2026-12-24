@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Builds on ADR 0011 (trade site as a price source) and ADR 0012 (trade link prices). Replaces the client's global minimum interval.
+Superseded by ADR 0018: poe-queue sends the trade site no request, so there is no queue for it; the tracker keeps to the site's limits. Builds on ADR 0011 (trade site as a price source) and ADR 0012 (trade link prices). Replaces the client's global minimum interval.
 
 ## Context
 

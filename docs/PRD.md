@@ -62,7 +62,7 @@ Path of Exile 2 players — especially those playing in groups or guilds — nee
   - Item reference (icon, name, price)
   - An image, always: the item's own, else the last one found, else an icon for its category, else a placeholder ([ADR 0013](adr/0013-durable-entry-images.md))
   - Custom name (for rares — user enters their own name)
-  - Optional trade link (URL to trade site listing); a trade2 search link prices the entry at the median of its 5 cheapest instant buyout listings ([ADR 0012](adr/0012-trade-link-prices.md))
+  - Optional trade link (URL to trade site listing); a trade2 search link prices the entry at the median of its 5 cheapest instant buyout listings, as the price tracker reads it ([ADR 0012](adr/0012-trade-link-prices.md), [ADR 0018](adr/0018-price-from-trade-tracker.md))
   - Optional notes
   - Position (integer, contiguous)
   - Status: Queued or Purchased
@@ -142,7 +142,8 @@ See [ADR 0003](adr/0003-poe-data-sources.md) for details. Summary:
 
 - **PoE2 Scout** (`api.poe2scout.com`) — primary pricing API, no auth, 2 req/s
 - **poe.ninja** — complement for broader item coverage and icon URLs
-- **Official trade site** — 21/20 gem listings and entries' trade-link searches, searched on demand and cached for 15 minutes within its strict rate limits ([ADR 0011](adr/0011-gem-craft-vs-buy.md))
+- **poe-trade-tracker** — prices, price history, names and images of trade searches (21/20 gems and entries' trade links); poe-queue sends the official trade site no request ([ADR 0018](adr/0018-price-from-trade-tracker.md))
+- **poe2db** — its Spirit Gems page, once a day, says which gems are cut from an Uncut Spirit Gem; [ADR 0019](adr/0019-game-data-sources.md) records every game data source looked at
 - Prices cached in SQLite with staleness tracking
 
 ## Implementation Status
@@ -224,8 +225,9 @@ Follow-ups after Phase 6, roughly in priority order.
 - [x] **Price entries from their trade link.** The median of the 5 cheapest instant buyout listings of the linked search, ahead of the catalogue price; clear notes for bad, expired or empty searches (see ADR 0012).
 - [x] **Item images from trade listings** (issues #25, #26). 21/20 gem entries, the craft-versus-buy panel and trade-linked custom entries show the item's image from their cached trade search; trade-linked entries also name the unique they list (see ADR 0011, ADR 0012).
 - [x] **Every entry has an image, and keeps it.** Entries store the last image a lookup found, custom names borrow a matching catalogue item's, and anything else shows a category icon or a placeholder (see ADR 0013).
-- [x] **A queue for trade site requests.** Every trade request waits in one FIFO queue that follows the site's rate limits and learns them from its responses (see ADR 0015).
-- [x] **Price history of trade searches.** Each pricing of a search is kept as a point, and the entry card charts it (see ADR 0016).
+- [x] **A queue for trade site requests.** Superseded: poe-queue sends the trade site no request now (ADR 0018).
+- [x] **Price history of trade searches.** The entry card charts the tracker's history of the search (see ADR 0016, superseded by ADR 0018).
+- [x] **Prices from poe-trade-tracker.** Trade links and 21/20 gems are priced, charted and named by the tracker; gem kinds come from poe2db (see ADR 0018, ADR 0019).
 - [x] **UI refresh.** Staging and purchased fold into rails, phone tabs and a sticky bar, items are added from a search in the top bar, and the group menu opens in a drawer (#82, #84).
 - [x] **Configurable register rate limit.** `REGISTER_LIMIT` sets the registrations allowed per address in an hour (default 10; see ADR 0009, #83).
 - [ ] **Crystallised Corruption as a second 21/20 method.** Corrupt a 20/20 (or 20/23) five-socket gem once, then corrupt it again with Crystallised Corruption. Needs its odds of +1 level and what failure costs before it can be modelled (ADR 0011).

@@ -3,16 +3,8 @@
 
 mod support;
 
-use std::time::{Duration, Instant};
-
-use poe_queue_adapter::outbound::persistence::price_history_repo::SqlitePriceHistoryRepository;
-use poe_queue_application::port::outbound::price_history_repo::{
-    PriceHistoryRepository, PricePoint, SeriesKey,
-};
-use poe_queue_application::port::outbound::trade_link_price_repo::LinkSearchOutcome;
-use poe_queue_domain::time::{Duration as TimeDelta, now};
-use poe_queue_domain::trade::TradeSearchLink;
 use reqwest::StatusCode;
+use std::time::{Duration, Instant};
 use support::tracker::{StubTracker, bucket};
 use support::{TestApp, User, Via, spawn_with};
 
@@ -120,26 +112,6 @@ fn history_url(s: &Setup, entry: &str) -> String {
     format!("/groups/{}/entries/{entry}/history", s.group)
 }
 
-/// Prices the trade site once stored, to prove they stay unseen.
-async fn seed_old_points(s: &Setup) {
-    let repo = SqlitePriceHistoryRepository::new(s.app.db.clone());
-    let link = TradeSearchLink::parse(LINK).unwrap();
-    for hours in [60, 30, 10, 1] {
-        repo.record(&PricePoint {
-            series: SeriesKey::trade_link(&link),
-            recorded_at: now() - TimeDelta::hours(hours),
-            outcome: LinkSearchOutcome::Priced,
-            median_exalted: Some(777.0),
-            cheapest_exalted: Some(777.0),
-            total: 9,
-            divine_exalted: Some(300.0),
-            asks: Vec::new(),
-        })
-        .await
-        .unwrap();
-    }
-}
-
 #[tokio::test]
 async fn the_card_links_to_the_history_and_its_chart_comes_from_the_tracker() {
     let s = setup().await;
@@ -194,31 +166,6 @@ async fn a_price_worth_a_divine_is_charted_in_divine() {
         .page(&history_url(&s, &s.linked), Some(&s.alice))
         .await;
     assert!(page.contains("Median (div)"), "{page}");
-}
-
-#[tokio::test]
-async fn old_points_the_trade_site_stored_are_never_shown() {
-    let s = setup().await;
-    seed_old_points(&s).await;
-    // The tracker has no history yet.
-    let html = s.app.page(&chart_url(&s, &s.linked), Some(&s.alice)).await;
-    assert!(html.contains("No price history yet"), "{html}");
-    assert!(!html.contains("<svg") && !html.contains("777"), "{html}");
-    let page = s
-        .app
-        .page(&history_url(&s, &s.linked), Some(&s.alice))
-        .await;
-    assert!(!page.contains("777"), "{page}");
-}
-
-#[tokio::test]
-async fn once_the_tracker_has_history_only_that_is_drawn() {
-    let s = setup().await;
-    seed_old_points(&s).await;
-    give_history(&s);
-    let html = s.app.page(&chart_url(&s, &s.linked), Some(&s.alice)).await;
-    assert!(html.contains("100 to 180"), "{html}");
-    assert!(!html.contains("777"), "{html}");
 }
 
 #[tokio::test]
