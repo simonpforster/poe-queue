@@ -165,6 +165,22 @@ pub enum PurchasedShown {
     All,
 }
 
+/// One line of the stream overlay: what shows, and nothing more (no names of
+/// who added it, no notes or links).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OverlayEntry {
+    pub name: String,
+    pub icon_url: String,
+    pub category: Option<ItemCategory>,
+    /// Worth in Divine Orbs; `None` when nothing prices the entry or the
+    /// divine rate is unknown.
+    pub divine: Option<f64>,
+    /// The value is an expected craft cost, not a market price.
+    pub estimated: bool,
+    /// Not shown: lets the overlay keep the entry's search alive.
+    pub trade_link: Option<String>,
+}
+
 /// What a viewer may do in a group, without loading its queue.
 #[derive(Debug, Clone)]
 pub struct BoardAccess {
@@ -187,6 +203,15 @@ pub trait QueryQueue: Send + Sync {
         group_id: &GroupId,
         viewer: Option<&UserId>,
     ) -> Result<BoardAccess, QueueServiceError>;
+    /// The first `depth` queued entries in queue order, priced in `league`,
+    /// for the stream overlay. Does no access check: the caller holds the
+    /// overlay token, or is a member previewing it.
+    async fn overlay_entries(
+        &self,
+        group_id: &GroupId,
+        league: &League,
+        depth: usize,
+    ) -> Result<Vec<OverlayEntry>, QueueServiceError>;
     /// One entry a member may edit, as the board shows it.
     async fn editable_entry(
         &self,

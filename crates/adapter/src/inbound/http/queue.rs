@@ -33,6 +33,7 @@ use super::crafting::gem::{GemCraftNote, spawn_lookup};
 use super::error::{AppError, group_error_status};
 use super::item_icons::icon_ref;
 use super::items::{PriceTag, catalogue_icon_ref, exact_price, format_price};
+use super::overlay;
 use super::pages::{GroupPage, OverlayFragment, OverlayPanel, render_template};
 use crate::state::AppState;
 
@@ -347,6 +348,10 @@ pub async fn render_group_page(
             .overlay_link
             .map(|token| format!("{}/overlay/{token}", state.invite_base));
         panel.open = errors.overlay_open || panel.link.is_some();
+        if panel.open {
+            let settings = panel.state.settings;
+            panel.preview = overlay::preview(state, group_id, &page.league, settings).await;
+        }
     }
     if page.is_owner {
         page.leagues = state.leagues.selectable().await;
@@ -368,8 +373,8 @@ pub async fn overlay_settings(
     Path(id): Path<Uuid>,
 ) -> Response {
     let group_id = GroupId::from_uuid(id);
-    let overlay = match state.groups.view(&group_id, Some(&user.user_id)).await {
-        Ok(view) => view.overlay,
+    let (overlay, league) = match state.groups.view(&group_id, Some(&user.user_id)).await {
+        Ok(view) => (view.overlay, view.league),
         Err(e) => return AppError::from(e).into_response(),
     };
     if overlay.is_none() {
@@ -390,9 +395,14 @@ pub async fn overlay_settings(
         )
         .await;
     }
+    let mut panel = overlay.map(OverlayPanel::new);
+    if let Some(panel) = &mut panel {
+        let settings = panel.state.settings;
+        panel.preview = overlay::preview(&state, &group_id, &league, settings).await;
+    }
     render_template(&OverlayFragment {
         id: id.to_string(),
-        overlay: overlay.map(OverlayPanel::new),
+        overlay: panel,
     })
 }
 

@@ -31,6 +31,7 @@ const SOURCES: &[(&str, &str, &str)] = &[
     source!("dragula.min.js", JS),
     source!("ws.js", JS),
     source!("app.js", JS),
+    source!("overlay.js", JS),
 ];
 
 struct Asset {

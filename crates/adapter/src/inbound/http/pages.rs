@@ -251,6 +251,13 @@ pub struct OverlayPanel {
     pub link: Option<String>,
     /// On the page itself, rather than loaded after first paint.
     pub open: bool,
+    /// The overlay as it is now, for the owner to check the settings.
+    pub preview: Option<OverlayPreview>,
+}
+
+pub struct OverlayPreview {
+    pub html: String,
+    pub empty: bool,
 }
 
 impl OverlayPanel {
@@ -260,6 +267,7 @@ impl OverlayPanel {
             state,
             link: None,
             open: false,
+            preview: None,
         }
     }
 }

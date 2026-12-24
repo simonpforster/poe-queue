@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 /// that a browser says came from another site.
 pub async fn reject_cross_origin(req: Request, next: Next) -> Response {
     if !req.method().is_safe() && !is_same_origin_request(req.headers()) {
-        tracing::warn!(method = %req.method(), path = %req.uri().path(), "blocked cross-origin request");
+        tracing::warn!(method = %req.method(), path = %super::overlay::log_uri(req.uri()), "blocked cross-origin request");
         return (StatusCode::FORBIDDEN, "cross-origin request blocked").into_response();
     }
     next.run(req).await

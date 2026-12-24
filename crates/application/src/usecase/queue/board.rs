@@ -17,7 +17,8 @@ use tracing::warn;
 use super::{QueueUseCase, UNKNOWN_ITEM, UNKNOWN_USER};
 use crate::port::inbound::crafting::GemCraftView;
 use crate::port::inbound::queue::{
-    BoardAccess, BoardView, EntryValue, EntryView, PurchasedShown, QueryQueue, QueueServiceError,
+    BoardAccess, BoardView, EntryValue, EntryView, OverlayEntry, PurchasedShown, QueryQueue,
+    QueueServiceError, ValueSource,
 };
 use crate::port::inbound::trade_link::TradeLinkPrice;
 use crate::usecase::item::{divine_rate, item_view};
@@ -88,6 +89,17 @@ impl QueueUseCase {
         league: &League,
         entries: &[&QueueItem],
     ) -> Result<(Vec<EntryView>, Option<f64>), QueueServiceError> {
+        self.views_with(league, entries, true).await
+    }
+
+    /// `names` off skips reading who added each entry, which shows as
+    /// "unknown user"; for views that never show it.
+    async fn views_with(
+        &self,
+        league: &League,
+        entries: &[&QueueItem],
+        names: bool,
+    ) -> Result<(Vec<EntryView>, Option<f64>), QueueServiceError> {
         let item_ids: Vec<PoeItemId> = entries
             .iter()
             .filter_map(|e| e.poe_item_id().cloned())
@@ -97,7 +109,11 @@ impl QueueUseCase {
         } else {
             self.items.find_by_ids(league, &item_ids).await?
         };
-        let mut user_ids: Vec<UserId> = entries.iter().map(|e| e.added_by().clone()).collect();
+        let mut user_ids: Vec<UserId> = entries
+            .iter()
+            .filter(|_| names)
+            .map(|e| e.added_by().clone())
+            .collect();
         user_ids.sort_by_key(|id| *id.as_uuid());
         user_ids.dedup();
         let names = if user_ids.is_empty() {
@@ -262,6 +278,29 @@ impl QueryQueue for QueueUseCase {
             league: group.league().clone(),
             can_modify: access.can_modify(),
         })
+    }
+
+    async fn overlay_entries(
+        &self,
+        group_id: &GroupId,
+        league: &League,
+        depth: usize,
+    ) -> Result<Vec<OverlayEntry>, QueueServiceError> {
+        let queue = GroupQueue::load(group_id.clone(), self.queues.load(group_id).await?);
+        let queued = queue.queued();
+        let first = &queued[..depth.min(queued.len())];
+        let (views, _) = self.views_with(league, first, false).await?;
+        Ok(views
+            .into_iter()
+            .map(|e| OverlayEntry {
+                name: e.display_name,
+                icon_url: e.icon_url,
+                category: e.category,
+                divine: e.value.and_then(|v| v.divine),
+                trade_link: e.trade_link,
+                estimated: e.value.is_some_and(|v| v.source == ValueSource::Craft),
+            })
+            .collect())
     }
 
     async fn editable_entry(

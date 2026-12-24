@@ -52,11 +52,10 @@ pub async fn security_headers(State(hsts): State<bool>, req: Request, next: Next
     );
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     // Not no-referrer: browsers would then send `Origin: null` with forms,
-    // which `reject_cross_origin` refuses.
-    headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("strict-origin-when-cross-origin"),
-    );
+    // which `reject_cross_origin` refuses. Overlay responses set their own.
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
     headers.insert(
         header::HeaderName::from_static("permissions-policy"),
         HeaderValue::from_static(PERMISSIONS_POLICY),

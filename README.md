@@ -30,6 +30,10 @@ cargo run
 
 Open http://127.0.0.1:8080 and register an account. The SQLite database is created at `data/poe-queue.db` and migrations run on startup. Prices are fetched from PoE2 Scout in the background shortly after startup, and a catalogue entry's price chart reads its history from there when it opens (ADR 0020); **Price check** in the nav searches them.
 
+### Stream overlay
+
+Group owners can show the next queued items on stream. In the group's settings, open **Stream overlay**, choose how many items, the layout and whether to show prices (in divine), then **Create overlay link** and copy it. It is shown once, so regenerate it if you lose it. In OBS or Streamlabs add a **Browser** source, paste the link as the URL (put your server's address in front if it starts with `/`), and set the size to about 1000 × 200 for a horizontal overlay of three items, or 360 × 700 for a vertical one. Leave "custom CSS" empty: the page is already transparent. Anyone with the link can see your queue's next items, even in a private group; regenerate the link to cut it off. See [ADR 0021](docs/adr/0021-stream-overlay.md).
+
 ### Configuration
 
 Set these as environment variables or in a `.env` file.

@@ -485,3 +485,43 @@ async fn rendering_a_board_costs_the_same_however_many_entries_it_has() {
     eprintln!("board render repository calls: 1 -> {few}, 10 -> {many}");
     assert_eq!(few, many);
 }
+
+#[tokio::test]
+async fn overlay_entries_are_the_first_queued_in_order_priced_in_divine() {
+    let f = fixture().await;
+    let add = |item, name, dest| {
+        let entry = new_entry(item, name, dest);
+        f.uc.add(&f.owner, &f.group, entry)
+    };
+    add(Some(f.hh.clone()), None, Destination::Queue)
+        .await
+        .unwrap();
+    add(None, Some("Doom Visor"), Destination::Queue)
+        .await
+        .unwrap();
+    add(None, Some("Third"), Destination::Queue).await.unwrap();
+    add(None, Some("Maybe"), Destination::Staging)
+        .await
+        .unwrap();
+    let bought = add(None, Some("Bought"), Destination::Queue).await.unwrap();
+    f.uc.mark_purchased(&f.owner, &f.group, &bought)
+        .await
+        .unwrap();
+
+    let league = League::standard();
+    let all = f.uc.overlay_entries(&f.group, &league, 10).await.unwrap();
+    let names: Vec<_> = all.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["Headhunter", "Doom Visor", "Third"]);
+    assert_eq!(
+        all[0].divine,
+        Some(400.0),
+        "120000 exalted at 300 per divine"
+    );
+    assert_eq!(all[1].divine, None, "a custom entry has no price");
+
+    let two = f.uc.overlay_entries(&f.group, &league, 2).await.unwrap();
+    assert_eq!(two.len(), 2);
+    assert!(all.iter().all(|e| !e.estimated));
+    let none = f.uc.overlay_entries(&f.group, &league, 0).await.unwrap();
+    assert_eq!(none, []);
+}

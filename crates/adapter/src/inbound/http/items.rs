@@ -149,39 +149,41 @@ pub(crate) fn exact_price(exalted: f64) -> String {
     }
 }
 
+/// An amount as the board shows it: up to two decimals, no trailing zeros.
+pub(crate) fn short_amount(n: f64) -> String {
+    if n.is_nan() || n < -MOST_SHOWN_EXALTED {
+        return "n/a".to_string();
+    }
+    if n > MOST_SHOWN_EXALTED {
+        return format!(">{MOST_SHOWN_EXALTED}");
+    }
+    if is_tiny(n) {
+        return format!("<{SMALLEST_SHOWN}");
+    }
+    let s = if n >= 100.0 {
+        format!("{n:.0}")
+    } else if n >= 10.0 {
+        format!("{n:.1}")
+    } else {
+        format!("{n:.2}")
+    };
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        s
+    }
+}
+
 /// Show divines once an item is worth at least one, otherwise exalted.
 pub(crate) fn format_price(exalted: f64, divine: Option<f64>) -> PriceTag {
-    fn short(n: f64) -> String {
-        if n.is_nan() || n < -MOST_SHOWN_EXALTED {
-            return "n/a".to_string();
-        }
-        if n > MOST_SHOWN_EXALTED {
-            return format!(">{MOST_SHOWN_EXALTED}");
-        }
-        if is_tiny(n) {
-            return format!("<{SMALLEST_SHOWN}");
-        }
-        let s = if n >= 100.0 {
-            format!("{n:.0}")
-        } else if n >= 10.0 {
-            format!("{n:.1}")
-        } else {
-            format!("{n:.2}")
-        };
-        if s.contains('.') {
-            s.trim_end_matches('0').trim_end_matches('.').to_string()
-        } else {
-            s
-        }
-    }
     match divine {
         // Infinite when the divine rate is close to zero.
         Some(d) if d >= 1.0 && d.is_finite() => PriceTag {
-            amount: short(d),
+            amount: short_amount(d),
             currency: Currency::Divine,
         },
         _ => PriceTag {
-            amount: short(exalted),
+            amount: short_amount(exalted),
             currency: Currency::Exalted,
         },
     }

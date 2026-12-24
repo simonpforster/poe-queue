@@ -24,7 +24,7 @@ use poe_queue_domain::user::value::UserId;
 use crate::port::outbound::RepoError;
 use crate::port::outbound::audit_repo::AuditRepository;
 use crate::port::outbound::gem_kind_repo::GemKindRepository;
-use crate::port::outbound::group_repo::GroupRepository;
+use crate::port::outbound::group_repo::{GroupRepository, OverlayTarget};
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::league_repo::{KnownLeague, LeagueRepository};
 use crate::port::outbound::pricing::{
@@ -328,10 +328,10 @@ impl GroupRepository for MemGroups {
             .find(|g| g.invite_code() == code)
             .cloned())
     }
-    async fn find_by_overlay_token(
+    async fn overlay_by_token(
         &self,
         hash: &OverlayTokenHash,
-    ) -> Result<Option<Group>, RepoError> {
+    ) -> Result<Option<OverlayTarget>, RepoError> {
         self.calls.hit();
         Ok(self
             .groups
@@ -339,7 +339,17 @@ impl GroupRepository for MemGroups {
             .unwrap()
             .values()
             .find(|g| g.overlay_token_hash() == Some(hash))
-            .cloned())
+            .map(|g| OverlayTarget {
+                group_id: g.id().clone(),
+                league: g.league().clone(),
+                owner: g
+                    .members()
+                    .iter()
+                    .find(|m| *m.role() == poe_queue_domain::group::value::Role::Owner)
+                    .map(|m| m.user_id().clone())
+                    .expect("a group has an owner"),
+                settings: *g.overlay_settings(),
+            }))
     }
     async fn list_for_user(&self, user_id: &UserId) -> Result<Vec<Group>, RepoError> {
         self.calls.hit();

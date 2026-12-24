@@ -227,11 +227,13 @@ impl QueryGroups for GroupUseCase {
         let hash = OverlayTokenHash::of(token);
         Ok(self
             .groups
-            .find_by_overlay_token(&hash)
+            .overlay_by_token(&hash)
             .await?
-            .map(|g| OverlayView {
-                group_id: g.id().clone(),
-                settings: *g.overlay_settings(),
+            .map(|t| OverlayView {
+                group_id: t.group_id,
+                league: t.league,
+                owner: t.owner,
+                settings: t.settings,
             }))
     }
 

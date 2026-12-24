@@ -11,6 +11,7 @@ pub mod items;
 pub mod live;
 pub mod middleware;
 pub mod origin;
+pub mod overlay;
 pub mod pages;
 pub mod price_chart;
 pub mod queue;
