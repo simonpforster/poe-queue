@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use poe_queue_domain::audit::value::AuditAction;
 use poe_queue_domain::group::error::GroupError;
+use poe_queue_domain::group::overlay::{OverlaySettings, OverlayToken};
 use poe_queue_domain::group::value::{Access, GroupId, Role, Visibility};
 use poe_queue_domain::league::League;
 use poe_queue_domain::time::Timestamp;
@@ -48,6 +49,21 @@ pub struct AuditView {
     pub created_at: Timestamp,
 }
 
+/// The stream overlay as the owner sees it in settings.
+#[derive(Debug, Clone, Copy)]
+pub struct OverlayState {
+    /// Whether a link exists. The link itself can't be shown again.
+    pub enabled: bool,
+    pub settings: OverlaySettings,
+}
+
+/// What an overlay link leads to.
+#[derive(Debug, Clone)]
+pub struct OverlayView {
+    pub group_id: GroupId,
+    pub settings: OverlaySettings,
+}
+
 #[derive(Debug, Clone)]
 pub struct GroupView {
     pub id: GroupId,
@@ -59,6 +75,8 @@ pub struct GroupView {
     pub members: Vec<MemberView>,
     pub audit: Vec<AuditView>,
     pub access: Access,
+    /// Only present for the owner.
+    pub overlay: Option<OverlayState>,
 }
 
 /// What an invite link shows before joining. Holding the code is enough to
@@ -93,6 +111,12 @@ pub trait QueryGroups: Send + Sync {
         invite_code: &str,
         viewer: Option<&UserId>,
     ) -> Result<InvitePreview, GroupServiceError>;
+    /// The overlay a link token opens, or `None` for an unknown or revoked
+    /// token. Holding the token is the whole credential.
+    async fn overlay_for_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<OverlayView>, GroupServiceError>;
 }
 
 #[async_trait]
@@ -133,6 +157,32 @@ pub trait ManageGroups: Send + Sync {
         actor: &UserId,
         group_id: &GroupId,
         league: &str,
+    ) -> Result<(), GroupServiceError>;
+    /// Owner only. Makes the overlay link; the token comes back once and is
+    /// never stored in the clear.
+    async fn enable_overlay(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+    ) -> Result<OverlayToken, GroupServiceError>;
+    /// Owner only. Replaces the token, which stops the old link working.
+    async fn regenerate_overlay_token(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+    ) -> Result<OverlayToken, GroupServiceError>;
+    /// Owner only. Removes the link.
+    async fn disable_overlay(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+    ) -> Result<(), GroupServiceError>;
+    /// Owner only.
+    async fn set_overlay_settings(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        settings: OverlaySettings,
     ) -> Result<(), GroupServiceError>;
     async fn delete(&self, actor: &UserId, group_id: &GroupId) -> Result<(), GroupServiceError>;
 }

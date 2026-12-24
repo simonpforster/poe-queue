@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use poe_queue_domain::audit::entity::AuditEntry;
 use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
 use poe_queue_domain::group::entity::Group;
+use poe_queue_domain::group::overlay::OverlayTokenHash;
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::entity::{PoeItem, PoeItemRecord};
 use poe_queue_domain::item::icon::ItemIcon;
@@ -320,6 +321,19 @@ impl GroupRepository for MemGroups {
             .unwrap()
             .values()
             .find(|g| g.invite_code() == code)
+            .cloned())
+    }
+    async fn find_by_overlay_token(
+        &self,
+        hash: &OverlayTokenHash,
+    ) -> Result<Option<Group>, RepoError> {
+        self.calls.hit();
+        Ok(self
+            .groups
+            .lock()
+            .unwrap()
+            .values()
+            .find(|g| g.overlay_token_hash() == Some(hash))
             .cloned())
     }
     async fn list_for_user(&self, user_id: &UserId) -> Result<Vec<Group>, RepoError> {

@@ -463,6 +463,31 @@ test("league: new groups start in the current softcore league; the owner switche
   await expect(a.locator("#activity")).toContainText("changed the league");
 });
 
+test("stream overlay: only the owner sees it; creating a link shows it once, with a copy button", async ({ baseURL }) => {
+  await a.goto(groupUrl);
+  await jsReady(a);
+  await openMenu(a);
+  await expect(a.getByRole("heading", { name: "Stream overlay" })).toBeVisible();
+  await expect(b.getByRole("heading", { name: "Stream overlay" })).toHaveCount(0);
+
+  await a.getByRole("button", { name: "Create overlay link" }).click();
+  await jsReady(a);
+  await openMenu(a);
+  const link = a.locator("[data-overlay-link]");
+  await expect(link).toHaveValue(new RegExp(`^${baseURL}/overlay/[0-9a-f]{64}$`));
+  await expect(a.locator("#overlay")).toContainText("shown only this once");
+  const url = await link.inputValue();
+  await a.locator("[data-copy-overlay]").click();
+  await expect(a.locator("[data-copy-overlay]")).toHaveText("Copied");
+  expect(await a.evaluate(() => navigator.clipboard.readText())).toBe(url);
+
+  await a.goto(groupUrl);
+  await jsReady(a);
+  await openMenu(a);
+  await expect(a.locator("[data-overlay-link]")).toHaveCount(0);
+  await expect(a.getByRole("button", { name: "Regenerate link" })).toBeAttached();
+});
+
 test("live: an update waits while the pointer is on a tile", async () => {
   await queueEntry(a, 0).hover();
   await addCustom(b, "Bob's hat", "Stage");

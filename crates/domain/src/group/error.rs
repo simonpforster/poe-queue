@@ -14,4 +14,10 @@ pub enum GroupError {
     InvalidGroupName,
     #[error("you cannot kick yourself")]
     CannotKickSelf,
+    #[error("overlay depth must be 1 to 10")]
+    InvalidOverlayDepth,
+    #[error("the stream overlay link is already on")]
+    OverlayAlreadyEnabled,
+    #[error("the stream overlay link is not on")]
+    OverlayNotEnabled,
 }

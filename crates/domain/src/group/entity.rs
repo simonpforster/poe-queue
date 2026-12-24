@@ -3,6 +3,7 @@ use uuid::Uuid;
 
 use super::error::GroupError;
 use super::member::Membership;
+use super::overlay::{Overlay, OverlaySettings, OverlayToken, OverlayTokenHash};
 use super::value::{Access, GroupId, Role, Visibility};
 use crate::league::League;
 use crate::name::clean_name;
@@ -18,6 +19,7 @@ pub struct Group {
     visibility: Visibility,
     league: League,
     members: Vec<Membership>,
+    overlay: Overlay,
     created_at: Timestamp,
 }
 
@@ -37,6 +39,7 @@ impl Group {
             visibility: Visibility::Private,
             league,
             members: vec![owner],
+            overlay: Overlay::default(),
             created_at: now(),
         })
     }
@@ -58,8 +61,16 @@ impl Group {
             visibility,
             league,
             members,
+            overlay: Overlay::default(),
             created_at,
         }
+    }
+
+    /// Sets the overlay read back from storage.
+    #[must_use]
+    pub fn with_overlay(mut self, overlay: Overlay) -> Self {
+        self.overlay = overlay;
+        self
     }
 
     fn validate_name(name: &str) -> Result<String, GroupError> {
@@ -184,6 +195,60 @@ impl Group {
         Ok(())
     }
 
+    /// Makes an overlay link and returns its token, which is not stored: only
+    /// its hash is. With `replace` an earlier token is replaced, so the old
+    /// link stops working; without it a link that is already on is an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GroupError::NotAMember`] or [`GroupError::InsufficientPermission`]
+    /// when `actor` isn't an owner, [`GroupError::OverlayAlreadyEnabled`] when
+    /// a link exists and `replace` is off, or [`GroupError::OverlayNotEnabled`]
+    /// when there is none and `replace` is on.
+    pub fn issue_overlay_token(
+        &mut self,
+        actor: &UserId,
+        replace: bool,
+    ) -> Result<OverlayToken, GroupError> {
+        self.require_role(actor, Role::can_manage_overlay)?;
+        match (self.overlay.token_hash.is_some(), replace) {
+            (true, false) => return Err(GroupError::OverlayAlreadyEnabled),
+            (false, true) => return Err(GroupError::OverlayNotEnabled),
+            _ => {}
+        }
+        let token = OverlayToken::generate();
+        self.overlay.token_hash = Some(token.hash());
+        Ok(token)
+    }
+
+    /// Removes the overlay link. Returns `true` if there was one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GroupError::NotAMember`] or [`GroupError::InsufficientPermission`]
+    /// when `actor` isn't an owner.
+    pub fn disable_overlay(&mut self, actor: &UserId) -> Result<bool, GroupError> {
+        self.require_role(actor, Role::can_manage_overlay)?;
+        Ok(self.overlay.token_hash.take().is_some())
+    }
+
+    /// Returns `true` if the settings actually changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GroupError::NotAMember`] or [`GroupError::InsufficientPermission`]
+    /// when `actor` isn't an owner.
+    pub fn set_overlay_settings(
+        &mut self,
+        actor: &UserId,
+        settings: OverlaySettings,
+    ) -> Result<bool, GroupError> {
+        self.require_role(actor, Role::can_manage_overlay)?;
+        let changed = self.overlay.settings != settings;
+        self.overlay.settings = settings;
+        Ok(changed)
+    }
+
     /// Checks that `actor` may delete the group.
     ///
     /// # Errors
@@ -255,6 +320,16 @@ impl Group {
     #[must_use]
     pub fn members(&self) -> &[Membership] {
         &self.members
+    }
+
+    #[must_use]
+    pub fn overlay_settings(&self) -> &OverlaySettings {
+        &self.overlay.settings
+    }
+
+    #[must_use]
+    pub fn overlay_token_hash(&self) -> Option<&OverlayTokenHash> {
+        self.overlay.token_hash.as_ref()
     }
 
     #[must_use]
@@ -357,6 +432,47 @@ mod tests {
         g.regenerate_invite_code(&owner).unwrap();
         assert_ne!(old, g.invite_code());
         g.authorize_delete(&owner).unwrap();
+    }
+
+    #[test]
+    fn only_the_owner_manages_the_overlay() {
+        let (mut g, owner, member) = group_with_member();
+        let settings = OverlaySettings {
+            show_prices: false,
+            ..OverlaySettings::default()
+        };
+        assert_eq!(
+            g.issue_overlay_token(&member, false).unwrap_err(),
+            GroupError::InsufficientPermission
+        );
+        assert!(g.disable_overlay(&member).is_err());
+        assert!(g.set_overlay_settings(&member, settings).is_err());
+        assert!(g.overlay_token_hash().is_none());
+
+        assert_eq!(
+            g.issue_overlay_token(&owner, true).unwrap_err(),
+            GroupError::OverlayNotEnabled
+        );
+        let first = g.issue_overlay_token(&owner, false).unwrap();
+        assert_eq!(g.overlay_token_hash(), Some(&first.hash()));
+        assert_eq!(
+            g.issue_overlay_token(&owner, false).unwrap_err(),
+            GroupError::OverlayAlreadyEnabled
+        );
+        let second = g.issue_overlay_token(&owner, true).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(g.overlay_token_hash(), Some(&second.hash()));
+
+        assert!(g.set_overlay_settings(&owner, settings).unwrap());
+        assert!(!g.set_overlay_settings(&owner, settings).unwrap());
+        assert!(g.disable_overlay(&owner).unwrap());
+        assert!(!g.disable_overlay(&owner).unwrap());
+        assert!(g.overlay_token_hash().is_none());
+        assert_eq!(
+            *g.overlay_settings(),
+            settings,
+            "settings outlive the token"
+        );
     }
 
     #[test]

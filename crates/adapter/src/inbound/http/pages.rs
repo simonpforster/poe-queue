@@ -4,9 +4,12 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 
 use poe_queue_application::port::inbound::auth::AuthenticatedUser;
-use poe_queue_application::port::inbound::group::{AuditView, GroupView, MemberView, QueryGroups};
+use poe_queue_application::port::inbound::group::{
+    AuditView, GroupView, MemberView, OverlayState, QueryGroups,
+};
 use poe_queue_application::port::inbound::league::QueryLeagues;
 use poe_queue_domain::audit::value::AuditAction;
+use poe_queue_domain::group::overlay::OverlayLayout;
 use poe_queue_domain::group::value::{Role, Visibility};
 use poe_queue_domain::league::League;
 use poe_queue_domain::time::{to_db_string, to_display_string};
@@ -175,6 +178,8 @@ pub struct GroupPage {
     pub invite_base: String,
     pub can_modify: bool,
     pub is_owner: bool,
+    /// Owner only: the stream overlay's settings.
+    pub overlay: Option<OverlayPanel>,
     pub members: Vec<MemberRow>,
     pub error: Option<String>,
     pub board: BoardRows,
@@ -222,6 +227,7 @@ impl GroupPage {
             is_public: view.visibility == Visibility::Public,
             can_modify: view.access.can_modify(),
             is_owner: view.access.is_owner(),
+            overlay: view.overlay.map(OverlayPanel::new),
             members: member_rows(view.members, self_id.as_ref()),
             name: view.name,
             league: view.league,
@@ -236,6 +242,34 @@ impl GroupPage {
             min_query_len: MIN_QUERY_LEN,
         }
     }
+}
+
+/// The owner's overlay settings card.
+pub struct OverlayPanel {
+    pub state: OverlayState,
+    /// The link made by the request being answered; never stored.
+    pub link: Option<String>,
+    /// On the page itself, rather than loaded after first paint.
+    pub open: bool,
+}
+
+impl OverlayPanel {
+    #[must_use]
+    pub fn new(state: OverlayState) -> Self {
+        Self {
+            state,
+            link: None,
+            open: false,
+        }
+    }
+}
+
+/// The overlay settings card, loaded after first paint.
+#[derive(Template)]
+#[template(path = "partials/overlay.html")]
+pub struct OverlayFragment {
+    pub id: String,
+    pub overlay: Option<OverlayPanel>,
 }
 
 /// Activity entries shown before "Show N older".
@@ -318,6 +352,9 @@ fn audit_label(action: AuditAction) -> &'static str {
         AuditAction::GroupVisibilityChanged => "changed visibility",
         AuditAction::InviteCodeRegenerated => "regenerated the invite code",
         AuditAction::GroupLeagueChanged => "changed the league",
+        AuditAction::OverlayLinkCreated => "made a new stream overlay link",
+        AuditAction::OverlayLinkDisabled => "turned off the stream overlay",
+        AuditAction::OverlaySettingsChanged => "changed the stream overlay settings",
     }
 }
 

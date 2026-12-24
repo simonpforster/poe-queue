@@ -6,6 +6,7 @@ use poe_queue_domain::audit::value::AuditAction;
 use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::group::entity::Group;
 use poe_queue_domain::group::error::GroupError;
+use poe_queue_domain::group::overlay::{OverlaySettings, OverlayToken, OverlayTokenHash};
 use poe_queue_domain::group::value::{GroupId, Visibility};
 use poe_queue_domain::league::League;
 use poe_queue_domain::user::value::UserId;
@@ -15,7 +16,7 @@ use tracing::{info, warn};
 use super::keyed_locks::KeyedLocks;
 use crate::port::inbound::group::{
     AuditView, GroupServiceError, GroupSummary, GroupView, InvitePreview, LeaveOutcome,
-    ManageGroups, MemberView, QueryGroups,
+    ManageGroups, MemberView, OverlayState, OverlayView, QueryGroups,
 };
 use crate::port::inbound::league::QueryLeagues;
 use crate::port::outbound::RepoError;
@@ -96,6 +97,23 @@ impl GroupUseCase {
             .find_by_invite_code(&code)
             .await?
             .ok_or(GroupServiceError::InvalidInviteCode)
+    }
+
+    async fn issue_overlay_token(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        replace: bool,
+    ) -> Result<OverlayToken, GroupServiceError> {
+        let (_guard, mut group) = self.begin(actor, group_id).await?;
+        let token = group.issue_overlay_token(actor, replace)?;
+        self.groups.save(&group).await?;
+        self.record(group_id, actor, AuditAction::OverlayLinkCreated, None)
+            .await;
+        self.events.publish(DomainEvent::GroupSettingsChanged {
+            group_id: group_id.clone(),
+        });
+        Ok(token)
     }
 
     async fn lock(&self, id: &GroupId) -> OwnedMutexGuard<()> {
@@ -202,6 +220,21 @@ impl QueryGroups for GroupUseCase {
         })
     }
 
+    async fn overlay_for_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<OverlayView>, GroupServiceError> {
+        let hash = OverlayTokenHash::of(token);
+        Ok(self
+            .groups
+            .find_by_overlay_token(&hash)
+            .await?
+            .map(|g| OverlayView {
+                group_id: g.id().clone(),
+                settings: *g.overlay_settings(),
+            }))
+    }
+
     async fn view(
         &self,
         group_id: &GroupId,
@@ -268,6 +301,10 @@ impl QueryGroups for GroupUseCase {
             members,
             audit,
             access,
+            overlay: access.is_owner().then(|| OverlayState {
+                enabled: group.overlay_token_hash().is_some(),
+                settings: *group.overlay_settings(),
+            }),
         })
     }
 }
@@ -424,6 +461,57 @@ impl ManageGroups for GroupUseCase {
                 group_id: group_id.clone(),
             });
             info!(group_id = %group_id.as_uuid(), %league, "group league changed");
+        }
+        Ok(())
+    }
+
+    async fn enable_overlay(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+    ) -> Result<OverlayToken, GroupServiceError> {
+        self.issue_overlay_token(actor, group_id, false).await
+    }
+
+    async fn regenerate_overlay_token(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+    ) -> Result<OverlayToken, GroupServiceError> {
+        self.issue_overlay_token(actor, group_id, true).await
+    }
+
+    async fn disable_overlay(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+    ) -> Result<(), GroupServiceError> {
+        let (_guard, mut group) = self.begin(actor, group_id).await?;
+        if group.disable_overlay(actor)? {
+            self.groups.save(&group).await?;
+            self.record(group_id, actor, AuditAction::OverlayLinkDisabled, None)
+                .await;
+            self.events.publish(DomainEvent::GroupSettingsChanged {
+                group_id: group_id.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn set_overlay_settings(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        settings: OverlaySettings,
+    ) -> Result<(), GroupServiceError> {
+        let (_guard, mut group) = self.begin(actor, group_id).await?;
+        if group.set_overlay_settings(actor, settings)? {
+            self.groups.save(&group).await?;
+            self.record(group_id, actor, AuditAction::OverlaySettingsChanged, None)
+                .await;
+            self.events.publish(DomainEvent::GroupSettingsChanged {
+                group_id: group_id.clone(),
+            });
         }
         Ok(())
     }
@@ -702,6 +790,116 @@ mod tests {
             uc.view(&id, Some(&owner)).await,
             Err(GroupServiceError::NotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_manages_the_overlay_and_the_token_opens_it() {
+        use poe_queue_domain::group::overlay::{OverlayDepth, OverlayLayout};
+
+        let (uc, groups, events) = setup();
+        let (owner, member) = (UserId::new(), UserId::new());
+        let id = uc.create(&owner, "Raiders", None).await.unwrap();
+        let code = groups
+            .find_by_id(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .invite_code()
+            .to_string();
+        uc.join(&member, &code).await.unwrap();
+
+        let settings = OverlaySettings {
+            depth: OverlayDepth::new(5).unwrap(),
+            layout: OverlayLayout::Vertical,
+            show_prices: false,
+        };
+        let refused = |r: Result<(), GroupServiceError>| {
+            matches!(
+                r,
+                Err(GroupServiceError::Domain(
+                    GroupError::InsufficientPermission
+                ))
+            )
+        };
+        assert!(matches!(
+            uc.enable_overlay(&member, &id).await,
+            Err(GroupServiceError::Domain(
+                GroupError::InsufficientPermission
+            ))
+        ));
+        assert!(matches!(
+            uc.regenerate_overlay_token(&member, &id).await,
+            Err(GroupServiceError::Domain(
+                GroupError::InsufficientPermission
+            ))
+        ));
+        assert!(refused(uc.disable_overlay(&member, &id).await));
+        assert!(refused(
+            uc.set_overlay_settings(&member, &id, settings).await
+        ));
+        assert!(
+            uc.view(&id, Some(&member)).await.unwrap().overlay.is_none(),
+            "members don't see the overlay section"
+        );
+
+        events.take();
+        let first = uc.enable_overlay(&owner, &id).await.unwrap();
+        assert_eq!(
+            events.take(),
+            [DomainEvent::GroupSettingsChanged {
+                group_id: id.clone()
+            }]
+        );
+        let opened = uc.overlay_for_token(first.as_str()).await.unwrap().unwrap();
+        assert_eq!(opened.group_id, id);
+        assert_eq!(opened.settings, OverlaySettings::default());
+        assert!(
+            matches!(
+                uc.enable_overlay(&owner, &id).await,
+                Err(GroupServiceError::Domain(GroupError::OverlayAlreadyEnabled))
+            ),
+            "a second enable must not cut off the link in use"
+        );
+
+        uc.set_overlay_settings(&owner, &id, settings)
+            .await
+            .unwrap();
+        let state = uc.view(&id, Some(&owner)).await.unwrap().overlay.unwrap();
+        assert!(state.enabled);
+        assert_eq!(state.settings, settings);
+        let opened = uc.overlay_for_token(first.as_str()).await.unwrap().unwrap();
+        assert_eq!(opened.settings, settings);
+
+        let second = uc.regenerate_overlay_token(&owner, &id).await.unwrap();
+        assert!(
+            uc.overlay_for_token(first.as_str())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            uc.overlay_for_token(second.as_str())
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        uc.disable_overlay(&owner, &id).await.unwrap();
+        assert!(
+            uc.overlay_for_token(second.as_str())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            !uc.view(&id, Some(&owner))
+                .await
+                .unwrap()
+                .overlay
+                .unwrap()
+                .enabled
+        );
+        assert!(uc.overlay_for_token("").await.unwrap().is_none());
     }
 
     #[tokio::test]

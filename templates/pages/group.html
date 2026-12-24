@@ -77,6 +77,14 @@
 </div>
 {% endif %}
 
+{#- Loaded after first paint to keep the page small (ADR 0004). -#}
+{% if let Some(ov) = overlay %}{% if ov.open %}{% include "partials/overlay.html" %}{% else %}
+<div class="card" id="overlay" fx-action="/groups/{{ id }}/overlay" fx-trigger="fx:inited" fx-swap="outerHTML">
+  <h2>Stream overlay</h2>
+  <p class="small"><a href="/groups/{{ id }}/overlay">Show settings</a></p>
+</div>
+{% endif %}{% endif %}
+
 {% if can_modify %}
 <form method="post" action="/groups/{{ id }}/leave" class="gap-bottom" data-confirm="Leave this group?">
   <button type="submit" class="btn btn-secondary btn-sm">Leave group</button>

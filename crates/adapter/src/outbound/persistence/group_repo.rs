@@ -7,6 +7,9 @@ use poe_queue_application::port::outbound::RepoError;
 use poe_queue_application::port::outbound::group_repo::GroupRepository;
 use poe_queue_domain::group::entity::Group;
 use poe_queue_domain::group::member::Membership;
+use poe_queue_domain::group::overlay::{
+    Overlay, OverlayDepth, OverlayLayout, OverlaySettings, OverlayTokenHash,
+};
 use poe_queue_domain::group::value::{GroupId, Role, Visibility};
 use poe_queue_domain::league::League;
 use poe_queue_domain::time::to_db_string;
@@ -66,6 +69,7 @@ impl SqliteGroupRepository {
         rows.into_iter()
             .map(|r| {
                 let visibility: Visibility = r.visibility.parse().map_err(RepoError::Database)?;
+                let overlay = overlay_of(&r)?;
                 Ok(Group::reconstitute(
                     GroupId::from_uuid(parse_uuid(&r.id)?),
                     r.name,
@@ -74,7 +78,8 @@ impl SqliteGroupRepository {
                     league_of(&r.league)?,
                     members.remove(&r.id).unwrap_or_default(),
                     parse_db_string(&r.created_at)?,
-                ))
+                )
+                .with_overlay(overlay))
             })
             .collect()
     }
@@ -87,14 +92,19 @@ impl GroupRepository for SqliteGroupRepository {
         let mut tx = self.pool.begin().await.map_err(|e| db_err(&e))?;
 
         sqlx::query(
-            "INSERT INTO groups (id, name, invite_code, visibility, league, created_at)
-             VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO groups (id, name, invite_code, visibility, league, overlay_token_hash,
+                    overlay_depth, overlay_layout, overlay_show_prices, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(group.name())
         .bind(group.invite_code())
         .bind(group.visibility().to_string())
         .bind(group.league().as_str())
+        .bind(group.overlay_token_hash().map(OverlayTokenHash::as_str))
+        .bind(i64::from(group.overlay_settings().depth.get()))
+        .bind(group.overlay_settings().layout.to_string())
+        .bind(group.overlay_settings().show_prices)
         .bind(to_db_string(*group.created_at()))
         .execute(&mut *tx)
         .await
@@ -109,13 +119,19 @@ impl GroupRepository for SqliteGroupRepository {
         let mut tx = self.pool.begin().await.map_err(|e| db_err(&e))?;
 
         let updated = sqlx::query(
-            "UPDATE groups SET name = ?, invite_code = ?, visibility = ?, league = ?
+            "UPDATE groups SET name = ?, invite_code = ?, visibility = ?, league = ?,
+                    overlay_token_hash = ?, overlay_depth = ?, overlay_layout = ?,
+                    overlay_show_prices = ?
              WHERE id = ?",
         )
         .bind(group.name())
         .bind(group.invite_code())
         .bind(group.visibility().to_string())
         .bind(group.league().as_str())
+        .bind(group.overlay_token_hash().map(OverlayTokenHash::as_str))
+        .bind(i64::from(group.overlay_settings().depth.get()))
+        .bind(group.overlay_settings().layout.to_string())
+        .bind(group.overlay_settings().show_prices)
         .bind(&id)
         .execute(&mut *tx)
         .await
@@ -138,7 +154,8 @@ impl GroupRepository for SqliteGroupRepository {
 
     async fn find_by_id(&self, id: &GroupId) -> Result<Option<Group>, RepoError> {
         self.find_one(
-            "SELECT id, name, invite_code, visibility, league, created_at FROM groups WHERE id = ?",
+            "SELECT id, name, invite_code, visibility, league, overlay_token_hash, overlay_depth,
+                    overlay_layout, overlay_show_prices, created_at FROM groups WHERE id = ?",
             &id.as_uuid().to_string(),
         )
         .await
@@ -146,14 +163,29 @@ impl GroupRepository for SqliteGroupRepository {
 
     async fn find_by_invite_code(&self, code: &str) -> Result<Option<Group>, RepoError> {
         self.find_one(
-            "SELECT id, name, invite_code, visibility, league, created_at FROM groups WHERE invite_code = ?",
+            "SELECT id, name, invite_code, visibility, league, overlay_token_hash, overlay_depth,
+                    overlay_layout, overlay_show_prices, created_at FROM groups WHERE invite_code = ?",
             code,
         ).await
     }
 
+    async fn find_by_overlay_token(
+        &self,
+        hash: &OverlayTokenHash,
+    ) -> Result<Option<Group>, RepoError> {
+        self.find_one(
+            "SELECT id, name, invite_code, visibility, league, overlay_token_hash, overlay_depth,
+                    overlay_layout, overlay_show_prices, created_at
+             FROM groups WHERE overlay_token_hash = ?",
+            hash.as_str(),
+        )
+        .await
+    }
+
     async fn list_for_user(&self, user_id: &UserId) -> Result<Vec<Group>, RepoError> {
         let rows = sqlx::query_as::<_, GroupRow>(
-            "SELECT g.id, g.name, g.invite_code, g.visibility, g.league, g.created_at
+            "SELECT g.id, g.name, g.invite_code, g.visibility, g.league, g.overlay_token_hash,
+                    g.overlay_depth, g.overlay_layout, g.overlay_show_prices, g.created_at
              FROM groups g
              JOIN group_members gm ON gm.group_id = g.id
              WHERE gm.user_id = ?
@@ -200,7 +232,29 @@ struct GroupRow {
     invite_code: String,
     visibility: String,
     league: String,
+    overlay_token_hash: Option<String>,
+    overlay_depth: i64,
+    overlay_layout: String,
+    overlay_show_prices: bool,
     created_at: String,
+}
+
+fn overlay_of(row: &GroupRow) -> Result<Overlay, RepoError> {
+    let depth = u8::try_from(row.overlay_depth)
+        .map_err(|e| RepoError::Database(e.to_string()))
+        .and_then(|d| OverlayDepth::new(d).map_err(|e| RepoError::Database(e.to_string())))?;
+    let layout: OverlayLayout = row.overlay_layout.parse().map_err(RepoError::Database)?;
+    Ok(Overlay {
+        settings: OverlaySettings {
+            depth,
+            layout,
+            show_prices: row.overlay_show_prices,
+        },
+        token_hash: row
+            .overlay_token_hash
+            .clone()
+            .map(OverlayTokenHash::from_stored),
+    })
 }
 
 /// Groups from before leagues have '' until the default league is known and

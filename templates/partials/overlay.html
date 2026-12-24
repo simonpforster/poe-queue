@@ -1,0 +1,39 @@
+{% if let Some(ov) = overlay %}
+<div class="card" id="overlay">
+  <h2>Stream overlay</h2>
+  <p class="dim small">A page for OBS or Streamlabs (as a browser source) that shows the next items in your queue. Anyone with the link can see it, even if the group is private, but only what the overlay shows.</p>
+  {% if let Some(link) = ov.link %}
+  <div class="form-group">
+    <label for="overlay-link">Your overlay link</label>
+    <div class="row">
+      <input type="text" id="overlay-link" readonly value="{{ link }}" data-overlay-link class="grow mono">
+      <button type="button" class="btn btn-sm" data-copy-overlay hidden>Copy</button>
+    </div>
+    <p class="small"><strong>Copy it now.</strong> It is shown only this once, because only a fingerprint of it is kept. If you lose it, regenerate the link. Add it to OBS or Streamlabs as a browser source. Anyone with the link can see your next queue items, even if the group is private.</p>
+  </div>
+  {% endif %}
+  <form method="post" action="/groups/{{ id }}/overlay/settings" class="row">
+    <label>Items <input type="number" name="depth" min="1" max="10" value="{{ ov.state.settings.depth.get() }}" class="auto" required></label>
+    <label>Layout <select name="layout" class="auto">
+      <option value="horizontal"{% if ov.state.settings.layout == OverlayLayout::Horizontal %} selected{% endif %}>Horizontal</option>
+      <option value="vertical"{% if ov.state.settings.layout == OverlayLayout::Vertical %} selected{% endif %}>Vertical</option>
+    </select></label>
+    <label><input type="checkbox" name="show_prices" value="on"{% if ov.state.settings.show_prices %} checked{% endif %}> Show prices (in divine)</label>
+    <button type="submit" class="btn btn-sm">Save</button>
+  </form>
+  {% if ov.state.enabled %}
+  <div class="row">
+    <form method="post" action="/groups/{{ id }}/overlay/regenerate" data-confirm="Replace the link? The old one stops working.">
+      <button type="submit" class="btn btn-secondary btn-sm">Regenerate link</button>
+    </form>
+    <form method="post" action="/groups/{{ id }}/overlay/disable" data-confirm="Turn off the overlay link?">
+      <button type="submit" class="btn btn-danger btn-sm">Turn off</button>
+    </form>
+  </div>
+  {% else %}
+  <form method="post" action="/groups/{{ id }}/overlay/enable">
+    <button type="submit" class="btn btn-sm">Create overlay link</button>
+  </form>
+  {% endif %}
+</div>
+{% endif %}

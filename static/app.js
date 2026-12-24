@@ -496,6 +496,22 @@
   document.addEventListener("focusin", function(e){
     if (e.target.matches("[data-invite-link]")) e.target.select();
   });
+  // The overlay link is shown once, right after it is made.
+  var overlayLink = document.querySelector("[data-overlay-link]");
+  if (overlayLink) {
+    if (overlayLink.defaultValue.charAt(0) === "/") overlayLink.value = location.origin + overlayLink.defaultValue;
+    var overlayBtn = document.querySelector("[data-copy-overlay]");
+    if (overlayBtn && navigator.clipboard) overlayBtn.hidden = false;
+    overlayLink.select();
+    document.addEventListener("click", function(e){
+      var btn = e.target.closest("[data-copy-overlay]");
+      if (!btn) return;
+      navigator.clipboard.writeText(overlayLink.value).then(function(){
+        btn.textContent = "Copied";
+        setTimeout(function(){ btn.textContent = "Copy"; }, 2000);
+      }, function(){ overlayLink.focus(); overlayLink.select(); });
+    });
+  }
   document.addEventListener("fx:swapped", initInvite);
   document.addEventListener("live:swapped", initInvite);
   initInvite();
