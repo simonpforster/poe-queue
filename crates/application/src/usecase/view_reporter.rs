@@ -314,9 +314,6 @@ mod tests {
         ) -> Result<TrackedSearch, TrackerError> {
             unreachable!()
         }
-        async fn search(&self, _: &TrackerId) -> Result<TrackedSearch, TrackerError> {
-            unreachable!()
-        }
         async fn item_types(
             &self,
             _: Realm,

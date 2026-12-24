@@ -8,7 +8,10 @@ use reqwest::StatusCode;
 use reqwest::header::{HeaderMap, HeaderValue};
 use std::time::{Duration, Instant};
 
-use support::{StubGem, TestApp, User, between, gem_stack, next_html, spawn, spawn_gems};
+use support::{
+    StubGem, TestApp, User, between, gem_stack, next_html, spawn, spawn_gems,
+    spawn_gems_without_poe2db,
+};
 
 /// Without a league list, Standard is the only league on offer.
 const LEAGUE: &str = "Standard";
@@ -104,9 +107,11 @@ async fn price_check_compares_crafting_with_buying() {
         "the names are loaded once"
     );
     assert_eq!(
-        stack.searches_read.lock().unwrap().len(),
+        stack
+            .poe2db_requests
+            .load(std::sync::atomic::Ordering::SeqCst),
         1,
-        "the kind is read once"
+        "poe2db's list is read once"
     );
     assert!(
         page.contains(r#"<img class="item-icon" src="https://web.poecdn.com/gen/image/Spark.png" alt="" width="64" height="64" loading="lazy">"#),
@@ -170,9 +175,10 @@ async fn price_check_explains_a_missing_price() {
     assert!(page.contains("The trade site has no gem called"), "{page}");
     assert!(stack.registered.lock().unwrap().is_empty());
 
-    // A gem whose kind was never learnt has a buy price and no craft cost.
+    // Without poe2db's list a gem's kind is never guessed: a buy price and
+    // no craft cost.
     let stack = gem_stack(vec![gem("Arc", Some(40.0), 3)]).await;
-    let app = spawn_gems(&stack).await;
+    let app = spawn_gems_without_poe2db(&stack).await;
     seed_catalogue(&app).await;
     let page = page_with(&app, "/items?gem=Arc", None, "3 listed").await;
     assert!(page.contains("3 listed"), "{page}");
@@ -191,12 +197,8 @@ async fn queue_entries_for_21_20_gems_show_craft_versus_buy() {
     let alice = app.register("Alice", "alice@example.test").await;
     let group = app.create_group(&alice, "Raid").await;
 
-    let board = app.add_entry(&alice, &group, "Spark 21/20", false).await;
+    app.add_entry(&alice, &group, "Spark 21/20", false).await;
     app.add_entry(&alice, &group, "Doom Visor", false).await;
-    assert!(
-        !board.contains("craft ~7.85"),
-        "no craft cost before the kind is known: {board}"
-    );
     // Buying at 1500 ex = 5 divine beats crafting at ~7.85 divine, once the
     // tracker's price has been read.
     let path = format!("/groups/{group}");
@@ -296,4 +298,29 @@ async fn purchased_gem_entries_keep_their_image_and_price() {
             "{place} drops the craft-or-buy advice once bought"
         );
     }
+}
+
+#[tokio::test]
+async fn poe2dbs_list_decides_which_uncut_gem_a_gem_is_cut_from() {
+    let spirit = |name| StubGem {
+        spirit: true,
+        ..gem(name, Some(500.0), 5)
+    };
+    // Skeletal Brute reserves Spirit but is cut from an Uncut Skill Gem, so
+    // it is not on poe2db's list.
+    let stack = gem_stack(vec![
+        spirit("Herald of Ice"),
+        gem("Skeletal Brute", Some(500.0), 5),
+    ])
+    .await;
+    let app = spawn_gems(&stack).await;
+    seed_catalogue(&app).await;
+    for ex in [("uncut-spirit-gem-18", "Uncut Spirit Gem (Level 18)", 9.75)] {
+        app.seed_item(ex.0, ex.1, &[(LEAGUE, ex.2)]).await;
+    }
+    let herald = page_with(&app, "/items?gem=Herald+of+Ice", None, "Uncut Spirit Gem").await;
+    assert!(herald.contains("Uncut Spirit Gem"), "{herald}");
+    let brute = page_with(&app, "/items?gem=Skeletal+Brute", None, "Uncut Skill Gem").await;
+    assert!(!brute.contains("Uncut Spirit Gem"), "{brute}");
+    assert!(brute.contains("Uncut Skill Gem"), "{brute}");
 }

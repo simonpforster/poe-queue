@@ -31,7 +31,7 @@ use poe_queue_application::usecase::league::LeagueUseCase;
 use poe_queue_application::usecase::price_history::PriceHistoryUseCase;
 use poe_queue_application::usecase::queue::QueueUseCase;
 use poe_queue_application::usecase::tracked::{Pacing, RegistrationGate};
-use poe_queue_application::usecase::tracked_gem::TrackedGemPrices;
+use poe_queue_application::usecase::tracked_gem::{GemSources, TrackedGemPrices};
 use poe_queue_application::usecase::tracked_link::{TrackedLinkPrices, UnconfiguredLinks};
 use poe_queue_application::usecase::view_reporter::ViewReporter;
 
@@ -48,6 +48,7 @@ use crate::outbound::persistence::league_repo::SqliteLeagueRepository;
 use crate::outbound::persistence::queue_repo::SqliteQueueRepository;
 use crate::outbound::persistence::tracked_search_repo::SqliteTrackedSearchRepository;
 use crate::outbound::persistence::user_repo::SqliteUserRepository;
+use crate::outbound::poe2db::Poe2dbSpiritGems;
 use crate::outbound::pricing::poe2scout::Poe2ScoutClient;
 use crate::outbound::realtime::GroupBroadcaster;
 use crate::outbound::tracker::HttpPriceTracker;
@@ -105,6 +106,8 @@ pub enum BuildError {
     Pricing(#[from] PricingError),
     #[error("price tracker client: {0}")]
     Tracker(#[from] TrackerError),
+    #[error("poe2db client: {0}")]
+    Poe2db(#[from] reqwest::Error),
 }
 
 struct Outbound {
@@ -249,10 +252,10 @@ fn tracked(
     out: &Outbound,
     gem_kinds: &Arc<SqliteGemKindRepository>,
     events: &Arc<GroupBroadcaster>,
-) -> TrackedPrices {
+) -> Result<TrackedPrices, BuildError> {
     let Some(tracker) = &tracking.client else {
         tracing::warn!("TRACKER_URL is off: trade links and gems are not priced");
-        return TrackedPrices::default();
+        return Ok(TrackedPrices::default());
     };
     let searches = &tracking.searches;
     let pacing = Pacing {
@@ -271,16 +274,19 @@ fn tracked(
     let gems = Arc::new(TrackedGemPrices::new(
         tracker.clone(),
         searches.clone(),
-        Arc::new(TrackerGemNames::new(tracker.clone(), &config.trade.url)),
+        GemSources {
+            names: Arc::new(TrackerGemNames::new(tracker.clone(), &config.trade.url)),
+            spirit: Arc::new(Poe2dbSpiritGems::new(&config.pricing.poe2db_url)?),
+            kinds: gem_kinds.clone(),
+        },
         out.queue_repo.clone(),
-        gem_kinds.clone(),
         events.clone(),
         pacing,
     ));
-    TrackedPrices {
+    Ok(TrackedPrices {
         links: Some(links),
         gems: Some(gems),
-    }
+    })
 }
 
 /// Composition root: wire every port to its adapter and build the router.
@@ -302,7 +308,7 @@ pub async fn build_app(config: &AppConfig, pool: SqlitePool) -> Result<App, Buil
     let TrackedPrices {
         links: trade_links,
         gems: tracked_gems,
-    } = tracked(config, &tracking, &out, &gem_kinds, &events);
+    } = tracked(config, &tracking, &out, &gem_kinds, &events)?;
 
     // Wire use cases
     let auth_use_case = Arc::new(AuthUseCase::new(out.user_repo.clone(), password_hasher));

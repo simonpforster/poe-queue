@@ -626,9 +626,6 @@ pub struct FakeTracker {
     pub no_batch: std::sync::atomic::AtomicBool,
     /// Answers every batch with this error.
     pub batch_error: Mutex<Option<TrackerError>>,
-    /// What `search` answers, by id.
-    pub searches: Mutex<HashMap<String, Result<TrackedSearch, TrackerError>>>,
-    pub search_calls: Mutex<Vec<String>>,
     /// What `item_types` answers; `None` is "not ready".
     pub item_types: Mutex<Option<Result<ItemTypes, TrackerError>>>,
     /// The `If-None-Match` of each `item_types` call.
@@ -666,15 +663,6 @@ impl PriceTracker for FakeTracker {
             .get(link)
             .cloned()
             .unwrap_or(Err(TrackerError::Unavailable("down".into())))
-    }
-    async fn search(&self, id: &TrackerId) -> Result<TrackedSearch, TrackerError> {
-        self.search_calls.lock().unwrap().push(id.to_string());
-        self.searches
-            .lock()
-            .unwrap()
-            .get(id.as_str())
-            .cloned()
-            .unwrap_or(Err(TrackerError::NotFound))
     }
     async fn item_types(
         &self,

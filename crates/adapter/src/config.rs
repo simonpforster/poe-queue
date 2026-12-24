@@ -42,6 +42,7 @@ pub const SETTINGS: &[Setting] = &[
     setting("PUBLIC_URL", None),
     setting("POE_LEAGUE", None),
     setting("POE2SCOUT_URL", Some("https://api.poe2scout.com")),
+    setting("POE2DB_URL", Some("https://poe2db.tw")),
     setting("PRICE_REFRESH_INTERVAL", Some("30m")),
     setting("TRADE_URL", Some("https://www.pathofexile.com")),
     setting("TRADE_REFRESH_LIMIT", Some("100")),
@@ -102,6 +103,9 @@ pub struct Session {
 #[derive(Debug, Clone)]
 pub struct Pricing {
     pub poe2scout_url: String,
+    /// poe2db, whose list of spirit gems says which gems are cut from an
+    /// Uncut Spirit Gem (ADR 0019).
+    pub poe2db_url: String,
     /// `None` uses the current softcore league reported by `PoE2` Scout.
     pub league: Option<League>,
     /// How often prices are refreshed; they count as stale after two missed
@@ -188,6 +192,7 @@ impl Default for Pricing {
     fn default() -> Self {
         Self {
             poe2scout_url: "https://api.poe2scout.com".into(),
+            poe2db_url: "https://poe2db.tw".into(),
             league: None,
             refresh_interval: minutes(30),
         }
@@ -254,6 +259,7 @@ impl AppConfig {
                 // Nothing listens here; tests never refresh prices, and without
                 // a league list the only league on offer is Standard.
                 poe2scout_url: "http://127.0.0.1:1".into(),
+                poe2db_url: "http://127.0.0.1:1".into(),
                 ..Pricing::default()
             },
             trade: Trade {
@@ -294,6 +300,7 @@ impl AppConfig {
             format!("DATABASE_PATH={}", self.database.path),
             format!("COOKIE_SECURE={}", self.session.cookie_secure),
             format!("POE2SCOUT_URL={}", pricing.poe2scout_url),
+            format!("POE2DB_URL={}", pricing.poe2db_url),
             format!("POE_LEAGUE={}", league.as_deref().unwrap_or("unset")),
             format!("PRICE_REFRESH_INTERVAL={}", show(pricing.refresh_interval)),
             format!("TRADE_URL={}", trade.url),
@@ -374,6 +381,7 @@ impl AppConfig {
         let defaults = Pricing::default();
         let pricing = Pricing {
             poe2scout_url: env.url("POE2SCOUT_URL").unwrap_or(defaults.poe2scout_url),
+            poe2db_url: env.url("POE2DB_URL").unwrap_or(defaults.poe2db_url),
             league: env.optional("POE_LEAGUE", "1 to 64 characters", |l| League::new(l).ok()),
             refresh_interval: env.duration(
                 "PRICE_REFRESH_INTERVAL",
@@ -1180,11 +1188,12 @@ mod tests {
 
     #[test]
     fn urls_are_http_addresses_without_credentials_query_or_fragment() {
-        for key in ["PUBLIC_URL", "POE2SCOUT_URL", "TRADE_URL"] {
+        for key in ["PUBLIC_URL", "POE2SCOUT_URL", "POE2DB_URL", "TRADE_URL"] {
             let get = |value| {
                 config(&[(key, value)]).map(|c| match key {
                     "PUBLIC_URL" => c.server.public_url.unwrap(),
                     "POE2SCOUT_URL" => c.pricing.poe2scout_url,
+                    "POE2DB_URL" => c.pricing.poe2db_url,
                     _ => c.trade.url,
                 })
             };

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. ADR 0012 puts an entry's trade-link price ahead of the sources below. ADR 0014 describes how the code is organised, and how to add another process; the file paths below predate it.
+Accepted. ADR 0019 supersedes the way a gem's kind is learnt (below): it now comes from poe2db's list of spirit gems, not from a `Reservation` property. ADR 0012 puts an entry's trade-link price ahead of the sources below. ADR 0014 describes how the code is organised, and how to add another process; the file paths below predate it.
 
 ## Context
 
@@ -31,7 +31,7 @@ Attempts are independent and cost the same, so the number needed follows a geome
 
 The **buy price** is the median of the 5 cheapest instant buyout listings of the gem (trade status `securable`; in-person listings are left out, since their sellers may not answer and their prices are often bait): corrupted, level 21 or more, quality 20% or more, 5 sockets. That matches what the craft makes, and the median keeps one bait listing from setting the price. Listings in other currencies are converted with the catalogue's prices in the league.
 
-Spirit gems are cut from uncut spirit gems, which are priced separately. The trade listings tell the two apart: spirit gems carry a `Reservation` property. So a target's kind is learnt from its first search, and is assumed to be skill until then.
+Spirit gems are cut from uncut spirit gems, which are priced separately. ~~The trade listings tell the two apart: spirit gems carry a `Reservation` property. So a target's kind is learnt from its first search, and is assumed to be skill until then.~~ Superseded by ADR 0019: the `Reservation` rule is wrong for skeletal minions, and a gem's kind is now unknown (no craft cost) until poe2db's list settles it.
 
 ### The trade site as a second price source
 

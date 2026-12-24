@@ -15,8 +15,8 @@ use crate::port::outbound::RepoError;
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::tracked_search_repo::{SearchKey, SearchKind, TrackedSearchRepository};
 use crate::port::outbound::tracker::{
-    BatchOutcome, PriceTracker, PriceUnit, TrackedItem, TrackedPrice, TrackedState, TrackerError,
-    TrackerId, TrackerQuery,
+    BatchOutcome, PriceTracker, PriceUnit, TrackedPrice, TrackedState, TrackerError, TrackerId,
+    TrackerQuery,
 };
 
 /// How long a search the tracker refused is left alone.
@@ -181,15 +181,6 @@ fn stops_registering(e: &TrackerError) -> bool {
     tracker_is_out(e) || matches!(e, TrackerError::RateLimited { .. })
 }
 
-/// What reading a search's item came to.
-pub(crate) enum ItemRead {
-    /// No request was made: nothing known of the search yet shows a listing.
-    NotAsked,
-    /// The search was read and has no item.
-    Empty,
-    Item(Box<TrackedItem>),
-}
-
 /// One kind of search (links, or gems) registered with the tracker.
 pub(crate) struct Tracked {
     kind: SearchKind,
@@ -230,41 +221,6 @@ impl Tracked {
         self.memory
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// The cheapest listing's item with its properties, which only the search
-    /// itself serves.
-    pub(crate) async fn item_with_properties(
-        &self,
-        key: &SearchKey,
-    ) -> Result<ItemRead, TrackerError> {
-        let id = {
-            let memory = self.memory();
-            let listed = memory
-                .seen(key)
-                .and_then(|s| s.latest.as_ref())
-                .is_some_and(|l| l.cheapest_item.is_some());
-            match memory.ids.get(key) {
-                Some(id) if listed => id.clone(),
-                _ => return Ok(ItemRead::NotAsked),
-            }
-        };
-        if let Some(retry_after_secs) = self.gate.backing_off() {
-            return Err(TrackerError::RateLimited { retry_after_secs });
-        }
-        let search = match self.tracker.search(&id).await {
-            Ok(search) => search,
-            Err(e) => {
-                if let TrackerError::RateLimited { retry_after_secs } = e {
-                    self.gate.back_off(retry_after_secs);
-                }
-                return Err(e);
-            }
-        };
-        Ok(search
-            .latest
-            .and_then(|l| l.cheapest_item)
-            .map_or(ItemRead::Empty, |item| ItemRead::Item(Box::new(item))))
     }
 
     pub(crate) fn announce(&self) {

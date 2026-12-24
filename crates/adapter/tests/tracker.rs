@@ -975,33 +975,6 @@ async fn reads_the_cheapest_listings_item_and_checks_its_image() {
 }
 
 #[tokio::test]
-async fn reads_one_search_with_its_properties() {
-    let (base, seen) = tracker(|_, _, _| {
-        ok(
-            &json!({"id": ID, "realm": "poe2", "league": "Standard", "label": "x",
-            "state": "active", "tier": null, "refresh_interval_s": 900, "next_refresh_at": null,
-            "latest": {"taken_at": 1, "outcome": "priced", "median": 5.0, "cheapest": 5.0,
-                "total": 1, "currency": "exalted",
-                "cheapest_item": {"name": null, "type_line": "Arc", "base_type": null,
-                    "rarity": "gem", "icon": null, "properties": [
-                        {"name": "Level", "values": ["21"]},
-                        {"name": "Reservation", "values": ["30 Spirit"]}]}}})
-            .to_string(),
-        )
-    })
-    .await;
-    let found = client(&base, None).search(&id(ID)).await.unwrap();
-    let item = found.latest.unwrap().cheapest_item.unwrap();
-    assert_eq!(item.property("reservation"), Some("30 Spirit"));
-    assert_eq!(item.property("Level"), Some("21"));
-    assert_eq!(item.property("Cost"), None);
-    assert_eq!(
-        seen.lock().unwrap()[0].path,
-        format!("/api/v1/searches/{ID}?unit=base")
-    );
-}
-
-#[tokio::test]
 async fn item_types_come_with_their_etag_and_an_unchanged_list_is_a_304() {
     use poe_queue_application::port::outbound::tracker::ItemTypes;
     let (base, seen) = tracker(|n, _, _| {

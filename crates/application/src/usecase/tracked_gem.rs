@@ -14,15 +14,14 @@ use poe_queue_domain::league::League;
 use poe_queue_domain::time::{Duration, Timestamp, now};
 use tracing::warn;
 
-use super::tracked::{ItemRead, Pacing, Standing, Tracked};
+use super::tracked::{Pacing, Standing, Tracked};
 use crate::port::inbound::crafting::{CraftServiceError, RefreshGemPrices, TradeProblem};
 use crate::port::outbound::events::EventPublisher;
 use crate::port::outbound::gem_kind_repo::GemKindRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
+use crate::port::outbound::spirit_gems::SpiritGems;
 use crate::port::outbound::tracked_search_repo::{SearchKey, SearchKind, TrackedSearchRepository};
-use crate::port::outbound::tracker::{
-    PriceTracker, Realm, TrackedItem, TrackedOutcome, TrackerError, TrackerQuery,
-};
+use crate::port::outbound::tracker::{PriceTracker, Realm, TrackedOutcome, TrackerQuery};
 use crate::port::outbound::trade::{GemSearch, GemSearches};
 
 /// How long the trade site's lack of a gem is remembered before asking its
@@ -34,11 +33,7 @@ const MOST_NAMES: usize = 4096;
 const LOOKED_UP_FOR: Duration = Duration::hours(1);
 /// How long a failed load of the gem names is shown as such.
 const NAMES_FAILED_FOR: Duration = Duration::minutes(10);
-/// Most gems whose kind is read from the tracker in one pass.
-const KINDS_PER_PASS: usize = 20;
-/// How long a gem whose kind could not be settled is left alone.
-const KIND_RETRY_AFTER: Duration = Duration::hours(1);
-/// Gems remembered with a retry time or an image, before they are forgotten.
+/// Gems remembered with an image, before they are forgotten.
 const MOST_REMEMBERED: usize = 4096;
 
 /// A gem's buy price as the tracker has it, or why there is none.
@@ -61,11 +56,22 @@ enum Resolved {
     Found(GemSearch),
 }
 
+/// Where a gem's name and kind come from.
+pub struct GemSources {
+    /// The gems the trade site lists.
+    pub names: Arc<dyn GemSearches>,
+    /// The gems poe2db lists as spirit gems.
+    pub spirit: Arc<dyn SpiritGems>,
+    /// The kinds settled so far.
+    pub kinds: Arc<dyn GemKindRepository>,
+}
+
 pub struct TrackedGemPrices {
     tracked: Tracked,
     gems: Arc<dyn GemSearches>,
     queues: Arc<dyn QueueRepository>,
     kinds: Arc<dyn GemKindRepository>,
+    spirit: Arc<dyn SpiritGems>,
     resolved: Mutex<HashMap<SearchKey, Resolved>>,
     /// Gems asked about on a page, and when.
     looked_up: Mutex<HashMap<SearchKey, Timestamp>>,
@@ -74,8 +80,6 @@ pub struct TrackedGemPrices {
     in_flight: Mutex<HashSet<SearchKey>>,
     /// When the gem names last failed to load, if they have since not loaded.
     names_failed: Mutex<Option<Timestamp>>,
-    /// Gems whose kind could not be settled, until when they are left alone.
-    kind_retry: Mutex<HashMap<String, Timestamp>>,
     /// The last image each gem's cheapest listing showed, kept while there is
     /// no fresh snapshot (ADR 0013).
     icons: Mutex<HashMap<SearchKey, ItemIcon>>,
@@ -89,22 +93,21 @@ impl TrackedGemPrices {
     pub fn new(
         tracker: Arc<dyn PriceTracker>,
         searches: Arc<dyn TrackedSearchRepository>,
-        gems: Arc<dyn GemSearches>,
+        sources: GemSources,
         queues: Arc<dyn QueueRepository>,
-        kinds: Arc<dyn GemKindRepository>,
         events: Arc<dyn EventPublisher>,
         pacing: Pacing,
     ) -> Self {
         Self {
             tracked: Tracked::new(SearchKind::Gem, tracker, searches, events, pacing),
-            gems,
+            gems: sources.names,
             queues,
-            kinds,
+            kinds: sources.kinds,
+            spirit: sources.spirit,
             resolved: Mutex::new(HashMap::new()),
             looked_up: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(HashSet::new()),
             names_failed: Mutex::new(None),
-            kind_retry: Mutex::new(HashMap::new()),
             icons: Mutex::new(HashMap::new()),
         }
     }
@@ -335,33 +338,44 @@ impl RefreshGemPrices for TrackedGemPrices {
     async fn register_queued(&self) -> Result<usize, CraftServiceError> {
         let wanted = self.wanted().await?;
         let registered = self.tracked.register_pass(&wanted).await?;
-        // Last, so reads and registrations are never held up by it.
         self.learn_kinds(&wanted).await;
         Ok(registered)
     }
 }
 
-/// Skill or spirit, from the cheapest listing's properties: spirit gems show
-/// a `Reservation`, skill gems don't. `None` without properties to go by.
-fn kind_of(item: &TrackedItem) -> Option<GemKind> {
-    if item.property("Reservation").is_some() {
-        return Some(GemKind::Spirit);
-    }
-    // Without one, only an item that is plainly a gem is a skill gem.
-    let gem = item.rarity.as_deref() == Some("gem") || item.property("Level").is_some();
-    (gem && !item.properties.is_empty()).then_some(GemKind::Skill)
-}
-
 impl TrackedGemPrices {
-    /// Read the kind of the wanted gems that have none stored, once each: the
-    /// properties are on the search, not on the batch `latest`.
+    /// Settle the kind of the wanted gems from poe2db's list of spirit gems
+    /// (ADR 0019): a gem on it is a spirit gem, and a gem the trade site
+    /// lists that isn't on it is a skill gem. Without a list nothing is
+    /// decided, and the kinds already stored stay.
     async fn learn_kinds(&self, wanted: &[(SearchKey, Option<TrackerQuery>)]) {
-        // Every league's search of a gem is a candidate: one may have no listing.
-        let gems: Vec<(&SearchKey, GemTarget)> = wanted
+        let Ok(list) = self.spirit.names().await else {
+            return;
+        };
+        let spirit: HashSet<String> = list
             .iter()
-            .filter_map(|(k, _)| Some((k, GemTarget::new(&k.1).ok()?)))
+            .filter_map(|name| GemTarget::new(name).ok())
+            .map(|t| t.key())
             .collect();
-        let targets: Vec<GemTarget> = gems.iter().map(|(_, t)| t.clone()).collect();
+        let mut seen = HashSet::new();
+        let mut gems = Vec::new();
+        for (k, _) in wanted {
+            let Ok(target) = GemTarget::new(&k.1) else {
+                continue;
+            };
+            let on_the_site = matches!(self.resolved().get(k), Some(Resolved::Found(_)));
+            let kind = if spirit.contains(&target.key()) {
+                GemKind::Spirit
+            } else if on_the_site {
+                GemKind::Skill
+            } else {
+                continue;
+            };
+            if seen.insert(target.key()) {
+                gems.push((target, kind));
+            }
+        }
+        let targets: Vec<GemTarget> = gems.iter().map(|(t, _)| t.clone()).collect();
         let known = match self.kinds.find_many(&targets).await {
             Ok(known) => known,
             Err(e) => {
@@ -369,72 +383,19 @@ impl TrackedGemPrices {
                 return;
             }
         };
-        let mut asked = 0;
-        let mut learnt = false;
-        let mut done = HashSet::new();
-        for (k, target) in gems {
-            if known.contains_key(&target.key()) || done.contains(&target.key()) {
+        let mut changed = false;
+        for (target, kind) in gems {
+            if known.get(&target.key()) == Some(&kind) {
                 continue;
             }
-            if self.kind_retry_pending(&target) {
-                continue;
-            }
-            if asked >= KINDS_PER_PASS {
-                break;
-            }
-            let item = match self.tracked.item_with_properties(k).await {
-                Ok(ItemRead::Item(item)) => item,
-                Ok(ItemRead::NotAsked) => continue,
-                Ok(ItemRead::Empty) => {
-                    asked += 1;
-                    self.retry_kind_later(&target);
-                    continue;
-                }
-                Err(TrackerError::RateLimited { .. } | TrackerError::Unavailable(_)) => break,
-                Err(e) => {
-                    asked += 1;
-                    self.retry_kind_later(&target);
-                    warn!(gem = %target, error = %e, "gem kind not read");
-                    continue;
-                }
-            };
-            asked += 1;
-            let Some(kind) = kind_of(&item) else {
-                self.retry_kind_later(&target);
-                continue;
-            };
-            {
-                match self.kinds.save(&target, kind).await {
-                    Ok(()) => {
-                        learnt = true;
-                        done.insert(target.key());
-                    }
-                    Err(e) => warn!(gem = %target, error = %e, "gem kind not kept"),
-                }
+            match self.kinds.save(&target, kind).await {
+                Ok(()) => changed = true,
+                Err(e) => warn!(gem = %target, error = %e, "gem kind not kept"),
             }
         }
-        if learnt {
+        if changed {
             self.tracked.announce();
         }
-    }
-
-    fn kind_retry_pending(&self, target: &GemTarget) -> bool {
-        self.kind_retry
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&target.key())
-            .is_some_and(|until| now() < *until)
-    }
-
-    fn retry_kind_later(&self, target: &GemTarget) {
-        let mut retry = self
-            .kind_retry
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if retry.len() >= MOST_REMEMBERED {
-            retry.clear();
-        }
-        retry.insert(target.key(), now() + KIND_RETRY_AFTER);
     }
 
     /// The gems to keep: those of open entries first, with their queries,

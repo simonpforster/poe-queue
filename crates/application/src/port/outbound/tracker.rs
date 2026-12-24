@@ -121,14 +121,6 @@ pub enum PriceUnit {
     Divine,
 }
 
-/// An item property as the trade site shows it, e.g. `Reservation` with
-/// `["35 Spirit"]` on a gem.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ItemProperty {
-    pub name: String,
-    pub values: Vec<String>,
-}
-
 /// The item of a search's cheapest listing, as far as the tracker keeps it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackedItem {
@@ -140,8 +132,6 @@ pub struct TrackedItem {
     pub rarity: Option<String>,
     /// Only ever an image on the game's image server.
     pub icon: Option<ItemIcon>,
-    /// Empty on a batch `latest`; the search itself carries them.
-    pub properties: Vec<ItemProperty>,
 }
 
 impl TrackedItem {
@@ -155,16 +145,6 @@ impl TrackedItem {
         self.name
             .as_deref()
             .filter(|n| unique && !n.trim().is_empty())
-    }
-
-    /// The first value of a property, e.g. `35 Spirit` of `Reservation`.
-    #[must_use]
-    pub fn property(&self, name: &str) -> Option<&str> {
-        self.properties
-            .iter()
-            .find(|p| p.name.eq_ignore_ascii_case(name))
-            .and_then(|p| p.values.first())
-            .map(String::as_str)
     }
 }
 
@@ -327,10 +307,6 @@ pub trait PriceTracker: Send + Sync {
         &self,
         queries: &[TrackerQuery],
     ) -> Result<Vec<BatchOutcome>, TrackerError>;
-
-    /// One search with its latest snapshot, whose item carries its properties
-    /// (a batch `latest` leaves them out). Counts as a view there.
-    async fn search(&self, id: &TrackerId) -> Result<TrackedSearch, TrackerError>;
 
     /// The trade site's items of one category (`gem`) for a realm, as the
     /// tracker keeps them. `if_none_match` is the `etag` of an earlier answer.

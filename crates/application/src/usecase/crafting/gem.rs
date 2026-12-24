@@ -245,13 +245,15 @@ mod tests {
 
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
+    use crate::port::outbound::spirit_gems::{SpiritGems, SpiritGemsError};
     use crate::port::outbound::tracker::{
-        ItemProperty, LatestItem, LatestPrices, TrackedItem, TrackedOutcome, TrackedPrice,
-        TrackedSearch, TrackedState, TrackerError, TrackerId,
+        LatestItem, LatestPrices, TrackedItem, TrackedOutcome, TrackedPrice, TrackedSearch,
+        TrackedState, TrackerError, TrackerId,
     };
     use crate::port::outbound::trade::{GemSearch, GemSearches, TradeError};
     use crate::testing::{FakeTracker, MemGemKinds, MemItems, MemQueues, MemTrackedSearches};
     use crate::usecase::tracked::{Pacing, RegistrationGate};
+    use crate::usecase::tracked_gem::GemSources;
     use poe_queue_domain::league::League as L;
 
     const ID_SPARK: &str = "1e78fd4b61b6b51320a9c4d1aa774b54";
@@ -301,6 +303,20 @@ mod tests {
         }
     }
 
+    /// poe2db's list of spirit gems; none until a test loads it.
+    #[derive(Default)]
+    struct FakeSpirit(std::sync::Mutex<Option<Vec<&'static str>>>);
+
+    #[async_trait]
+    impl SpiritGems for FakeSpirit {
+        async fn names(&self) -> Result<Arc<std::collections::HashSet<String>>, SpiritGemsError> {
+            match &*self.0.lock().unwrap() {
+                Some(list) => Ok(Arc::new(list.iter().map(ToString::to_string).collect())),
+                None => Err(SpiritGemsError("down".into())),
+            }
+        }
+    }
+
     fn price(median: Option<f64>, outcome: TrackedOutcome, total: u32) -> TrackedPrice {
         TrackedPrice {
             taken_at: now(),
@@ -326,6 +342,7 @@ mod tests {
         uc: GemCraftUseCase,
         tracker: Arc<FakeTracker>,
         gems: Arc<FakeGems>,
+        spirit: Arc<FakeSpirit>,
         events: Arc<RecordedEvents>,
         queues: Arc<MemQueues>,
     }
@@ -373,13 +390,17 @@ mod tests {
         let events = Arc::new(RecordedEvents::default());
         let tracker = Arc::new(FakeTracker::default());
         let names = Arc::new(FakeGems::default());
+        let spirit = Arc::new(FakeSpirit::default());
         let on = tracker_on.then(|| {
             Arc::new(TrackedGemPrices::new(
                 tracker.clone(),
                 Arc::new(MemTrackedSearches::default()),
-                names.clone(),
+                GemSources {
+                    names: names.clone(),
+                    spirit: spirit.clone(),
+                    kinds: kinds.clone(),
+                },
                 queues.clone(),
-                kinds.clone(),
                 events.clone(),
                 Pacing {
                     register_limit: 100,
@@ -393,6 +414,7 @@ mod tests {
             uc,
             tracker,
             gems: names,
+            spirit,
             events,
             queues,
         }
@@ -516,48 +538,38 @@ mod tests {
         assert_eq!(v.buy.map(|b| b.exalted), Some(40.0));
     }
 
-    fn listed(icon: Option<&str>, properties: &[(&str, &str)]) -> TrackedItem {
+    fn listed(icon: Option<&str>) -> TrackedItem {
         TrackedItem {
             name: None,
             type_line: "Arc".into(),
             base_type: None,
             rarity: Some("gem".into()),
             icon: icon.and_then(ItemIcon::parse),
-            properties: properties
-                .iter()
-                .map(|(name, value)| ItemProperty {
-                    name: (*name).into(),
-                    values: vec![(*value).into()],
-                })
-                .collect(),
         }
     }
 
     const ARC_ICON: &str = "https://web.poecdn.com/gen/Arc.png";
 
-    /// Arc has a listing; its search says what the listing's gem is like.
-    fn arc_with_properties(f: &Fixture, properties: &[(&str, &str)]) {
-        let price = |item| TrackedPrice {
-            cheapest_item: Some(item),
+    /// Arc has a listing with an image.
+    fn arc_listed(f: &Fixture) {
+        let price = TrackedPrice {
+            cheapest_item: Some(listed(Some(ARC_ICON))),
             ..price(Some(40.0), TrackedOutcome::Priced, 9)
         };
-        f.lists("Arc", ID_ARC, Some(price(listed(Some(ARC_ICON), &[]))));
-        f.tracker.searches.lock().unwrap().insert(
-            ID_ARC.into(),
-            Ok(found(
-                ID_ARC,
-                TrackedState::Active,
-                Some(price(listed(Some(ARC_ICON), properties))),
-            )),
-        );
+        f.lists("Arc", ID_ARC, Some(price));
+    }
+
+    fn spirit_list(f: &Fixture, names: &[&'static str]) {
+        *f.spirit.0.lock().unwrap() = Some(names.to_vec());
     }
 
     #[tokio::test]
-    async fn a_gems_kind_is_read_once_from_its_properties_and_kept() {
+    async fn a_gem_on_the_spirit_list_is_a_spirit_gem_and_one_off_it_a_skill_gem() {
         let f = fixture(true, vec![]).await;
-        arc_with_properties(&f, &[("Level", "21"), ("Reservation", "25 Spirit")]);
+        arc_listed(&f);
+        spirit_list(&f, &["Herald of Ice", "arc"]);
         let v = f.page("Arc").await;
-        assert_eq!(v.kind, None, "not known until the search is read");
+        assert_eq!(v.kind, None, "not known until the list is read");
         assert_eq!(v.icon.as_ref().map(ItemIcon::as_str), Some(ARC_ICON));
         f.events.take();
         f.uc.refresh_queued().await.unwrap();
@@ -569,75 +581,56 @@ mod tests {
         assert_eq!(v.kind, Some(GemKind::Spirit));
         assert_eq!(v.craft_problem, None);
         assert!(v.estimate.is_some());
+        f.events.take();
         f.uc.refresh_queued().await.unwrap();
-        assert_eq!(f.tracker.search_calls.lock().unwrap().len(), 1, "read once");
+        assert!(
+            f.events.take().is_empty(),
+            "nothing changed, nothing to say"
+        );
     }
 
     #[tokio::test]
-    async fn a_gem_without_a_reservation_is_a_skill_gem() {
+    async fn a_listed_gem_missing_from_the_list_is_a_skill_gem() {
         let f = fixture(true, vec![]).await;
-        arc_with_properties(&f, &[("Level", "21"), ("Cost", "10 Mana")]);
+        arc_listed(&f);
+        spirit_list(&f, &["Herald of Ice"]);
         f.page("Arc").await;
         f.uc.refresh_queued().await.unwrap();
         assert_eq!(f.page("Arc").await.kind, Some(GemKind::Skill));
     }
 
     #[tokio::test]
-    async fn a_kind_that_cannot_be_settled_is_left_alone_for_a_while() {
-        let f = fixture(true, vec![]).await;
-        arc_with_properties(&f, &[]);
-        f.page("Arc").await;
+    async fn a_gem_the_trade_site_does_not_list_is_no_skill_gem() {
+        let f = fixture(true, vec![(l(), "Nonsuch".into())]).await;
+        spirit_list(&f, &["Herald of Ice"]);
         f.uc.refresh_queued().await.unwrap();
-        f.uc.refresh_queued().await.unwrap();
-        assert_eq!(f.page("Arc").await.kind, None);
-        assert_eq!(
-            f.tracker.search_calls.lock().unwrap().len(),
-            1,
-            "not asked again at once"
-        );
+        assert_eq!(f.page("Nonsuch").await.kind, None);
     }
 
     #[tokio::test]
-    async fn a_search_that_answers_without_an_item_is_not_asked_again_at_once() {
+    async fn without_a_list_the_stored_kinds_stay_and_nothing_new_is_decided() {
         let f = fixture(true, vec![]).await;
-        arc_with_properties(&f, &[("Level", "21")]);
-        f.tracker
-            .searches
-            .lock()
-            .unwrap()
-            .insert(ID_ARC.into(), Ok(found(ID_ARC, TrackedState::Active, None)));
+        arc_listed(&f);
         f.page("Arc").await;
         f.uc.refresh_queued().await.unwrap();
-        f.uc.refresh_queued().await.unwrap();
-        assert_eq!(f.tracker.search_calls.lock().unwrap().len(), 1);
         assert_eq!(f.page("Arc").await.kind, None);
+        assert_eq!(f.page("Herald of Ice").await.kind, Some(GemKind::Spirit));
     }
 
     #[tokio::test]
-    async fn only_a_plain_gem_is_a_skill_gem() {
+    async fn the_list_corrects_a_stored_kind() {
         let f = fixture(true, vec![]).await;
-        arc_with_properties(&f, &[("Quality", "+20%")]);
-        {
-            let mut searches = f.tracker.searches.lock().unwrap();
-            let found = searches.get_mut(ID_ARC).unwrap().as_mut().unwrap();
-            let item = found
-                .latest
-                .as_mut()
-                .unwrap()
-                .cheapest_item
-                .as_mut()
-                .unwrap();
-            item.rarity = Some("rare".into());
-        }
-        f.page("Arc").await;
+        // Herald of Ice was stored as spirit; the list now says it isn't.
+        spirit_list(&f, &["Arc"]);
+        f.page("Herald of Ice").await;
         f.uc.refresh_queued().await.unwrap();
-        assert_eq!(f.page("Arc").await.kind, None, "not clearly a gem");
+        assert_eq!(f.page("Herald of Ice").await.kind, Some(GemKind::Skill));
     }
 
     #[tokio::test]
     async fn the_last_image_stays_while_there_is_no_fresh_snapshot() {
         let f = fixture(true, vec![]).await;
-        arc_with_properties(&f, &[("Level", "21")]);
+        arc_listed(&f);
         assert_eq!(
             f.page("Arc")
                 .await

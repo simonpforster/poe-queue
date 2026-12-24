@@ -62,21 +62,18 @@ const LINKS = {
 };
 // What the tracker last said about each link search it was given, by its id.
 const tracked = new Map();
-// Which gems show a Reservation, as spirit gems do; the rest are skill gems.
+// The gems poe2db lists as spirit gems; every other gem is a skill gem.
 const SPIRIT = new Set(["Herald of Ice"]);
 // What the cheapest listing of a link search shows: a unique's name, and an image.
 const LINK_ITEMS = {
   "Heavy Belt": { name: "Headhunter", rarity: "unique", icon: "https://web.poecdn.com/gen/image/listed/Headhunter.png" },
 };
-const cheapestGem = (type, whole) => ({
+const cheapestGem = (type) => ({
   name: null, type_line: type, base_type: null, rarity: "gem",
   icon: `https://web.poecdn.com/gen/image/gems/${encodeURIComponent(type)}.png`,
-  properties: whole
-    ? [{ name: "Level", values: ["21"] }, ...(SPIRIT.has(type) ? [{ name: "Reservation", values: ["30 Spirit"] }] : [])]
-    : [],
 });
 const cheapestLink = (type) => ({
-  name: null, type_line: type, base_type: type, rarity: "normal", icon: null, properties: [],
+  name: null, type_line: type, base_type: type, rarity: "normal", icon: null,
   ...(LINK_ITEMS[type] ?? {}),
 });
 const itemTypesEtag = 'W/"e2e-gem-names"';
@@ -92,7 +89,7 @@ function gemPrice(query) {
   const five = asks.slice(0, 5);
   return {
     ...base, outcome: "priced", median: five[Math.floor(five.length / 2)], cheapest: five[0], total: asks.length,
-    cheapest_item: cheapestGem(query.type, false),
+    cheapest_item: cheapestGem(query.type),
   };
 }
 
@@ -161,6 +158,12 @@ http
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     };
+    // poe2db's list of spirit gems, padded to the length the app expects of a real one.
+    if (url === "/us/Spirit_Gems") {
+      const names = [...SPIRIT, ...Array.from({ length: 30 }, (_, n) => `Filler Spirit Gem ${n}`)];
+      res.writeHead(200, { "content-type": "text/html" });
+      return res.end(names.map((n) => `<a class="gemitem" href="/us/x">${n}</a>`).join(""));
+    }
     if (url === "/api/v1/item-types") {
       if (req.headers["if-none-match"] === itemTypesEtag) {
         res.writeHead(304, { etag: itemTypesEtag });
@@ -169,22 +172,6 @@ http
       res.writeHead(200, { "content-type": "application/json", etag: itemTypesEtag });
       const entries = Object.keys(TRADE).map((base_type) => ({ base_type, name: null }));
       return res.end(JSON.stringify({ realm: "poe2", categories: [{ id: "gem", label: "Gems", entries }] }));
-    }
-    // One search with its properties, which the batch `latest` leaves out.
-    const searchOf = url.match(/^\/api\/v1\/searches\/([0-9a-f]{32})$/)?.[1];
-    if (searchOf) {
-      const latest = tracked.get(searchOf);
-      if (!latest) {
-        res.writeHead(404, { "content-type": "application/problem+json" });
-        return res.end(JSON.stringify({ type: "/api/v1/docs#problem-search-not-found", title: "search-not-found", status: 404 }));
-      }
-      const item = latest.cheapest_item && latest.cheapest_item.rarity === "gem"
-        ? cheapestGem(latest.cheapest_item.type_line, true)
-        : latest.cheapest_item;
-      return json({
-        id: searchOf, realm: "poe2", league: "E2E League", label: "x", state: "active", tier: null,
-        refresh_interval_s: 900, next_refresh_at: null, latest: { ...latest, cheapest_item: item },
-      });
     }
     // Registers a link or a query as the tracker does, answering its id.
     const register = (asked) => {

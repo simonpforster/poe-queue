@@ -17,10 +17,10 @@ use serde::Deserialize;
 use serde_json::json;
 
 use poe_queue_application::port::outbound::tracker::{
-    BatchOutcome, ClientKey, History, HistoryPoint, ItemProperty, ItemTypeEntry, ItemTypes,
-    LatestItem, LatestPrices, PriceTracker, PriceUnit, Realm, Resolution, TrackedItem,
-    TrackedOutcome, TrackedPrice, TrackedSearch, TrackedState, TrackerError, TrackerId,
-    TrackerQuery, TrackerStatus, ViewReport,
+    BatchOutcome, ClientKey, History, HistoryPoint, ItemTypeEntry, ItemTypes, LatestItem,
+    LatestPrices, PriceTracker, PriceUnit, Realm, Resolution, TrackedItem, TrackedOutcome,
+    TrackedPrice, TrackedSearch, TrackedState, TrackerError, TrackerId, TrackerQuery,
+    TrackerStatus, ViewReport,
 };
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::time::{Timestamp, from_unix_seconds, to_unix_seconds};
@@ -311,13 +311,6 @@ impl PriceTracker for HttpPriceTracker {
                 .map(HistoryPointDto::into_domain)
                 .collect::<Result<_, _>>()?,
         })
-    }
-
-    async fn search(&self, id: &TrackerId) -> Result<TrackedSearch, TrackerError> {
-        let dto: SearchDto = self
-            .get(&format!("/searches/{}?unit=base", id.as_str()))
-            .await?;
-        dto.into_domain()
     }
 
     async fn item_types(
@@ -628,15 +621,6 @@ struct ItemDto {
     base_type: Option<String>,
     rarity: Option<String>,
     icon: Option<String>,
-    #[serde(default)]
-    properties: Vec<ItemPropertyDto>,
-}
-
-#[derive(Deserialize)]
-struct ItemPropertyDto {
-    name: String,
-    #[serde(default)]
-    values: Vec<String>,
 }
 
 impl ItemDto {
@@ -648,14 +632,6 @@ impl ItemDto {
             rarity: self.rarity,
             // Checked here too: only the game's image server, whatever the tracker says.
             icon: self.icon.as_deref().and_then(ItemIcon::parse),
-            properties: self
-                .properties
-                .into_iter()
-                .map(|p| ItemProperty {
-                    name: p.name,
-                    values: p.values,
-                })
-                .collect(),
         }
     }
 }
