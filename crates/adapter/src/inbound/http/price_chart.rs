@@ -1,4 +1,4 @@
-//! Price history charts of an entry's trade search (ADR 0016): inline SVG
+//! Price history charts of an entry's trade search (ADR 0018, from the tracker's history; ADR 0016 is superseded): inline SVG
 //! drawn on the server, loaded when a card opens.
 
 use std::fmt::Write as _;

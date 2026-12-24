@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Extends ADR 0011, which added the trade site as a price source, and changes the order of an entry's value sources.
+Superseded by ADR 0018 for where the price comes from: the tracker prices a trade link, not poe-queue's own search of the site. What stands: the entry value order, the link parsing and the notes. Extends ADR 0011, which added the trade site as a price source, and changes the order of an entry's value sources.
 
 ## Context
 

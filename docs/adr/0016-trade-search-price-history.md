@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Builds on ADR 0012 (trade link prices) and ADR 0015 (the trade request queue). The decisions under "Decision" were made by the project owner.
+Superseded by ADR 0018: the history is the tracker's (`/history`), drawn by poe-queue; poe-queue records no points of its own and its `price_points` and `price_series` tables are dropped (migration 017). Builds on ADR 0012 (trade link prices) and ADR 0015 (the trade request queue). The decisions under "Decision" were made by the project owner.
 
 ## Context
 

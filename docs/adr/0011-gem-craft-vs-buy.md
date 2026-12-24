@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. ADR 0019 supersedes the way a gem's kind is learnt (below): it now comes from poe2db's list of spirit gems, not from a `Reservation` property. ADR 0012 puts an entry's trade-link price ahead of the sources below. ADR 0014 describes how the code is organised, and how to add another process; the file paths below predate it.
+Partly superseded. ADR 0018 replaces the trade site as the source of gem prices and names (the tracker serves both, and poe-queue sends the trade site no request); ADR 0019 replaces the way a gem's kind is learnt (below) with poe2db's list of spirit gems. The craft model and the comparison stand. ADR 0012 puts an entry's trade-link price ahead of the sources below. ADR 0014 describes how the code is organised, and how to add another process; the file paths below predate it.
 
 ## Context
 
