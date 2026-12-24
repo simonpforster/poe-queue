@@ -13,7 +13,7 @@ use super::{BuyPrice, CraftInput, CraftProblem, CraftServiceError, TradeLookup, 
 pub struct GemCraftView {
     pub league: League,
     pub target: GemTarget,
-    /// Read once from the tracker's item properties; `None` while unknown.
+    /// From poe2db's list of spirit gems (ADR 0019); `None` while unknown.
     pub kind: Option<GemKind>,
     pub recipe: CorruptionRecipe,
     pub inputs: Vec<CraftInput>,

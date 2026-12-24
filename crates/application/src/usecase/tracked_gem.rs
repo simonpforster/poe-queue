@@ -337,9 +337,10 @@ impl RefreshGemPrices for TrackedGemPrices {
 
     async fn register_queued(&self) -> Result<usize, CraftServiceError> {
         let wanted = self.wanted().await?;
-        let registered = self.tracked.register_pass(&wanted).await?;
+        let registered = self.tracked.register_pass(&wanted).await;
+        // The list needs no tracker, so an outage doesn't hold kinds back.
         self.learn_kinds(&wanted).await;
-        Ok(registered)
+        Ok(registered?)
     }
 }
 

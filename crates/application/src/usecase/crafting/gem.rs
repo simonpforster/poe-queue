@@ -27,7 +27,7 @@ const VAAL_ORB: &str = "vaal";
 
 pub struct GemCraftUseCase {
     items: Arc<dyn ItemRepository>,
-    /// Skill or spirit, as the tracker's item properties showed.
+    /// Skill or spirit, as poe2db's list of spirit gems showed (ADR 0019).
     kinds: Arc<dyn GemKindRepository>,
     /// `None` when no price service is set up.
     prices: Option<Arc<TrackedGemPrices>>,
@@ -119,7 +119,7 @@ impl GemCraftUseCase {
     ) -> GemCraftView {
         let rate = prices.divine_rate();
         // Skill or spirit decides which uncut gems the craft uses, and only
-        // the tracker's item properties show it: without it there is no craft
+        // poe2db's list settles it: without it there is no craft
         // cost rather than a guessed one.
         let (inputs, input_prices) =
             kind.map_or_else(|| (Vec::new(), None), |k| self.inputs(prices, k));

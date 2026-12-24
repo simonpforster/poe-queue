@@ -66,9 +66,13 @@ impl Poe2dbSpiritGems {
         if !response.status().is_success() {
             return Err(format!("answered {}", response.status()));
         }
-        let body = response.bytes().await.map_err(|e| e.to_string())?;
-        if body.len() > LARGEST_PAGE {
-            return Err("the page is too large".into());
+        let mut response = response;
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+            body.extend_from_slice(&chunk);
+            if body.len() > LARGEST_PAGE {
+                return Err("the page is too large".into());
+            }
         }
         let names = parse_spirit_gems(&String::from_utf8_lossy(&body));
         if names.len() < FEWEST_GEMS {
@@ -145,10 +149,11 @@ fn parse_spirit_gems(html: &str) -> HashSet<String> {
 }
 
 fn class_of(tag: &str) -> &str {
-    let Some(at) = tag.find("class=\"") else {
+    // Only the `class` attribute itself, not `data-class` and the like.
+    let Some(at) = tag.find(" class=\"") else {
         return "";
     };
-    let value = &tag[at + 7..];
+    let value = &tag[at + 8..];
     value.split('"').next().unwrap_or("")
 }
 
@@ -221,6 +226,12 @@ mod tests {
         assert_eq!(names.len(), 60);
         assert!(!names.contains("Skeletal Brute") && !names.contains("Spark"));
         assert!(names.iter().all(|n| !n.contains('<') && !n.contains("&#")));
+    }
+
+    #[test]
+    fn only_the_class_attribute_counts() {
+        let html = r#"<a data-class="gem_red" href="/">Fire</a>"#;
+        assert!(parse_spirit_gems(html).is_empty());
     }
 
     #[test]
