@@ -63,6 +63,8 @@ pub struct OverlayView {
     pub group_id: GroupId,
     /// The league the overlay's prices are in.
     pub league: League,
+    /// Whose board views the overlay's renders count as.
+    pub owner: UserId,
     pub settings: OverlaySettings,
 }
 

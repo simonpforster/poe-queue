@@ -232,6 +232,7 @@ impl QueryGroups for GroupUseCase {
             .map(|t| OverlayView {
                 group_id: t.group_id,
                 league: t.league,
+                owner: t.owner,
                 settings: t.settings,
             }))
     }

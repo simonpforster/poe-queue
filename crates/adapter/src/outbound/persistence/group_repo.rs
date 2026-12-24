@@ -175,7 +175,9 @@ impl GroupRepository for SqliteGroupRepository {
         hash: &OverlayTokenHash,
     ) -> Result<Option<OverlayTarget>, RepoError> {
         let row = sqlx::query_as::<_, OverlayRow>(
-            "SELECT id, league, overlay_depth, overlay_layout, overlay_show_prices
+            "SELECT id, league, overlay_depth, overlay_layout, overlay_show_prices,
+                    (SELECT user_id FROM group_members
+                     WHERE group_id = groups.id AND role = 'owner' LIMIT 1) AS owner_id
              FROM groups WHERE overlay_token_hash = ?",
         )
         .bind(hash.as_str())
@@ -186,6 +188,10 @@ impl GroupRepository for SqliteGroupRepository {
             Ok(OverlayTarget {
                 group_id: GroupId::from_uuid(parse_uuid(&r.id)?),
                 league: league_of(&r.league)?,
+                owner: UserId::from_uuid(parse_uuid(
+                    &r.owner_id
+                        .ok_or_else(|| RepoError::Database("group without an owner".into()))?,
+                )?),
                 settings: settings_of(r.overlay_depth, &r.overlay_layout, r.overlay_show_prices),
             })
         })
@@ -256,6 +262,7 @@ struct OverlayRow {
     overlay_depth: i64,
     overlay_layout: String,
     overlay_show_prices: bool,
+    owner_id: Option<String>,
 }
 
 /// Stored values outside what the form allows are read back as the nearest

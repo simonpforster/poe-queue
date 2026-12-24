@@ -12,6 +12,7 @@ use super::RepoError;
 pub struct OverlayTarget {
     pub group_id: GroupId,
     pub league: League,
+    pub owner: UserId,
     pub settings: OverlaySettings,
 }
 

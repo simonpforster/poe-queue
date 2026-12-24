@@ -25,6 +25,7 @@ use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::group::overlay::OverlaySettings;
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::league::League;
+use poe_queue_domain::user::value::UserId;
 
 use super::items::{Currency, short_amount};
 use super::live::{MAX_INCOMING_BYTES, PING_EVERY, stopping};
@@ -185,9 +186,28 @@ async fn render(state: &AppState, view: &OverlayView) -> Result<String, StatusCo
         )
         .await
         .map_err(|e| internal(&e))?;
+    keep_searches_alive(state, &view.owner, &entries);
     OverlayItems::new(view.settings, entries)
         .render()
         .map_err(|e| internal(&e))
+}
+
+/// An open overlay is a board view by the group's owner as far as the
+/// tracker is concerned (ADR 0021), so prices stay fresh on stream. The
+/// reporter keeps one report a day per search, however often this runs.
+fn keep_searches_alive(state: &AppState, owner: &UserId, entries: &[OverlayEntry]) {
+    let Some(views) = &state.views else {
+        return;
+    };
+    let urls: Vec<String> = entries
+        .iter()
+        .filter_map(|e| e.trade_link.clone())
+        .collect();
+    if urls.is_empty() {
+        return;
+    }
+    let (views, owner) = (views.clone(), owner.clone());
+    tokio::spawn(async move { views.board_loaded(&owner, &urls).await });
 }
 
 /// The token in the path. A path that isn't valid text can't hold one.
@@ -391,6 +411,7 @@ mod tests {
             category: None,
             divine,
             estimated: false,
+            trade_link: None,
         }
     }
 

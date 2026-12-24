@@ -342,6 +342,12 @@ impl GroupRepository for MemGroups {
             .map(|g| OverlayTarget {
                 group_id: g.id().clone(),
                 league: g.league().clone(),
+                owner: g
+                    .members()
+                    .iter()
+                    .find(|m| *m.role() == poe_queue_domain::group::value::Role::Owner)
+                    .map(|m| m.user_id().clone())
+                    .expect("a group has an owner"),
                 settings: *g.overlay_settings(),
             }))
     }

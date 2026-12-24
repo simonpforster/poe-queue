@@ -6,7 +6,7 @@ mod support;
 use reqwest::StatusCode;
 use std::time::{Duration, Instant};
 use support::tracker::{StubTracker, bucket};
-use support::{TestApp, User, Via, spawn_with};
+use support::{TestApp, User, Via, between, spawn_with};
 
 const LINK: &str = "https://www.pathofexile.com/trade2/search/poe2/Standard/H4sIAAAAAAAAA6tWKi5JLCktVrKqVsovKMnMz1OyUsrPy8nMS1Wq1VEqqSxIBQq4ZJYBBRT8i5KUagEn-4_fMgAAAA";
 const TOKEN: &str = "tok_0123456789";
@@ -514,4 +514,43 @@ async fn when_only_the_exalted_read_fails_a_cheap_history_shows_in_divine() {
     s.tracker.base_goes_down();
     let html = s.app.page(&chart_url(&s, &s.linked), Some(&s.alice)).await;
     assert!(html.contains("0.3 to 0.5 div, now 0.5"), "{html}");
+}
+
+#[tokio::test]
+async fn an_open_overlay_is_a_board_view_by_the_owner_once_a_day() {
+    let s = setup().await;
+    let page = s
+        .app
+        .post(
+            &format!("/groups/{}/overlay/enable", s.group),
+            Some(&s.alice),
+            Via::Page,
+            &[],
+        )
+        .await
+        .text()
+        .await
+        .unwrap();
+    let link = between(&page, r#"id="overlay-link" readonly value=""#, "\"");
+    // No session: the overlay is opened by its link alone, twice.
+    s.app.page(link, None).await;
+    s.app.page(link, None).await;
+
+    let until = Instant::now() + Duration::from_secs(5);
+    let sent = loop {
+        let sent = flushed(&s).await;
+        if !sent.is_empty() || Instant::now() > until {
+            break sent;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["kind"], "keepalive");
+    assert_eq!(sent[0]["id"], StubTracker::id_of(LINK));
+
+    // The owner's own board load is the same client and search: nothing new.
+    let board = format!("/groups/{}", s.group);
+    s.app.page(&board, Some(&s.alice)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(flushed(&s).await.len(), 1, "the key is the owner's");
 }

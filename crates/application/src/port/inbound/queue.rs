@@ -177,6 +177,8 @@ pub struct OverlayEntry {
     pub divine: Option<f64>,
     /// The value is an expected craft cost, not a market price.
     pub estimated: bool,
+    /// Not shown: lets the overlay keep the entry's search alive.
+    pub trade_link: Option<String>,
 }
 
 /// What a viewer may do in a group, without loading its queue.

@@ -297,6 +297,7 @@ impl QueryQueue for QueueUseCase {
                 icon_url: e.icon_url,
                 category: e.category,
                 divine: e.value.and_then(|v| v.divine),
+                trade_link: e.trade_link,
                 estimated: e.value.is_some_and(|v| v.source == ValueSource::Craft),
             })
             .collect())
