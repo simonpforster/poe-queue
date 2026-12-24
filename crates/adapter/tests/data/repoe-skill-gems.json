@@ -1,0 +1,55 @@
+{
+ "Metadata/Items/Gem/SkillGemAbyssalLivingBomb": {
+  "base_item": {
+   "display_name": "Untether",
+   "id": "Metadata/Items/Gem/SkillGemAbyssalLivingBomb",
+   "release_state": "released"
+  }
+ },
+ "Metadata/Items/Gem/SkillGemReapersInvocation": {
+  "base_item": {
+   "display_name": "Reaper's Invocation",
+   "id": "Metadata/Items/Gem/SkillGemReapersInvocation",
+   "release_state": "released"
+  }
+ },
+ "Metadata/Items/Gem/SkillGemUniqueEarthboundTriggeredSpark": {
+  "base_item": {
+   "display_name": "Spark",
+   "id": "Metadata/Items/Gem/SkillGemUniqueEarthboundTriggeredSpark",
+   "release_state": "released"
+  }
+ },
+ "Metadata/Items/Gems/SkillGemHeraldOfIce": {
+  "base_item": {
+   "display_name": "Herald of Ice",
+   "id": "Metadata/Items/Gems/SkillGemHeraldOfIce",
+   "release_state": "released"
+  }
+ },
+ "Metadata/Items/Gems/SkillGemSpark": {
+  "base_item": {
+   "display_name": "Spark",
+   "id": "Metadata/Items/Gems/SkillGemSpark",
+   "release_state": "released"
+  }
+ },
+ "Metadata/Items/Gems/UniqueSkillGemHeraldOfIce": {
+  "base_item": {
+   "display_name": "Herald of Ice",
+   "id": "Metadata/Items/Gems/UniqueSkillGemHeraldOfIce",
+   "release_state": "released"
+  }
+ },
+ "Metadata/Items/Gem/SkillGemTestUnreleased": {
+  "base_item": {
+   "display_name": "Not Out Yet",
+   "id": "Metadata/Items/Gem/SkillGemTestUnreleased",
+   "release_state": "unreleased"
+  },
+  "gem_type": "active"
+ },
+ "Metadata/Items/Gem/SkillGemTestNoBase": {
+  "gem_type": "active"
+ }
+}

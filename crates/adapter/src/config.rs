@@ -25,6 +25,7 @@ pub struct Setting {
 
 /// Where the tracker is unless `TRACKER_URL` says otherwise (or `off`).
 const DEFAULT_TRACKER_URL: &str = "http://armitage:8079";
+const DEFAULT_REPOE_URL: &str = "https://repoe-fork.github.io/poe2";
 
 const fn setting(name: &'static str, default: Option<&'static str>) -> Setting {
     Setting { name, default }
@@ -43,6 +44,7 @@ pub const SETTINGS: &[Setting] = &[
     setting("POE_LEAGUE", None),
     setting("POE2SCOUT_URL", Some("https://api.poe2scout.com")),
     setting("POE2DB_URL", Some("https://poe2db.tw")),
+    setting("REPOE_URL", Some("https://repoe-fork.github.io/poe2")),
     setting("PRICE_REFRESH_INTERVAL", Some("30m")),
     setting("TRADE_URL", Some("https://www.pathofexile.com")),
     setting("TRADE_REFRESH_LIMIT", Some("100")),
@@ -106,6 +108,9 @@ pub struct Pricing {
     /// poe2db, whose list of spirit gems says which gems are cut from an
     /// Uncut Spirit Gem (ADR 0019).
     pub poe2db_url: String,
+    /// `RePoE`, which names the gems; `None` (`REPOE_URL=off`) leaves that to
+    /// the tracker (ADR 0019).
+    pub repoe_url: Option<String>,
     /// `None` uses the current softcore league reported by `PoE2` Scout.
     pub league: Option<League>,
     /// How often prices are refreshed; they count as stale after two missed
@@ -193,6 +198,7 @@ impl Default for Pricing {
         Self {
             poe2scout_url: "https://api.poe2scout.com".into(),
             poe2db_url: "https://poe2db.tw".into(),
+            repoe_url: parse_url(DEFAULT_REPOE_URL),
             league: None,
             refresh_interval: minutes(30),
         }
@@ -260,6 +266,7 @@ impl AppConfig {
                 // a league list the only league on offer is Standard.
                 poe2scout_url: "http://127.0.0.1:1".into(),
                 poe2db_url: "http://127.0.0.1:1".into(),
+                repoe_url: None,
                 ..Pricing::default()
             },
             trade: Trade {
@@ -301,6 +308,10 @@ impl AppConfig {
             format!("COOKIE_SECURE={}", self.session.cookie_secure),
             format!("POE2SCOUT_URL={}", pricing.poe2scout_url),
             format!("POE2DB_URL={}", pricing.poe2db_url),
+            format!(
+                "REPOE_URL={}",
+                pricing.repoe_url.as_deref().unwrap_or("off")
+            ),
             format!("POE_LEAGUE={}", league.as_deref().unwrap_or("unset")),
             format!("PRICE_REFRESH_INTERVAL={}", show(pricing.refresh_interval)),
             format!("TRADE_URL={}", trade.url),
@@ -382,6 +393,7 @@ impl AppConfig {
         let pricing = Pricing {
             poe2scout_url: env.url("POE2SCOUT_URL").unwrap_or(defaults.poe2scout_url),
             poe2db_url: env.url("POE2DB_URL").unwrap_or(defaults.poe2db_url),
+            repoe_url: env.repoe_url(),
             league: env.optional("POE_LEAGUE", "1 to 64 characters", |l| League::new(l).ok()),
             refresh_interval: env.duration(
                 "PRICE_REFRESH_INTERVAL",
@@ -634,6 +646,15 @@ impl<F: Fn(&str) -> Option<String>> Env<F> {
             None => parse_url(DEFAULT_TRACKER_URL),
             Some(v) if v.eq_ignore_ascii_case("off") => None,
             Some(_) => self.url("TRACKER_URL"),
+        }
+    }
+
+    /// `REPOE_URL`: `RePoE`'s address unless set, `off` for none.
+    fn repoe_url(&mut self) -> Option<String> {
+        match self.text("REPOE_URL") {
+            None => parse_url(DEFAULT_REPOE_URL),
+            Some(v) if v.eq_ignore_ascii_case("off") => None,
+            Some(_) => self.url("REPOE_URL"),
         }
     }
 

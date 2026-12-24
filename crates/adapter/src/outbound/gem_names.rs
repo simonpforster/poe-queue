@@ -1,9 +1,10 @@
 //! The gems the trade site lists, from the tracker's list of item types
-//! (ADR 0018), so a gem entry's name can be spelled the way the site wants it.
-//! The list is kept for an hour and asked for again with its `ETag`, so an
-//! unchanged list costs a `304`.
+//! (ADR 0018) or, first, `RePoE`'s (`repoe.rs`, ADR 0019), so a gem entry's
+//! name can be spelled the way the site wants it. The tracker's list is kept
+//! for an hour and asked for again with its `ETag`, so an unchanged list
+//! costs a `304`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use poe_queue_application::port::outbound::trade::{GemSearch, GemSearches, Trade
 use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::league::League;
 
+use super::repoe::{GemList, RepoeGemNames};
 use super::trade_query::search_query;
 use crate::url::encode_component;
 
@@ -162,6 +164,22 @@ impl TrackerGemNames {
     }
 }
 
+/// The search for a gem the trade site lists under `name`.
+fn gem_search(trade_url: &str, league: &League, name: String) -> GemSearch {
+    let query = search_query(&name);
+    // The site opens a search written into the address, too.
+    let url = format!(
+        "{trade_url}/trade2/search/poe2/{}?q={}",
+        encode_component(league.as_str()),
+        encode_component(&serde_json::json!({ "query": query }).to_string())
+    );
+    GemSearch {
+        name,
+        query: query.to_string(),
+        url,
+    }
+}
+
 #[async_trait]
 impl GemSearches for TrackerGemNames {
     async fn find(
@@ -170,22 +188,151 @@ impl GemSearches for TrackerGemNames {
         target: &GemTarget,
     ) -> Result<Option<GemSearch>, TradeError> {
         let names = self.load().await?;
-        let Some(name) = names.get(&target.name().to_lowercase()).cloned() else {
-            return Ok(None);
-        };
-        let query = search_query(&name);
-        // The site opens a search written into the address, too.
-        let url = format!(
-            "{}/trade2/search/poe2/{}?q={}",
-            self.trade_url,
-            encode_component(league.as_str()),
-            encode_component(&serde_json::json!({ "query": query }).to_string())
-        );
-        Ok(Some(GemSearch {
-            name,
-            query: query.to_string(),
-            url,
-        }))
+        let found = names.get(&target.name().to_lowercase()).cloned();
+        Ok(found.map(|name| gem_search(&self.trade_url, league, name)))
+    }
+}
+
+/// How many names of a source one but not the other has are listed in the log.
+const SAMPLE: usize = 20;
+/// How long after a failed comparison before the next try.
+const COMPARE_RETRY: Duration = Duration::from_mins(10);
+
+#[derive(Default)]
+struct Compared {
+    /// The `RePoE` version last compared with the tracker's names.
+    done: Option<String>,
+    running: bool,
+    /// After a failed attempt, not before.
+    retry_at: Option<Instant>,
+    warned: bool,
+}
+
+/// Clears `running` however the comparison ends, a panic included.
+struct Running(Arc<std::sync::Mutex<Compared>>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .running = false;
+    }
+}
+
+/// Gem names from `RePoE` (ADR 0019), the tracker's list of item types for what
+/// `RePoE` has no list of yet or doesn't know.
+pub struct GemNames {
+    repoe: RepoeGemNames,
+    tracker: Arc<TrackerGemNames>,
+    comparison: Arc<std::sync::Mutex<Compared>>,
+}
+
+impl GemNames {
+    #[must_use]
+    pub fn new(repoe: RepoeGemNames, tracker: TrackerGemNames) -> Self {
+        Self {
+            repoe,
+            tracker: Arc::new(tracker),
+            comparison: Arc::default(),
+        }
+    }
+
+    /// Once per `RePoE` list, logs how its names differ from the tracker's, in
+    /// a task of its own: the tracker's list may have to be fetched.
+    fn compare_once(&self, list: &Arc<GemList>) {
+        {
+            let mut comparison = self
+                .comparison
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if comparison.running
+                || comparison.done.as_deref() == Some(&list.version)
+                || comparison.retry_at.is_some_and(|at| Instant::now() < at)
+            {
+                return;
+            }
+            comparison.running = true;
+        }
+        let (list, tracker, comparison) =
+            (list.clone(), self.tracker.clone(), self.comparison.clone());
+        let running = Running(comparison);
+        tokio::spawn(async move {
+            let theirs = tracker.load().await;
+            let mut comparison = running
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match theirs {
+                Ok(theirs) => {
+                    comparison.done = Some(list.version.clone());
+                    log_comparison(&list, &theirs);
+                }
+                Err(e) => {
+                    if !std::mem::replace(&mut comparison.warned, true) {
+                        tracing::warn!(error = %e, "gem names not compared: the tracker's names are not loaded");
+                    }
+                    comparison.retry_at = Some(Instant::now() + COMPARE_RETRY);
+                }
+            }
+        });
+    }
+}
+
+/// The names one source has and the other doesn't, in the spellings each has.
+#[derive(Debug, PartialEq)]
+struct Differences<'a> {
+    only_repoe: Vec<&'a str>,
+    only_tracker: Vec<&'a str>,
+}
+
+fn differences<'a>(repoe: &'a GemList, tracker: &'a HashMap<String, String>) -> Differences<'a> {
+    let ours: BTreeSet<&str> = repoe.names().collect();
+    let theirs: BTreeSet<&str> = tracker.values().map(String::as_str).collect();
+    Differences {
+        only_repoe: ours.difference(&theirs).copied().collect(),
+        only_tracker: theirs.difference(&ours).copied().collect(),
+    }
+}
+
+fn log_comparison(repoe: &GemList, tracker: &HashMap<String, String>) {
+    let Differences {
+        only_repoe,
+        only_tracker,
+    } = differences(repoe, tracker);
+    let sample = |names: &[&str]| -> Vec<String> {
+        names.iter().take(SAMPLE).map(ToString::to_string).collect()
+    };
+    tracing::info!(
+        version = %repoe.version,
+        repoe = repoe.by_lowercase.len(),
+        tracker = tracker.len(),
+        only_repoe = only_repoe.len(),
+        only_tracker = only_tracker.len(),
+        repoe_sample = ?sample(&only_repoe),
+        tracker_sample = ?sample(&only_tracker),
+        "gem names compared"
+    );
+}
+
+#[async_trait]
+impl GemSearches for GemNames {
+    async fn find(
+        &self,
+        league: &League,
+        target: &GemTarget,
+    ) -> Result<Option<GemSearch>, TradeError> {
+        if let Some(list) = self.repoe.list() {
+            self.compare_once(&list);
+            if let Some(name) = list.by_lowercase.get(&target.name().to_lowercase()) {
+                return Ok(Some(gem_search(
+                    &self.tracker.trade_url,
+                    league,
+                    name.clone(),
+                )));
+            }
+        }
+        self.tracker.find(league, target).await
     }
 }
 
@@ -343,5 +490,91 @@ mod tests {
         gems.refresh_after = Duration::ZERO;
         assert!(gems.find(&standard(), &spark).await.unwrap().is_some());
         assert_eq!(hits.load(Ordering::SeqCst), 3);
+    }
+
+    /// `RePoE` names as a restarted instance would have them saved, so no request is made.
+    async fn repoe_with(names: &[&str]) -> RepoeGemNames {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../../../migrations/018_repoe_gem_names.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        if !names.is_empty() {
+            sqlx::query("INSERT INTO repoe_gem_names VALUES (1, ?, 0, 'v1', ?)")
+                .bind(poe_queue_domain::time::now().unix_timestamp())
+                .bind(serde_json::to_string(names).unwrap())
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        // Nothing listens here.
+        RepoeGemNames::new("http://127.0.0.1:1", Some(pool))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn repoe_names_come_first_and_the_tracker_answers_for_the_rest() {
+        let (base, _, hits) = tracker(&[(200, "", LIST)]).await;
+        let tracker = HttpPriceTracker::new(&base, None).unwrap();
+        let tracker_names = TrackerGemNames::new(Arc::new(tracker), "https://trade.test");
+        let gems = GemNames::new(repoe_with(&["Spark", "Fresh Gem"]).await, tracker_names);
+        let found = |name: &'static str| {
+            let gems = &gems;
+            async move {
+                gems.find(&standard(), &GemTarget::new(name).unwrap())
+                    .await
+                    .unwrap()
+            }
+        };
+        let fresh = found("fresh gem").await.unwrap();
+        assert_eq!(fresh.name, "Fresh Gem");
+        assert!(
+            fresh
+                .url
+                .starts_with("https://trade.test/trade2/search/poe2/Standard?q=")
+        );
+        assert_eq!(found("SPARK").await.unwrap().name, "Spark");
+        // Unknown to RePoE: the tracker's list is asked.
+        assert_eq!(found("herald of ice").await.unwrap().name, "Herald of Ice");
+        assert_eq!(found("Mageblood").await, None);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn without_a_repoe_list_the_tracker_answers() {
+        let (base, _, _) = tracker(&[(200, "", LIST)]).await;
+        let tracker = HttpPriceTracker::new(&base, None).unwrap();
+        let tracker_names = TrackerGemNames::new(Arc::new(tracker), "https://trade.test");
+        let gems = GemNames::new(repoe_with(&[]).await, tracker_names);
+        let found = gems
+            .find(&standard(), &GemTarget::new("spark").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(found.unwrap().name, "Spark");
+    }
+
+    #[test]
+    fn the_comparison_lists_what_each_source_alone_has_in_its_spelling() {
+        let repoe = GemList::new(
+            "v1".into(),
+            ["Spark", "Herald of Ice", "Ascendancy Gem"].map(String::from),
+        );
+        let tracker = ["Spark", "Herald Of Ice", "Trade Only"]
+            .map(|n| (n.to_lowercase(), n.to_string()))
+            .into();
+        assert_eq!(
+            differences(&repoe, &tracker),
+            Differences {
+                only_repoe: vec!["Ascendancy Gem", "Herald of Ice"],
+                only_tracker: vec!["Herald Of Ice", "Trade Only"],
+            }
+        );
     }
 }

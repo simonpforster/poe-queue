@@ -22,6 +22,7 @@ use tower_sessions_sqlx_store::SqliteStore;
 use poe_queue_application::port::inbound::trade_link::{LinkPrices, PriceTradeLinks};
 use poe_queue_application::port::outbound::tracked_search_repo::TrackedSearchRepository;
 use poe_queue_application::port::outbound::tracker::{PriceTracker, TrackerError};
+use poe_queue_application::port::outbound::trade::GemSearches;
 use poe_queue_application::usecase::auth::AuthUseCase;
 use poe_queue_application::usecase::crafting::gem::GemCraftUseCase;
 use poe_queue_application::usecase::entry_icon::EntryIconUseCase;
@@ -39,7 +40,7 @@ use crate::config::AppConfig;
 use crate::inbound::http::middleware::security_headers;
 use crate::inbound::http::rate_limit::AuthLimits;
 use crate::inbound::http::router::build_router;
-use crate::outbound::gem_names::TrackerGemNames;
+use crate::outbound::gem_names::{GemNames, TrackerGemNames};
 use crate::outbound::persistence::audit_repo::SqliteAuditRepository;
 use crate::outbound::persistence::gem_kind_repo::SqliteGemKindRepository;
 use crate::outbound::persistence::group_repo::SqliteGroupRepository;
@@ -51,6 +52,7 @@ use crate::outbound::persistence::user_repo::SqliteUserRepository;
 use crate::outbound::poe2db::Poe2dbSpiritGems;
 use crate::outbound::pricing::poe2scout::Poe2ScoutClient;
 use crate::outbound::realtime::GroupBroadcaster;
+use crate::outbound::repoe::RepoeGemNames;
 use crate::outbound::tracker::HttpPriceTracker;
 use crate::outbound::trade_query::LocalLinkCategories;
 use crate::password::Argon2PasswordHasher;
@@ -106,7 +108,7 @@ pub enum BuildError {
     Pricing(#[from] PricingError),
     #[error("price tracker client: {0}")]
     Tracker(#[from] TrackerError),
-    #[error("poe2db client: {0}")]
+    #[error("poe2db or RePoE client: {0}")]
     Poe2db(#[from] reqwest::Error),
 }
 
@@ -272,11 +274,19 @@ async fn tracked(
         out.links.clone(),
         pacing.clone(),
     ));
+    let tracker_names = TrackerGemNames::new(tracker.clone(), &config.trade.url);
+    let names: Arc<dyn GemSearches> = match &config.pricing.repoe_url {
+        Some(url) => Arc::new(GemNames::new(
+            RepoeGemNames::new(url, Some(pool.clone())).await?,
+            tracker_names,
+        )),
+        None => Arc::new(tracker_names),
+    };
     let gems = Arc::new(TrackedGemPrices::new(
         tracker.clone(),
         searches.clone(),
         GemSources {
-            names: Arc::new(TrackerGemNames::new(tracker.clone(), &config.trade.url)),
+            names,
             spirit: Arc::new(
                 Poe2dbSpiritGems::new(&config.pricing.poe2db_url, Some(pool.clone())).await?,
             ),

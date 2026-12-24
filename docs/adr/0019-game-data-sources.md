@@ -29,6 +29,19 @@ A gem's kind comes from **poe2db's Spirit Gems page**, `https://poe2db.tw/us/Spi
 - The names are read out of the page's HTML (below). `POE2DB_URL` (default `https://poe2db.tw`) sets the address, so the e2e suite and the tests use a stand-in and never reach poe2db.
 - poe-queue makes no view-counting read of the tracker at all: `GET /searches/{id}` is not called.
 
+### Gem names from RePoE
+
+The tracker is retiring `/item-types`, which only mirrors GGG's item list, so **RePoE now names the gems** and the tracker's list is the fallback until the switch-over. The names only spell a gem the way the trade site wants it in a gem query (`outbound/gem_names.rs`); kinds stay on poe2db.
+
+- `skill_gems.min.json` (about 1.25 MB, 132 KB gzipped, which is asked for), the `base_item.display_name` of every gem whose `base_item.release_state` is `released`. RePoE lists about 1,410 names and the trade site about 1,000; the extras (ascendancy, default-attack and triggered gems) are harmless in a spelling map. All 1,003 names in Exiled-Exchange-2's list, taken from the trade site, match RePoE's spelling exactly.
+- `version.txt` is polled about hourly and the gem file is downloaded again only when the version changes; RePoE follows game patches within hours. `REPOE_URL` (default `https://repoe-fork.github.io/poe2`, `off` for none) sets the address; the e2e suite sets `off` and the tracker's names answer, so the fallback is what it covers.
+- The fetch runs in a task of its own, one polite request pair an hour with the generic `poe-queue/<version>` User-Agent and no personal details. A failure is waited out for 5 minutes, doubling up to an hour, and only the first is logged. A list of fewer than 500 names, or one more than 25% smaller than the last good one, is a failure and the old list stays.
+- The list and its version are kept in `repoe_gem_names` (migration 018), so a restart neither loses them nor downloads again.
+- A lookup uses RePoE's spelling first and asks the tracker's list only when RePoE has no list yet or doesn't know the name.
+- Once per new RePoE list, the log says how many names each source has and up to 20 names only one of them has (`gem names compared`), to prepare the switch-over after a game patch with both running. After it, poe-queue stops calling `/item-types`.
+- RePoE also names gems the trade site doesn't list (ascendancy, default-attack and triggered gems). They now resolve as found and are registered with the tracker, where they sit pending, instead of showing "unknown gem". The step 2 comparison checks this.
+- Terms: the data is MIT-licensed code with game data owned by Grinding Gear Games; the test fixture is a small excerpt.
+
 ## Sources examined
 
 1. **The `Reservation` property on the cheapest listing** (ADR 0011's rule). The tracker 1.7.0 serves it only on `GET /searches/{id}` and `/listings`, both counted as views. Rejected: wrong for skeletal minions (above), and view-counting.

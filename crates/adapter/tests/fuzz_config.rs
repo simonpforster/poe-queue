@@ -113,7 +113,8 @@ fn valid(key: &str) -> BoxedStrategy<String> {
             .boxed(),
         "TRUSTED_PROXY_HOPS" => (0u8..6).prop_map(|n| n.to_string()).boxed(),
         "REGISTER_LIMIT" => (1usize..=100_000).prop_map(|n| n.to_string()).boxed(),
-        "PUBLIC_URL" | "POE2SCOUT_URL" | "POE2DB_URL" | "TRADE_URL" | "TRACKER_URL" => url,
+        "PUBLIC_URL" | "POE2SCOUT_URL" | "POE2DB_URL" | "REPOE_URL" | "TRADE_URL"
+        | "TRACKER_URL" => url,
         "TRACKER_TOKEN" => "[A-Za-z0-9_-]{8,40}".boxed(),
         "TRACKER_CLIENT_KEY_SECRET" => "[A-Za-z0-9]{16,40}".boxed(),
         "POE_LEAGUE" => "[A-Za-z][A-Za-z0-9]{0,20}".boxed(),
@@ -217,6 +218,7 @@ proptest! {
                     "PUBLIC_URL",
                     "POE2SCOUT_URL",
                     "POE2DB_URL",
+                    "REPOE_URL",
                     "TRADE_URL",
                     "TRACKER_URL",
                 ] {
