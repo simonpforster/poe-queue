@@ -274,9 +274,6 @@ fn overlay_of(row: &GroupRow) -> Overlay {
     }
 }
 
-/// Groups from before leagues have '' until the default league is known and
-/// assigned to them (see `ItemUseCase::prepare_leagues`). Until then they
-/// show as Standard.
 fn settings_of(depth: i64, layout: &str, show_prices: bool) -> OverlaySettings {
     let depth =
         u8::try_from(depth.clamp(i64::from(MIN_OVERLAY_DEPTH), i64::from(MAX_OVERLAY_DEPTH)))
@@ -288,6 +285,9 @@ fn settings_of(depth: i64, layout: &str, show_prices: bool) -> OverlaySettings {
     }
 }
 
+/// Groups from before leagues have '' until the default league is known and
+/// assigned to them (see `ItemUseCase::prepare_leagues`). Until then they
+/// show as Standard.
 fn league_of(name: &str) -> Result<League, RepoError> {
     if name.is_empty() {
         return Ok(League::standard());
