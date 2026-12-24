@@ -15,6 +15,7 @@ use poe_queue_application::port::outbound::catalogue_history::{CatalogueHistory,
 use poe_queue_application::port::outbound::pricing::{
     ExternalLeague, ExternalPricedItem, PricingError, PricingService,
 };
+use poe_queue_application::usecase::price_history::DETAIL_DAYS;
 use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
 use poe_queue_domain::time::{Timestamp, now, parse_db_string};
@@ -29,6 +30,8 @@ const SEPARATOR_API_ID: &str = "sep";
 /// The history has a point an hour; a read never asks for more than a league
 /// of them (four months, with room to spare).
 const MAX_LOG_COUNT: i64 = 3_000;
+// The detail page's range, in hours, and the margin `history` adds, must fit.
+const _: () = assert!(MAX_LOG_COUNT >= DETAIL_DAYS * 24 + 2);
 
 pub struct Poe2ScoutClient {
     http: reqwest::Client,

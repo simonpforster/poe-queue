@@ -43,7 +43,7 @@ const CARD_DAYS: i64 = 8;
 const CARD_RESOLUTION: Resolution = Resolution::Hour;
 /// The detail page reaches back about a league (four months) in 6 hour
 /// buckets: 480 of the tracker's 1,500 at most.
-const DETAIL_DAYS: i64 = 120;
+pub const DETAIL_DAYS: i64 = 120;
 const DETAIL_RESOLUTION: Resolution = Resolution::Hours6;
 
 /// How long a read of the tracker is reused, for failures as well, so a card

@@ -16,7 +16,10 @@ const FRESH_FOR: StdDuration = StdDuration::from_mins(30);
 /// A failure is kept briefly, so an outage isn't asked about by every card.
 const FAILURE_FOR: StdDuration = StdDuration::from_mins(2);
 /// A read that takes longer is given up on: the page shows a note instead.
-const READ_TIMEOUT: StdDuration = StdDuration::from_secs(10);
+/// The client spaces its requests 500 ms apart and times each one out after
+/// 30 s, so this has to cover a queue of them as well: it is only the backstop
+/// for a source that never answers.
+const READ_TIMEOUT: StdDuration = StdDuration::from_secs(60);
 const LIMIT: usize = 256;
 
 type Key = (League, i64, HistoryRange);
@@ -111,7 +114,8 @@ impl CachedCatalogueHistory {
             // A slot someone holds is in use; the rest are only memory.
             slots.retain(|_, slot| Arc::strong_count(slot) > 1);
             if slots.len() >= LIMIT {
-                // Every slot is in use: this key reads without being kept.
+                // Every slot is in use: this key reads without being kept, so
+                // one request at a time per key doesn't hold for it.
                 return Slot::default();
             }
         }
