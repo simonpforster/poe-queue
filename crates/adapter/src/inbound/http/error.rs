@@ -21,10 +21,13 @@ pub fn group_error_status(err: &GroupServiceError) -> StatusCode {
         }
         GroupServiceError::Domain(e) => match e {
             GroupError::InsufficientPermission | GroupError::NotAMember => StatusCode::FORBIDDEN,
-            GroupError::AlreadyMember | GroupError::OwnerCannotLeaveWithMembers => {
-                StatusCode::CONFLICT
-            }
-            GroupError::InvalidGroupName | GroupError::CannotKickSelf => StatusCode::BAD_REQUEST,
+            GroupError::AlreadyMember
+            | GroupError::OwnerCannotLeaveWithMembers
+            | GroupError::OverlayAlreadyEnabled
+            | GroupError::OverlayNotEnabled => StatusCode::CONFLICT,
+            GroupError::InvalidGroupName
+            | GroupError::CannotKickSelf
+            | GroupError::InvalidOverlayDepth => StatusCode::BAD_REQUEST,
         },
         GroupServiceError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }

@@ -20,6 +20,9 @@ pub enum AuditAction {
     GroupVisibilityChanged,
     InviteCodeRegenerated,
     GroupLeagueChanged,
+    OverlayLinkCreated,
+    OverlayLinkDisabled,
+    OverlaySettingsChanged,
 }
 
 impl std::fmt::Display for AuditAction {
@@ -41,6 +44,9 @@ impl std::fmt::Display for AuditAction {
             AuditAction::GroupVisibilityChanged => write!(f, "group_visibility_changed"),
             AuditAction::InviteCodeRegenerated => write!(f, "invite_code_regenerated"),
             AuditAction::GroupLeagueChanged => write!(f, "group_league_changed"),
+            AuditAction::OverlayLinkCreated => write!(f, "overlay_link_created"),
+            AuditAction::OverlayLinkDisabled => write!(f, "overlay_link_disabled"),
+            AuditAction::OverlaySettingsChanged => write!(f, "overlay_settings_changed"),
         }
     }
 }
@@ -66,6 +72,9 @@ impl std::str::FromStr for AuditAction {
             "group_visibility_changed" => Ok(AuditAction::GroupVisibilityChanged),
             "invite_code_regenerated" => Ok(AuditAction::InviteCodeRegenerated),
             "group_league_changed" => Ok(AuditAction::GroupLeagueChanged),
+            "overlay_link_created" => Ok(AuditAction::OverlayLinkCreated),
+            "overlay_link_disabled" => Ok(AuditAction::OverlayLinkDisabled),
+            "overlay_settings_changed" => Ok(AuditAction::OverlaySettingsChanged),
             other => Err(format!("unknown audit action: {other}")),
         }
     }

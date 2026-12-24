@@ -8,7 +8,7 @@ use super::is_fixi;
 use askama::Template;
 use axum::Form;
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use uuid::Uuid;
 
@@ -33,7 +33,7 @@ use super::crafting::gem::{GemCraftNote, spawn_lookup};
 use super::error::{AppError, group_error_status};
 use super::item_icons::icon_ref;
 use super::items::{PriceTag, catalogue_icon_ref, exact_price, format_price};
-use super::pages::{GroupPage, render_template};
+use super::pages::{GroupPage, OverlayFragment, OverlayPanel, render_template};
 use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
@@ -267,6 +267,10 @@ pub struct AddResultsFragment {
 pub struct PageErrors {
     pub group: Option<String>,
     pub queue: Option<String>,
+    /// The overlay link just made. It is shown once, in this response only.
+    pub overlay_link: Option<String>,
+    /// Show the overlay settings in the page instead of loading them later.
+    pub overlay_open: bool,
 }
 
 async fn add_results(
@@ -338,10 +342,58 @@ pub async fn render_group_page(
     };
     let mut page = GroupPage::from_view(view, user, errors.group, board, add_query, results);
     page.invite_base = state.invite_base.clone();
+    if let Some(panel) = &mut page.overlay {
+        panel.link = errors
+            .overlay_link
+            .map(|token| format!("{}/overlay/{token}", state.invite_base));
+        panel.open = errors.overlay_open || panel.link.is_some();
+    }
     if page.is_owner {
         page.leagues = state.leagues.selectable().await;
     }
-    (status, render_template(&page)).into_response()
+    let mut res = (status, render_template(&page)).into_response();
+    if page.overlay.as_ref().is_some_and(|o| o.link.is_some()) {
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    res
+}
+
+/// `GET /groups/{id}/overlay`: the owner's overlay settings. With `FX-Request`
+/// it returns only the card, which the group page loads after first paint.
+pub async fn overlay_settings(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let group_id = GroupId::from_uuid(id);
+    let overlay = match state.groups.view(&group_id, Some(&user.user_id)).await {
+        Ok(view) => view.overlay,
+        Err(e) => return AppError::from(e).into_response(),
+    };
+    if overlay.is_none() {
+        return AppError(StatusCode::FORBIDDEN, "insufficient permission".into()).into_response();
+    }
+    if !is_fixi(&headers) {
+        let errors = PageErrors {
+            overlay_open: true,
+            ..PageErrors::default()
+        };
+        return render_group_page(
+            &state,
+            &group_id,
+            Some(user),
+            StatusCode::OK,
+            errors,
+            String::new(),
+        )
+        .await;
+    }
+    render_template(&OverlayFragment {
+        id: id.to_string(),
+        overlay: overlay.map(OverlayPanel::new),
+    })
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -412,7 +464,7 @@ pub async fn group_error_page(
     }
     let errors = PageErrors {
         group: Some(err.to_string()),
-        queue: None,
+        ..PageErrors::default()
     };
     render_group_page(
         state,
@@ -475,8 +527,8 @@ async fn respond(
                 .into_response();
         }
         let errors = PageErrors {
-            group: None,
             queue: error,
+            ..PageErrors::default()
         };
         return render_group_page(state, &group_id, Some(user), status, errors, String::new())
             .await;

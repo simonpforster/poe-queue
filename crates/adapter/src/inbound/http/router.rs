@@ -71,6 +71,20 @@ pub fn build_router(state: AppState) -> Router {
             "/groups/{id}/invite/regenerate",
             post(groups::regenerate_invite),
         )
+        .route("/groups/{id}/overlay", get(queue::overlay_settings))
+        .route("/groups/{id}/overlay/enable", post(groups::enable_overlay))
+        .route(
+            "/groups/{id}/overlay/regenerate",
+            post(groups::regenerate_overlay),
+        )
+        .route(
+            "/groups/{id}/overlay/disable",
+            post(groups::disable_overlay),
+        )
+        .route(
+            "/groups/{id}/overlay/settings",
+            post(groups::set_overlay_settings),
+        )
         .route(
             "/groups/{id}/members/{user_id}/kick",
             post(groups::kick_member),

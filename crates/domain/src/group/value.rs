@@ -73,6 +73,11 @@ impl Role {
     }
 
     #[must_use]
+    pub fn can_manage_overlay(&self) -> bool {
+        matches!(self, Role::Owner)
+    }
+
+    #[must_use]
     pub fn can_change_visibility(&self) -> bool {
         matches!(self, Role::Owner)
     }

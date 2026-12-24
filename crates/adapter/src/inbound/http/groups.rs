@@ -1,19 +1,24 @@
 use super::group_url;
 use axum::Form;
 use axum::extract::{Extension, Path, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use uuid::Uuid;
 
 use poe_queue_application::port::inbound::auth::AuthenticatedUser;
 use poe_queue_application::port::inbound::group::{GroupServiceError, LeaveOutcome, ManageGroups};
 use poe_queue_application::port::inbound::item::RefreshPrices;
+use poe_queue_domain::group::error::GroupError;
+use poe_queue_domain::group::overlay::{
+    OverlayDepth, OverlayLayout, OverlaySettings, OverlayToken,
+};
 use poe_queue_domain::group::value::{GroupId, Visibility};
 use poe_queue_domain::league::League;
 use poe_queue_domain::user::value::UserId;
 
 use super::error::{AppError, group_error_status};
 use super::pages::build_dashboard;
-use super::queue::group_error_page;
+use super::queue::{PageErrors, group_error_page, render_group_page};
 use crate::state::AppState;
 
 #[derive(serde::Deserialize)]
@@ -180,6 +185,126 @@ pub async fn set_league(
         }
     }
     group_result(&state, user, group_id, result).await
+}
+
+#[derive(serde::Deserialize)]
+pub struct OverlayForm {
+    pub depth: String,
+    pub layout: String,
+    /// A checkbox: present only when ticked.
+    #[serde(default)]
+    pub show_prices: Option<String>,
+}
+
+/// Back to the overlay settings on success.
+async fn overlay_result(
+    state: &AppState,
+    user: AuthenticatedUser,
+    group_id: GroupId,
+    result: Result<(), GroupServiceError>,
+) -> Response {
+    match result {
+        Ok(()) => Redirect::to(&format!("{}/overlay", group_url(&group_id))).into_response(),
+        Err(e) => group_error_page(state, &group_id, user, e).await,
+    }
+}
+
+/// The one place the link can be seen: the answer to the request that made
+/// it, not a redirect, so the secret is never kept anywhere to fetch again.
+async fn overlay_link_result(
+    state: &AppState,
+    user: AuthenticatedUser,
+    group_id: GroupId,
+    result: Result<OverlayToken, GroupServiceError>,
+) -> Response {
+    match result {
+        Ok(token) => {
+            let errors = PageErrors {
+                overlay_link: Some(token.as_str().to_string()),
+                ..PageErrors::default()
+            };
+            render_group_page(
+                state,
+                &group_id,
+                Some(user),
+                StatusCode::OK,
+                errors,
+                String::new(),
+            )
+            .await
+        }
+        Err(e) => group_result(state, user, group_id, Err(e)).await,
+    }
+}
+
+pub async fn enable_overlay(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let group_id = GroupId::from_uuid(id);
+    let result = state.groups.enable_overlay(&user.user_id, &group_id).await;
+    overlay_link_result(&state, user, group_id, result).await
+}
+
+pub async fn regenerate_overlay(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let group_id = GroupId::from_uuid(id);
+    let result = state
+        .groups
+        .regenerate_overlay_token(&user.user_id, &group_id)
+        .await;
+    overlay_link_result(&state, user, group_id, result).await
+}
+
+pub async fn disable_overlay(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let group_id = GroupId::from_uuid(id);
+    let result = state.groups.disable_overlay(&user.user_id, &group_id).await;
+    overlay_result(&state, user, group_id, result).await
+}
+
+pub async fn set_overlay_settings(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    Path(id): Path<Uuid>,
+    Form(form): Form<OverlayForm>,
+) -> Response {
+    let Ok(layout) = form.layout.parse::<OverlayLayout>() else {
+        return AppError(
+            axum::http::StatusCode::BAD_REQUEST,
+            "invalid overlay layout".into(),
+        )
+        .into_response();
+    };
+    let group_id = GroupId::from_uuid(id);
+    let depth = form
+        .depth
+        .trim()
+        .parse::<u8>()
+        .map_err(|_| GroupError::InvalidOverlayDepth)
+        .and_then(OverlayDepth::new);
+    let result = match depth {
+        Ok(depth) => {
+            let settings = OverlaySettings {
+                depth,
+                layout,
+                show_prices: form.show_prices.is_some(),
+            };
+            state
+                .groups
+                .set_overlay_settings(&user.user_id, &group_id, settings)
+                .await
+        }
+        Err(e) => Err(e.into()),
+    };
+    overlay_result(&state, user, group_id, result).await
 }
 
 pub async fn delete_group(

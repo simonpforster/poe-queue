@@ -1570,6 +1570,7 @@ name = "poe-queue-domain"
 version = "0.2.0"
 dependencies = [
  "proptest",
+ "sha2",
  "thiserror",
  "time",
  "uuid",
