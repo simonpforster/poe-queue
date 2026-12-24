@@ -20,10 +20,15 @@ const READ_TIMEOUT: StdDuration = StdDuration::from_secs(10);
 const LIMIT: usize = 256;
 
 type Key = (League, i64, HistoryRange);
-/// `Err` is a failed read, which says nothing more than that.
-type Read = Result<Arc<[CataloguePoint]>, ()>;
+/// What the last read of a key gave, and when. A failed read keeps the points
+/// of the one before it, which are stale but better than none.
+struct Last {
+    when: Instant,
+    ok: bool,
+    points: Option<Arc<[CataloguePoint]>>,
+}
 /// One read of a key, held across the request so a second asker waits for it.
-type Slot = Arc<tokio::sync::Mutex<Option<(Instant, Read)>>>;
+type Slot = Arc<tokio::sync::Mutex<Option<Last>>>;
 
 pub struct CachedCatalogueHistory {
     source: Arc<dyn CatalogueHistory>,
@@ -64,14 +69,14 @@ impl CachedCatalogueHistory {
     ) -> Option<Arc<[CataloguePoint]>> {
         let slot = self.slot((league.clone(), catalogue_id, range));
         let mut held = slot.lock().await;
-        if let Some((when, read)) = held.as_ref() {
-            let lifetime = if read.is_ok() {
+        if let Some(last) = held.as_ref() {
+            let lifetime = if last.ok {
                 self.fresh_for
             } else {
                 self.failure_for
             };
-            if when.elapsed() < lifetime {
-                return read.clone().ok();
+            if last.when.elapsed() < lifetime {
+                return last.points.clone();
             }
         }
         let read = match tokio::time::timeout(
@@ -80,18 +85,24 @@ impl CachedCatalogueHistory {
         )
         .await
         {
-            Ok(Ok(points)) => Ok(points.into()),
+            Ok(Ok(points)) => Some(Arc::from(points)),
             Ok(Err(e)) => {
                 tracing::debug!(error = %e, "no catalogue price history");
-                Err(())
+                None
             }
             Err(_) => {
                 tracing::debug!("catalogue price history timed out");
-                Err(())
+                None
             }
         };
-        *held = Some((Instant::now(), read.clone()));
-        read.ok()
+        let ok = read.is_some();
+        let points = read.or_else(|| held.take().and_then(|last| last.points));
+        *held = Some(Last {
+            when: Instant::now(),
+            ok,
+            points: points.clone(),
+        });
+        points
     }
 
     fn slot(&self, key: Key) -> Slot {
@@ -100,7 +111,8 @@ impl CachedCatalogueHistory {
             // A slot someone holds is in use; the rest are only memory.
             slots.retain(|_, slot| Arc::strong_count(slot) > 1);
             if slots.len() >= LIMIT {
-                slots.clear();
+                // Every slot is in use: this key reads without being kept.
+                return Slot::default();
             }
         }
         slots.entry(key).or_default().clone()
@@ -218,6 +230,39 @@ mod tests {
         assert!(!read(&cache, 1, HistoryRange::Week).await);
         assert!(!read(&cache, 1, HistoryRange::Week).await);
         assert_eq!(source.calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_keeps_the_points_it_had() {
+        struct Flaky(AtomicUsize);
+        #[async_trait]
+        impl CatalogueHistory for Flaky {
+            async fn history(
+                &self,
+                _: &League,
+                _: i64,
+                since: Timestamp,
+            ) -> Result<Vec<CataloguePoint>, PricingError> {
+                if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Ok(vec![CataloguePoint {
+                        at: since,
+                        price_exalted: 1.0,
+                    }])
+                } else {
+                    Err(PricingError::Unavailable("down".into()))
+                }
+            }
+        }
+        let cache = CachedCatalogueHistory::with_lifetimes(
+            Arc::new(Flaky(AtomicUsize::new(0))),
+            StdDuration::ZERO,
+            FAILURE_FOR,
+        );
+        assert!(read(&cache, 1, HistoryRange::Week).await);
+        assert!(
+            read(&cache, 1, HistoryRange::Week).await,
+            "the refresh failed; the old points stand in"
+        );
     }
 
     #[tokio::test]

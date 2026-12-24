@@ -114,8 +114,8 @@ impl CatalogueHistory for Poe2ScoutClient {
         catalogue_id: i64,
         since: Timestamp,
     ) -> Result<Vec<CataloguePoint>, PricingError> {
-        // One point an hour, newest first: ask for the hours back to `since`
-        // and one over, so the point just before it is there to compare with.
+        // One point an hour, newest first: ask for the hours back to `since`,
+        // with a little over for a clock a little behind.
         let log_count = ((now() - since).whole_hours() + 2).clamp(2, MAX_LOG_COUNT);
         let path = format!(
             "/poe2/Leagues/{}/Items/{catalogue_id}/History?logCount={log_count}",
