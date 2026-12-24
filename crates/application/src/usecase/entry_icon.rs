@@ -104,7 +104,9 @@ impl KeepEntryIcons for EntryIconUseCase {
         let mut changed = vec![];
         for (league, entry) in self.queues.all_entries().await? {
             let mut icon = entry.poe_item_id().and_then(|id| icons.get(id)).cloned();
-            if icon.is_none() {
+            // A listing's image only fills a gap: the cheapest listing changes
+            // often, and boards aren't redrawn for that.
+            if icon.is_none() && entry.icon().is_none() {
                 icon = self.traded(&league, &entry).await;
             }
             if icon.is_none() && entry.icon().is_none() {

@@ -342,6 +342,19 @@ impl PriceTracker for HttpPriceTracker {
         if response.status() == StatusCode::NOT_MODIFIED {
             return Ok(ItemTypes::NotModified);
         }
+        // Not ready yet: the tracker says when to come back. Only this call
+        // reads a 503 that way; for the others it is an outage.
+        if response.status() == StatusCode::SERVICE_UNAVAILABLE
+            && let Some(retry_after_secs) = response
+                .headers()
+                .get(RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok())
+        {
+            return Err(TrackerError::RateLimited {
+                retry_after_secs: retry_after_secs.clamp(1, MAX_RETRY_SECS),
+            });
+        }
         let response = check(response, false, &self.refusal_logged).await?;
         let etag = response
             .headers()

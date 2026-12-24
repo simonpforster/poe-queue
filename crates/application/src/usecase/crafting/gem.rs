@@ -560,7 +560,7 @@ mod tests {
         assert_eq!(v.kind, None, "not known until the search is read");
         assert_eq!(v.icon.as_ref().map(ItemIcon::as_str), Some(ARC_ICON));
         f.events.take();
-        f.uc.read_queued().await.unwrap();
+        f.uc.refresh_queued().await.unwrap();
         assert!(
             f.events.take().contains(&DomainEvent::PricesRefreshed),
             "boards redraw with the craft cost"
@@ -569,7 +569,7 @@ mod tests {
         assert_eq!(v.kind, Some(GemKind::Spirit));
         assert_eq!(v.craft_problem, None);
         assert!(v.estimate.is_some());
-        f.uc.read_queued().await.unwrap();
+        f.uc.refresh_queued().await.unwrap();
         assert_eq!(f.tracker.search_calls.lock().unwrap().len(), 1, "read once");
     }
 
@@ -578,19 +578,73 @@ mod tests {
         let f = fixture(true, vec![]).await;
         arc_with_properties(&f, &[("Level", "21"), ("Cost", "10 Mana")]);
         f.page("Arc").await;
-        f.uc.read_queued().await.unwrap();
+        f.uc.refresh_queued().await.unwrap();
         assert_eq!(f.page("Arc").await.kind, Some(GemKind::Skill));
     }
 
     #[tokio::test]
-    async fn no_properties_to_go_by_leaves_the_kind_unknown_and_is_asked_again() {
+    async fn a_kind_that_cannot_be_settled_is_left_alone_for_a_while() {
         let f = fixture(true, vec![]).await;
         arc_with_properties(&f, &[]);
         f.page("Arc").await;
-        f.uc.read_queued().await.unwrap();
-        f.uc.read_queued().await.unwrap();
+        f.uc.refresh_queued().await.unwrap();
+        f.uc.refresh_queued().await.unwrap();
         assert_eq!(f.page("Arc").await.kind, None);
-        assert_eq!(f.tracker.search_calls.lock().unwrap().len(), 2);
+        assert_eq!(
+            f.tracker.search_calls.lock().unwrap().len(),
+            1,
+            "not asked again at once"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_plain_gem_is_a_skill_gem() {
+        let f = fixture(true, vec![]).await;
+        arc_with_properties(&f, &[("Quality", "+20%")]);
+        {
+            let mut searches = f.tracker.searches.lock().unwrap();
+            let found = searches.get_mut(ID_ARC).unwrap().as_mut().unwrap();
+            let item = found
+                .latest
+                .as_mut()
+                .unwrap()
+                .cheapest_item
+                .as_mut()
+                .unwrap();
+            item.rarity = Some("rare".into());
+        }
+        f.page("Arc").await;
+        f.uc.refresh_queued().await.unwrap();
+        assert_eq!(f.page("Arc").await.kind, None, "not clearly a gem");
+    }
+
+    #[tokio::test]
+    async fn the_last_image_stays_while_there_is_no_fresh_snapshot() {
+        let f = fixture(true, vec![]).await;
+        arc_with_properties(&f, &[("Level", "21")]);
+        assert_eq!(
+            f.page("Arc")
+                .await
+                .icon
+                .map(|i| i.as_str().to_string())
+                .as_deref(),
+            Some(ARC_ICON)
+        );
+        *f.tracker.latest.lock().unwrap() = Some(Ok(LatestPrices {
+            items: vec![LatestItem {
+                id: id(ID_ARC),
+                state: TrackedState::Dormant,
+                latest: None,
+            }],
+            not_found: vec![],
+        }));
+        f.uc.refresh_queued().await.unwrap();
+        let v = f.page("Arc").await;
+        assert_eq!(v.buy, None);
+        assert_eq!(
+            v.icon.map(|i| i.as_str().to_string()).as_deref(),
+            Some(ARC_ICON)
+        );
     }
 
     #[tokio::test]

@@ -11,7 +11,9 @@ use async_trait::async_trait;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-use poe_queue_application::port::outbound::tracker::{ItemTypes, PriceTracker, Realm};
+use poe_queue_application::port::outbound::tracker::{
+    ItemTypes, PriceTracker, Realm, TrackerError,
+};
 use poe_queue_application::port::outbound::trade::{GemSearch, GemSearches, TradeError};
 use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::league::League;
@@ -20,8 +22,10 @@ use super::trade_query::search_query;
 use crate::url::encode_component;
 
 const REFRESH_AFTER: Duration = Duration::from_hours(1);
-/// How long a failure to load the names is remembered.
+/// How long a failure to load the names is remembered, unless the tracker
+/// says how long to wait.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
+const LONGEST_WAIT: Duration = Duration::from_hours(1);
 
 #[derive(Default)]
 struct Names {
@@ -29,7 +33,10 @@ struct Names {
     by_lowercase: Option<Arc<HashMap<String, String>>>,
     etag: Option<String>,
     checked: Option<Instant>,
+    /// Until when a failure is waited out, and what it was.
     failed: Option<(Instant, TradeError)>,
+    /// Whether the last failure was logged: later ones are quiet until a load works.
+    warned: bool,
 }
 
 pub struct TrackerGemNames {
@@ -69,8 +76,8 @@ impl TrackerGemNames {
         {
             return Some(Ok(loaded.clone()));
         }
-        if let Some((at, error)) = &names.failed
-            && at.elapsed() < RETRY_AFTER
+        if let Some((until, error)) = &names.failed
+            && Instant::now() < *until
         {
             return Some(names.by_lowercase.clone().ok_or_else(|| error.clone()));
         }
@@ -110,6 +117,11 @@ impl TrackerGemNames {
                     "unchanged, but nothing was loaded".into(),
                 ));
             }
+            // A list with no gems is no list: keep what was loaded.
+            Ok(ItemTypes::Listed { entries, .. }) if entries.is_empty() => {
+                let error = Self::failed(&mut names, "the list has no gems".into());
+                return names.by_lowercase.clone().ok_or(error);
+            }
             Ok(ItemTypes::Listed { etag, entries }) => {
                 names.by_lowercase = Some(Arc::new(
                     entries
@@ -120,13 +132,23 @@ impl TrackerGemNames {
                 names.etag = etag;
             }
             Err(e) => {
-                tracing::warn!(error = %e, "gem names not loaded from the tracker");
-                let error = Self::failed(&mut names, e.to_string());
+                let wait = match e {
+                    TrackerError::RateLimited { retry_after_secs } => {
+                        Duration::from_secs(retry_after_secs).clamp(RETRY_AFTER, LONGEST_WAIT)
+                    }
+                    _ => RETRY_AFTER,
+                };
+                if !std::mem::replace(&mut names.warned, true) {
+                    tracing::warn!(error = %e, "gem names not loaded from the tracker");
+                }
+                let error = TradeError::Unavailable(e.to_string());
+                names.failed = Some((Instant::now() + wait, error.clone()));
                 return names.by_lowercase.clone().ok_or(error);
             }
         }
         names.checked = Some(Instant::now());
         names.failed = None;
+        names.warned = false;
         names
             .by_lowercase
             .clone()
@@ -135,7 +157,7 @@ impl TrackerGemNames {
 
     fn failed(names: &mut Names, reason: String) -> TradeError {
         let error = TradeError::Unavailable(reason);
-        names.failed = Some((Instant::now(), error.clone()));
+        names.failed = Some((Instant::now() + RETRY_AFTER, error.clone()));
         error
     }
 }
@@ -296,5 +318,30 @@ mod tests {
             assert!(matches!(error, TradeError::Unavailable(_)), "{error:?}");
         }
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_503_with_retry_after_is_waited_out_and_an_empty_list_changes_nothing() {
+        let (base, _, hits) = tracker(&[
+            (503, "retry-after: 120\r\n", ""),
+            (200, "", LIST),
+            (
+                200,
+                "",
+                r#"{"realm":"poe2","categories":[{"id":"gem","label":"Gems","entries":[]}]}"#,
+            ),
+        ])
+        .await;
+        let mut gems = names(&base);
+        let spark = GemTarget::new("Spark").unwrap();
+        gems.find(&standard(), &spark).await.unwrap_err();
+        let wait = gems.state().failed.as_ref().unwrap().0 - Instant::now();
+        assert!(wait > Duration::from_secs(100), "{wait:?}");
+        // Wait over: loaded, then an empty list keeps the names.
+        gems.state().failed = None;
+        gems.find(&standard(), &spark).await.unwrap().unwrap();
+        gems.refresh_after = Duration::ZERO;
+        assert!(gems.find(&standard(), &spark).await.unwrap().is_some());
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
     }
 }

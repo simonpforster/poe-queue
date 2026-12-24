@@ -240,7 +240,18 @@ impl Tracked {
                 _ => return Ok(None),
             }
         };
-        let search = self.tracker.search(&id).await?;
+        if let Some(retry_after_secs) = self.gate.backing_off() {
+            return Err(TrackerError::RateLimited { retry_after_secs });
+        }
+        let search = match self.tracker.search(&id).await {
+            Ok(search) => search,
+            Err(e) => {
+                if let TrackerError::RateLimited { retry_after_secs } = e {
+                    self.gate.back_off(retry_after_secs);
+                }
+                return Err(e);
+            }
+        };
         Ok(search.latest.and_then(|l| l.cheapest_item))
     }
 

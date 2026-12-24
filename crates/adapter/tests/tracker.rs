@@ -1058,3 +1058,28 @@ async fn item_types_not_ready_is_unavailable() {
         .unwrap_err();
     assert!(matches!(err, TrackerError::Unavailable(_)), "{err:?}");
 }
+
+#[tokio::test]
+async fn item_types_not_ready_says_when_to_come_back() {
+    let (base, _) = tracker(|_, _, _| {
+        let mut res = problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "item-types-not-ready",
+            "not yet",
+        );
+        res.headers_mut()
+            .insert(header::RETRY_AFTER, "45".parse().unwrap());
+        res
+    })
+    .await;
+    let err = client(&base, None)
+        .item_types(Realm::Poe2, "gem", None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        TrackerError::RateLimited {
+            retry_after_secs: 45
+        }
+    );
+}
