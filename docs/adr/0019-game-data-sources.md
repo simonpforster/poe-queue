@@ -39,6 +39,7 @@ The tracker is retiring `/item-types`, which only mirrors GGG's item list, so **
 - The list and its version are kept in `repoe_gem_names` (migration 018), so a restart neither loses them nor downloads again.
 - A lookup uses RePoE's spelling first and asks the tracker's list only when RePoE has no list yet or doesn't know the name.
 - Once per new RePoE list, the log says how many names each source has and up to 20 names only one of them has (`gem names compared`), to prepare the switch-over after a game patch with both running. After it, poe-queue stops calling `/item-types`.
+- RePoE also names gems the trade site doesn't list (ascendancy, default-attack and triggered gems). They now resolve as found and are registered with the tracker, where they sit pending, instead of showing "unknown gem". The step 2 comparison checks this.
 - Terms: the data is MIT-licensed code with game data owned by Grinding Gear Games; the test fixture is a small excerpt.
 
 ## Sources examined

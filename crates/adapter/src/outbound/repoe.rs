@@ -23,6 +23,7 @@ const FEWEST_NAMES: usize = 500;
 const LARGEST_SHRINK_PERCENT: usize = 25;
 /// The gem file is about 1.25 MB; this stops a runaway answer.
 const LARGEST_BODY: usize = 16 * 1024 * 1024;
+const LARGEST_VERSION: usize = 1024;
 
 /// The gem names of one `RePoE` version.
 #[derive(Debug)]
@@ -189,7 +190,7 @@ impl Inner {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    async fn get(&self, file: &str) -> Result<Vec<u8>, String> {
+    async fn get(&self, file: &str, largest: usize) -> Result<Vec<u8>, String> {
         let mut response = self
             .http
             .get(format!("{}/{file}", self.base))
@@ -209,17 +210,17 @@ impl Inner {
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
             body.extend_from_slice(&chunk);
-            if body.len() > LARGEST_BODY {
+            if body.len() > largest {
                 return Err(format!("{file} is too large"));
             }
         }
         if is_gzip {
             let mut plain = Vec::new();
             flate2::read::GzDecoder::new(&body[..])
-                .take(LARGEST_BODY as u64 + 1)
+                .take(largest as u64 + 1)
                 .read_to_end(&mut plain)
                 .map_err(|e| format!("{file} not decoded: {e}"))?;
-            if plain.len() > LARGEST_BODY {
+            if plain.len() > largest {
                 return Err(format!("{file} is too large"));
             }
             return Ok(plain);
@@ -229,7 +230,7 @@ impl Inner {
 
     /// The list to keep: `None` when `RePoE` is still on the version loaded.
     async fn fetch(&self) -> Result<Option<GemList>, String> {
-        let version = String::from_utf8_lossy(&self.get("version.txt").await?)
+        let version = String::from_utf8_lossy(&self.get("version.txt", LARGEST_VERSION).await?)
             .trim()
             .to_string();
         if version.is_empty() || version.len() > 64 {
@@ -242,7 +243,7 @@ impl Inner {
         if self.state().rejected.as_deref() == Some(&version) {
             return Err(format!("version {version} was refused already"));
         }
-        let names = parse_gems(&self.get("skill_gems.min.json").await?)
+        let names = parse_gems(&self.get("skill_gems.min.json", LARGEST_BODY).await?)
             .map_err(|e| format!("skill_gems.min.json not read: {e}"))?;
         let old_len = old.map_or(0, |l| l.by_lowercase.len());
         let list = GemList::new(version, names);
@@ -262,10 +263,14 @@ impl Inner {
     }
 
     async fn refresh(&self) {
+        // Set before the first await, so a refresh that panics still backs off.
+        {
+            let mut state = self.state();
+            state.next_at = unix_now().saturating_add(wait_secs(state.failures.saturating_add(1)));
+        }
         let answer = self.fetch().await;
         let (failures, list) = {
             let mut state = self.state();
-            state.fetching = false;
             match answer {
                 Ok(Some(list)) => {
                     tracing::info!(

@@ -205,6 +205,7 @@ struct Compared {
     running: bool,
     /// After a failed attempt, not before.
     retry_at: Option<Instant>,
+    warned: bool,
 }
 
 /// Clears `running` however the comparison ends, a panic included.
@@ -267,7 +268,12 @@ impl GemNames {
                     comparison.done = Some(list.version.clone());
                     log_comparison(&list, &theirs);
                 }
-                Err(_) => comparison.retry_at = Some(Instant::now() + COMPARE_RETRY),
+                Err(e) => {
+                    if !std::mem::replace(&mut comparison.warned, true) {
+                        tracing::warn!(error = %e, "gem names not compared: the tracker's names are not loaded");
+                    }
+                    comparison.retry_at = Some(Instant::now() + COMPARE_RETRY);
+                }
             }
         });
     }
