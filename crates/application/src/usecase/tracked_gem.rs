@@ -8,7 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
-use poe_queue_domain::crafting::gem::GemTarget;
+use poe_queue_domain::crafting::gem::{GemKind, GemTarget};
+use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
 use poe_queue_domain::time::{Duration, Timestamp, now};
 use tracing::warn;
@@ -16,7 +17,9 @@ use tracing::warn;
 use super::tracked::{Pacing, Standing, Tracked};
 use crate::port::inbound::crafting::{CraftServiceError, RefreshGemPrices, TradeProblem};
 use crate::port::outbound::events::EventPublisher;
+use crate::port::outbound::gem_kind_repo::GemKindRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
+use crate::port::outbound::spirit_gems::SpiritGems;
 use crate::port::outbound::tracked_search_repo::{SearchKey, SearchKind, TrackedSearchRepository};
 use crate::port::outbound::tracker::{PriceTracker, Realm, TrackedOutcome, TrackerQuery};
 use crate::port::outbound::trade::{GemSearch, GemSearches};
@@ -30,6 +33,8 @@ const MOST_NAMES: usize = 4096;
 const LOOKED_UP_FOR: Duration = Duration::hours(1);
 /// How long a failed load of the gem names is shown as such.
 const NAMES_FAILED_FOR: Duration = Duration::minutes(10);
+/// Gems remembered with an image, before they are forgotten.
+const MOST_REMEMBERED: usize = 4096;
 
 /// A gem's buy price as the tracker has it, or why there is none.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +46,8 @@ pub struct GemQuote {
     pub fetched_at: Option<Timestamp>,
     /// The search on the trade website.
     pub search_url: Option<String>,
+    /// The cheapest listing's image.
+    pub icon: Option<ItemIcon>,
     pub problem: Option<TradeProblem>,
 }
 
@@ -49,10 +56,22 @@ enum Resolved {
     Found(GemSearch),
 }
 
+/// Where a gem's name and kind come from.
+pub struct GemSources {
+    /// The gems the trade site lists.
+    pub names: Arc<dyn GemSearches>,
+    /// The gems poe2db lists as spirit gems.
+    pub spirit: Arc<dyn SpiritGems>,
+    /// The kinds settled so far.
+    pub kinds: Arc<dyn GemKindRepository>,
+}
+
 pub struct TrackedGemPrices {
     tracked: Tracked,
     gems: Arc<dyn GemSearches>,
     queues: Arc<dyn QueueRepository>,
+    kinds: Arc<dyn GemKindRepository>,
+    spirit: Arc<dyn SpiritGems>,
     resolved: Mutex<HashMap<SearchKey, Resolved>>,
     /// Gems asked about on a page, and when.
     looked_up: Mutex<HashMap<SearchKey, Timestamp>>,
@@ -61,6 +80,14 @@ pub struct TrackedGemPrices {
     in_flight: Mutex<HashSet<SearchKey>>,
     /// When the gem names last failed to load, if they have since not loaded.
     names_failed: Mutex<Option<Timestamp>>,
+    /// The last image each gem's cheapest listing showed, kept while there is
+    /// no fresh snapshot (ADR 0013).
+    icons: Mutex<HashMap<SearchKey, ItemIcon>>,
+}
+
+/// poe2db may write an apostrophe the typographic way, the trade site doesn't.
+fn straight(name: &str) -> String {
+    name.replace(['\u{2019}', '\u{2018}'], "'")
 }
 
 fn key(league: &League, target: &GemTarget) -> SearchKey {
@@ -71,19 +98,22 @@ impl TrackedGemPrices {
     pub fn new(
         tracker: Arc<dyn PriceTracker>,
         searches: Arc<dyn TrackedSearchRepository>,
-        gems: Arc<dyn GemSearches>,
+        sources: GemSources,
         queues: Arc<dyn QueueRepository>,
         events: Arc<dyn EventPublisher>,
         pacing: Pacing,
     ) -> Self {
         Self {
             tracked: Tracked::new(SearchKind::Gem, tracker, searches, events, pacing),
-            gems,
+            gems: sources.names,
             queues,
+            kinds: sources.kinds,
+            spirit: sources.spirit,
             resolved: Mutex::new(HashMap::new()),
             looked_up: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(HashSet::new()),
             names_failed: Mutex::new(None),
+            icons: Mutex::new(HashMap::new()),
         }
     }
 
@@ -125,11 +155,15 @@ impl TrackedGemPrices {
                 found
             }
             Err(e) => {
-                warn!(gem = %target, error = %e, "gem names not read");
-                *self
+                let was_failing = self
                     .names_failed
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(now());
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .replace(now());
+                // Once per outage, not once per gem and pass.
+                if was_failing.is_none() {
+                    warn!(gem = %target, error = %e, "gem names not read");
+                }
                 None
             }
         }
@@ -146,6 +180,25 @@ impl TrackedGemPrices {
     /// What a board or page shows for a gem, from memory.
     pub fn quote(&self, league: &League, target: &GemTarget) -> GemQuote {
         let k = key(league, target);
+        let mut quote = self.quote_of(&k);
+        let mut icons = self
+            .icons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &quote.icon {
+            Some(icon) => {
+                if icons.len() >= MOST_REMEMBERED {
+                    icons.clear();
+                }
+                icons.insert(k, icon.clone());
+            }
+            None => quote.icon = icons.get(&k).cloned(),
+        }
+        quote
+    }
+
+    fn quote_of(&self, k: &SearchKey) -> GemQuote {
+        let k = k.clone();
         let (name, search_url) = match self.resolved().get(&k) {
             Some(Resolved::Found(s)) => (Some(s.name.clone()), Some(s.url.clone())),
             Some(Resolved::Unknown(at)) if now() - *at < UNKNOWN_FOR => {
@@ -155,6 +208,7 @@ impl TrackedGemPrices {
                     listings: 0,
                     fetched_at: None,
                     search_url: None,
+                    icon: None,
                     problem: Some(TradeProblem::UnknownGem),
                 };
             }
@@ -172,6 +226,7 @@ impl TrackedGemPrices {
                 listings: 0,
                 fetched_at: None,
                 search_url: None,
+                icon: None,
                 problem: Some(TradeProblem::NamesUnavailable),
             };
         }
@@ -181,6 +236,7 @@ impl TrackedGemPrices {
             listings: 0,
             fetched_at: None,
             search_url: search_url.clone(),
+            icon: None,
             problem: Some(problem),
         };
         match self.tracked.standing(&k) {
@@ -210,6 +266,7 @@ impl TrackedGemPrices {
                     listings: latest.total,
                     fetched_at: Some(latest.taken_at),
                     search_url,
+                    icon: latest.cheapest_item.as_ref().and_then(|i| i.icon.clone()),
                     problem,
                 }
             }
@@ -289,11 +346,72 @@ impl RefreshGemPrices for TrackedGemPrices {
 
     async fn register_queued(&self) -> Result<usize, CraftServiceError> {
         let wanted = self.wanted().await?;
-        Ok(self.tracked.register_pass(&wanted).await?)
+        let registered = self.tracked.register_pass(&wanted).await;
+        // The list needs no tracker, so an outage doesn't hold kinds back.
+        self.learn_kinds(&wanted).await;
+        Ok(registered?)
     }
 }
 
 impl TrackedGemPrices {
+    /// Settle the kind of the wanted gems from poe2db's list of spirit gems
+    /// (ADR 0019): a gem on it is a spirit gem, and a gem the trade site
+    /// lists that isn't on it is a skill gem. Without a list nothing is
+    /// decided, and the kinds already stored stay.
+    async fn learn_kinds(&self, wanted: &[(SearchKey, Option<TrackerQuery>)]) {
+        let Ok(list) = self.spirit.names().await else {
+            return;
+        };
+        let spirit: HashSet<String> = list
+            .iter()
+            .filter_map(|name| GemTarget::new(&straight(name)).ok())
+            .map(|t| t.key())
+            .collect();
+        let mut seen = HashSet::new();
+        let mut gems = Vec::new();
+        for (k, _) in wanted {
+            let Ok(target) = GemTarget::new(&k.1) else {
+                continue;
+            };
+            let on_the_site = matches!(self.resolved().get(k), Some(Resolved::Found(_)));
+            let kind = if spirit.contains(&target.key()) {
+                GemKind::Spirit
+            } else if on_the_site {
+                GemKind::Skill
+            } else {
+                continue;
+            };
+            if seen.insert(target.key()) {
+                gems.push((target, kind));
+            }
+        }
+        let targets: Vec<GemTarget> = gems.iter().map(|(t, _)| t.clone()).collect();
+        let known = match self.kinds.find_many(&targets).await {
+            Ok(known) => known,
+            Err(e) => {
+                warn!(error = %e, "gem kinds not read");
+                return;
+            }
+        };
+        let mut changed = false;
+        for (target, kind) in gems {
+            let stored = known.get(&target.key());
+            if stored == Some(&kind) {
+                continue;
+            }
+            if stored == Some(&GemKind::Spirit) {
+                warn!(gem = %target, "poe2db's list no longer has a spirit gem: now a skill gem");
+            }
+            match self.kinds.save(&target, kind).await {
+                Ok(()) => changed = true,
+                Err(e) => warn!(gem = %target, error = %e, "gem kind not kept"),
+            }
+        }
+        if changed {
+            self.tracked.announce();
+        }
+    }
+
     /// The gems to keep: those of open entries first, with their queries,
     /// then those page lookups asked about lately, which only pages register.
     async fn wanted(&self) -> Result<Vec<(SearchKey, Option<TrackerQuery>)>, CraftServiceError> {

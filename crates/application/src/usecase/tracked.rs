@@ -164,7 +164,7 @@ pub(crate) enum Standing {
     /// The tracker's state for it isn't one this client knows.
     Unrecognised,
     /// A snapshot that can be shown.
-    Latest(TrackedPrice),
+    Latest(Box<TrackedPrice>),
 }
 
 /// Whether an error says the tracker as a whole isn't taking requests, so
@@ -221,6 +221,10 @@ impl Tracked {
         self.memory
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn announce(&self) {
+        self.events.publish(DomainEvent::PricesRefreshed);
     }
 
     pub(crate) async fn ensure_loaded(&self) -> Result<(), RepoError> {
@@ -479,7 +483,7 @@ impl Tracked {
             Some(Seen {
                 latest: Some(latest),
                 ..
-            }) => Standing::Latest(latest.clone()),
+            }) => Standing::Latest(Box::new(latest.clone())),
         }
     }
 

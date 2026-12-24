@@ -25,8 +25,8 @@ async fn mixed_rows() -> support::TestApp {
     let old = OLD_ROWS.map(|(name, at)| (name, at.to_string()));
     for (name, at) in old.into_iter().chain(new) {
         sqlx::query(
-            "INSERT INTO gem_prices (league, gem, name, known, listings, search_url, fetched_at)
-             VALUES ('Standard', ?, ?, 0, 0, '', ?)",
+            "INSERT INTO tracked_searches (kind, league, subject, tracker_id, registered_at)
+             VALUES ('link', 'Standard', ?, ?, ?)",
         )
         .bind(name)
         .bind(name)
@@ -39,7 +39,7 @@ async fn mixed_rows() -> support::TestApp {
 }
 
 async fn names(app: &support::TestApp) -> Vec<String> {
-    sqlx::query_scalar("SELECT name FROM gem_prices ORDER BY fetched_at")
+    sqlx::query_scalar("SELECT subject FROM tracked_searches ORDER BY registered_at")
         .fetch_all(&app.db)
         .await
         .unwrap()

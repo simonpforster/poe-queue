@@ -151,7 +151,12 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
         url: format!("/groups/{group_id}/entries/{}", e.id.as_uuid()),
         item_name: item
             .filter(|_| e.custom_name.is_some())
-            .map(|i| i.name.clone()),
+            .map(|i| i.name.clone())
+            .or_else(|| {
+                let unique = e.trade_price.as_ref()?.unique_name.as_ref()?;
+                let typed = e.custom_name.as_deref().unwrap_or_default();
+                (!unique.eq_ignore_ascii_case(typed.trim())).then(|| unique.clone())
+            }),
         base_type: item.and_then(|i| i.base_type.clone()),
         fallback_icon: icon_ref(e.category),
         icon_url: e.icon_url,

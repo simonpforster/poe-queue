@@ -15,13 +15,8 @@ pub struct TradeListing {
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq)]
 pub enum TradeError {
-    /// We are at the trade site's rate limit; asking now would be refused.
-    #[error("trade site is rate limited for {retry_after_secs}s")]
-    RateLimited { retry_after_secs: u64 },
-    #[error("trade site unavailable: {0}")]
+    #[error("gem names unavailable: {0}")]
     Unavailable(String),
-    #[error("unexpected response from trade site: {0}")]
-    InvalidResponse(String),
 }
 
 /// The search for a target gem (corrupted, level 21 or more, 20% quality or
@@ -36,14 +31,11 @@ pub struct GemSearch {
     pub url: String,
 }
 
-/// What the trade site knows about gems. This is its only use now: the
-/// tracker does the searching (ADR 0018), the gem names stay until it serves
-/// them itself.
+/// The gems the trade site lists, from the tracker (ADR 0018).
 #[async_trait]
 pub trait GemSearches: Send + Sync {
-    /// The search for `target` in `league`; `None` when the trade site has no
-    /// gem by that name. Names are matched ignoring case, from a list loaded
-    /// once a day.
+    /// The search for `target` in `league`; `None` when the trade site lists
+    /// no gem by that name. Names are matched ignoring case.
     async fn find(
         &self,
         league: &League,
@@ -51,8 +43,7 @@ pub trait GemSearches: Send + Sync {
     ) -> Result<Option<GemSearch>, TradeError>;
 }
 
-/// The kind of item a saved search looks for, read from the link itself
-/// without asking the site. `None` when it doesn't say.
+/// The kind of item a saved search looks for, read from the link itself. `None` when it doesn't say.
 pub trait LinkCategories: Send + Sync {
     fn category(&self, link: &TradeSearchLink) -> Option<ItemCategory>;
 }

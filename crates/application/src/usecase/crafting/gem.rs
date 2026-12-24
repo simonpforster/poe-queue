@@ -16,7 +16,7 @@ use crate::port::inbound::crafting::{
     TradeLookup, TradeProblem,
 };
 use crate::port::outbound::RepoError;
-use crate::port::outbound::gem_price_repo::{GemPriceRecord, GemPriceRepository};
+use crate::port::outbound::gem_kind_repo::GemKindRepository;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::usecase::tracked_gem::{GemQuote, TrackedGemPrices};
 
@@ -27,9 +27,8 @@ const VAAL_ORB: &str = "vaal";
 
 pub struct GemCraftUseCase {
     items: Arc<dyn ItemRepository>,
-    /// Read for the kind and the image an earlier trade search stored, never
-    /// for a price. Nothing writes to it any more.
-    gem_prices: Arc<dyn GemPriceRepository>,
+    /// Skill or spirit, as poe2db's list of spirit gems showed (ADR 0019).
+    kinds: Arc<dyn GemKindRepository>,
     /// `None` when no price service is set up.
     prices: Option<Arc<TrackedGemPrices>>,
     recipe: CorruptionRecipe,
@@ -38,12 +37,12 @@ pub struct GemCraftUseCase {
 impl GemCraftUseCase {
     pub fn new(
         items: Arc<dyn ItemRepository>,
-        gem_prices: Arc<dyn GemPriceRepository>,
+        kinds: Arc<dyn GemKindRepository>,
         prices: Option<Arc<TrackedGemPrices>>,
     ) -> Self {
         Self {
             items,
-            gem_prices,
+            kinds,
             prices,
             recipe: CorruptionRecipe::LEVEL_21,
         }
@@ -57,6 +56,7 @@ impl GemCraftUseCase {
                 listings: 0,
                 fetched_at: None,
                 search_url: None,
+                icon: None,
                 problem: Some(TradeProblem::NoTracker),
             },
             |p| p.quote(league, target),
@@ -113,15 +113,14 @@ impl GemCraftUseCase {
         &self,
         league: &League,
         target: &GemTarget,
-        record: Option<&GemPriceRecord>,
+        kind: Option<GemKind>,
         quote: GemQuote,
         prices: &CraftPrices,
     ) -> GemCraftView {
         let rate = prices.divine_rate();
-        // Skill or spirit decides which uncut gems the craft uses, and only a
-        // trade listing ever showed it: without it there is no craft cost
-        // rather than a guessed one.
-        let kind = record.and_then(|r| r.kind);
+        // Skill or spirit decides which uncut gems the craft uses, and only
+        // poe2db's list settles it: without it there is no craft
+        // cost rather than a guessed one.
         let (inputs, input_prices) =
             kind.map_or_else(|| (Vec::new(), None), |k| self.inputs(prices, k));
         let estimate = input_prices.map(|p| self.recipe.estimate(&p));
@@ -131,11 +130,7 @@ impl GemCraftUseCase {
         let verdict = estimate
             .zip(buy.as_ref())
             .map(|(e, b)| Verdict::compare(e.expected_cost, b.exalted));
-        let canonical = quote
-            .name
-            .as_deref()
-            .and_then(|n| GemTarget::new(n).ok())
-            .or_else(|| record.filter(|r| r.known).map(|r| r.target.clone()));
+        let canonical = quote.name.as_deref().and_then(|n| GemTarget::new(n).ok());
         GemCraftView {
             league: league.clone(),
             target: canonical.unwrap_or_else(|| target.clone()),
@@ -146,7 +141,7 @@ impl GemCraftUseCase {
             divine_rate: rate,
             buy,
             search_url: quote.search_url,
-            icon: record.and_then(|r| r.icon.clone()),
+            icon: quote.icon,
             problem: quote.problem,
             craft_problem: kind.is_none().then_some(CraftProblem::KindUnknown),
             verdict,
@@ -167,10 +162,16 @@ impl CompareGemCraft for GemCraftUseCase {
         {
             prices.note_lookup(league, target).await;
         }
-        let record = self.gem_prices.find(league, target).await?;
+        let kinds = self.kinds.find_many(std::slice::from_ref(target)).await?;
         let prices = self.load_prices(league).await?;
         let quote = self.quote(league, target);
-        Ok(self.view(league, target, record.as_ref(), quote, &prices))
+        Ok(self.view(
+            league,
+            target,
+            kinds.get(&target.key()).copied(),
+            quote,
+            &prices,
+        ))
     }
 
     async fn compare_cached(
@@ -181,13 +182,13 @@ impl CompareGemCraft for GemCraftUseCase {
         if targets.is_empty() {
             return Ok(HashMap::new());
         }
-        let records = self.gem_prices.find_many(league, targets).await?;
+        let kinds = self.kinds.find_many(targets).await?;
         let prices = self.load_prices(league).await?;
         Ok(targets
             .iter()
             .map(|t| {
                 let quote = self.quote(league, t);
-                let view = self.view(league, t, records.get(&t.key()), quote, &prices);
+                let view = self.view(league, t, kinds.get(&t.key()).copied(), quote, &prices);
                 (t.key(), view)
             })
             .collect())
@@ -244,13 +245,15 @@ mod tests {
 
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
+    use crate::port::outbound::spirit_gems::{SpiritGems, SpiritGemsError};
     use crate::port::outbound::tracker::{
-        LatestItem, LatestPrices, TrackedOutcome, TrackedPrice, TrackedSearch, TrackedState,
-        TrackerError, TrackerId,
+        LatestItem, LatestPrices, TrackedItem, TrackedOutcome, TrackedPrice, TrackedSearch,
+        TrackedState, TrackerError, TrackerId,
     };
     use crate::port::outbound::trade::{GemSearch, GemSearches, TradeError};
-    use crate::testing::{FakeTracker, MemGemPrices, MemItems, MemQueues, MemTrackedSearches};
+    use crate::testing::{FakeTracker, MemGemKinds, MemItems, MemQueues, MemTrackedSearches};
     use crate::usecase::tracked::{Pacing, RegistrationGate};
+    use crate::usecase::tracked_gem::GemSources;
     use poe_queue_domain::league::League as L;
 
     const ID_SPARK: &str = "1e78fd4b61b6b51320a9c4d1aa774b54";
@@ -300,6 +303,20 @@ mod tests {
         }
     }
 
+    /// poe2db's list of spirit gems; none until a test loads it.
+    #[derive(Default)]
+    struct FakeSpirit(std::sync::Mutex<Option<Vec<&'static str>>>);
+
+    #[async_trait]
+    impl SpiritGems for FakeSpirit {
+        async fn names(&self) -> Result<Arc<std::collections::HashSet<String>>, SpiritGemsError> {
+            match &*self.0.lock().unwrap() {
+                Some(list) => Ok(Arc::new(list.iter().map(ToString::to_string).collect())),
+                None => Err(SpiritGemsError("down".into())),
+            }
+        }
+    }
+
     fn price(median: Option<f64>, outcome: TrackedOutcome, total: u32) -> TrackedPrice {
         TrackedPrice {
             taken_at: now(),
@@ -308,6 +325,7 @@ mod tests {
             cheapest: median,
             total,
             currency: "exalted".into(),
+            cheapest_item: None,
         }
     }
 
@@ -320,30 +338,17 @@ mod tests {
         }
     }
 
-    fn record(name: &str, kind: Option<GemKind>) -> GemPriceRecord {
-        GemPriceRecord {
-            league: l(),
-            target: gem(name),
-            known: true,
-            kind,
-            price_exalted: Some(1.0),
-            listings: 1,
-            search_url: String::new(),
-            icon: ItemIcon::parse(&format!("https://web.poecdn.com/gen/{name}.png")),
-            fetched_at: now() - Duration::days(30),
-        }
-    }
-
     struct Fixture {
         uc: GemCraftUseCase,
         tracker: Arc<FakeTracker>,
         gems: Arc<FakeGems>,
+        spirit: Arc<FakeSpirit>,
         events: Arc<RecordedEvents>,
         queues: Arc<MemQueues>,
     }
 
     /// Spark is a skill gem, Herald of Ice a spirit gem, and Arc's kind was
-    /// never learnt. Their prices are in the tracker: the stored records say 1.
+    /// never learnt.
     async fn fixture(tracker_on: bool, open: Vec<(League, String)>) -> Fixture {
         let items = Arc::new(MemItems::default());
         let catalogue: Vec<PoeItem> = [
@@ -371,17 +376,12 @@ mod tests {
         })
         .collect();
         items.upsert_catalogue(&l(), &catalogue).await.unwrap();
-        let gem_prices = Arc::new(MemGemPrices::default());
+        let kinds = Arc::new(MemGemKinds::default());
         for (name, kind) in [
-            ("Spark", Some(GemKind::Skill)),
-            ("Herald of Ice", Some(GemKind::Spirit)),
-            ("Arc", None),
+            ("Spark", GemKind::Skill),
+            ("Herald of Ice", GemKind::Spirit),
         ] {
-            gem_prices
-                .records
-                .lock()
-                .unwrap()
-                .insert((l(), gem(name).key()), record(name, kind));
+            kinds.kinds.lock().unwrap().insert(gem(name).key(), kind);
         }
         let queues = Arc::new(MemQueues::default());
         for (league, name) in &open {
@@ -390,11 +390,16 @@ mod tests {
         let events = Arc::new(RecordedEvents::default());
         let tracker = Arc::new(FakeTracker::default());
         let names = Arc::new(FakeGems::default());
+        let spirit = Arc::new(FakeSpirit::default());
         let on = tracker_on.then(|| {
             Arc::new(TrackedGemPrices::new(
                 tracker.clone(),
                 Arc::new(MemTrackedSearches::default()),
-                names.clone(),
+                GemSources {
+                    names: names.clone(),
+                    spirit: spirit.clone(),
+                    kinds: kinds.clone(),
+                },
                 queues.clone(),
                 events.clone(),
                 Pacing {
@@ -404,11 +409,12 @@ mod tests {
                 },
             ))
         });
-        let uc = GemCraftUseCase::new(items, gem_prices, on);
+        let uc = GemCraftUseCase::new(items, kinds, on);
         Fixture {
             uc,
             tracker,
             gems: names,
+            spirit,
             events,
             queues,
         }
@@ -452,6 +458,7 @@ mod tests {
         );
         let v = f.page("spark").await;
         assert_eq!(v.target.name(), "Spark", "the trade site's spelling");
+        assert_eq!(v.icon, None, "the cheapest listing carried no image");
         assert_eq!(v.kind, Some(GemKind::Skill));
         let e = v.estimate.unwrap();
         assert_eq!(e.attempt_cost, 173.0);
@@ -468,11 +475,6 @@ mod tests {
         assert_eq!(v.problem, None);
         assert_eq!(v.craft_problem, None);
         assert_eq!(v.search_url.as_deref(), Some("https://trade.test/Spark"));
-        assert_eq!(
-            v.icon.as_ref().map(ItemIcon::as_str),
-            Some("https://web.poecdn.com/gen/Spark.png"),
-            "the image an earlier search kept"
-        );
         let q: Vec<(&str, f64)> = v
             .inputs
             .iter()
@@ -534,6 +536,124 @@ mod tests {
         assert_eq!(v.inputs, Vec::new());
         assert_eq!((v.estimate, v.verdict), (None, None));
         assert_eq!(v.buy.map(|b| b.exalted), Some(40.0));
+    }
+
+    fn listed(icon: Option<&str>) -> TrackedItem {
+        TrackedItem {
+            name: None,
+            type_line: "Arc".into(),
+            base_type: None,
+            rarity: Some("gem".into()),
+            icon: icon.and_then(ItemIcon::parse),
+        }
+    }
+
+    const ARC_ICON: &str = "https://web.poecdn.com/gen/Arc.png";
+
+    /// Arc has a listing with an image.
+    fn arc_listed(f: &Fixture) {
+        let price = TrackedPrice {
+            cheapest_item: Some(listed(Some(ARC_ICON))),
+            ..price(Some(40.0), TrackedOutcome::Priced, 9)
+        };
+        f.lists("Arc", ID_ARC, Some(price));
+    }
+
+    fn spirit_list(f: &Fixture, names: &[&'static str]) {
+        *f.spirit.0.lock().unwrap() = Some(names.to_vec());
+    }
+
+    #[tokio::test]
+    async fn a_gem_on_the_spirit_list_is_a_spirit_gem_and_one_off_it_a_skill_gem() {
+        let f = fixture(true, vec![]).await;
+        arc_listed(&f);
+        spirit_list(&f, &["Herald of Ice", "arc"]);
+        let v = f.page("Arc").await;
+        assert_eq!(v.kind, None, "not known until the list is read");
+        assert_eq!(v.icon.as_ref().map(ItemIcon::as_str), Some(ARC_ICON));
+        f.events.take();
+        f.uc.refresh_queued().await.unwrap();
+        assert!(
+            f.events.take().contains(&DomainEvent::PricesRefreshed),
+            "boards redraw with the craft cost"
+        );
+        let v = f.page("Arc").await;
+        assert_eq!(v.kind, Some(GemKind::Spirit));
+        assert_eq!(v.craft_problem, None);
+        assert!(v.estimate.is_some());
+        f.events.take();
+        f.uc.refresh_queued().await.unwrap();
+        assert!(
+            f.events.take().is_empty(),
+            "nothing changed, nothing to say"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_listed_gem_missing_from_the_list_is_a_skill_gem() {
+        let f = fixture(true, vec![]).await;
+        arc_listed(&f);
+        spirit_list(&f, &["Herald of Ice"]);
+        f.page("Arc").await;
+        f.uc.refresh_queued().await.unwrap();
+        assert_eq!(f.page("Arc").await.kind, Some(GemKind::Skill));
+    }
+
+    #[tokio::test]
+    async fn a_gem_the_trade_site_does_not_list_is_no_skill_gem() {
+        let f = fixture(true, vec![(l(), "Nonsuch".into())]).await;
+        spirit_list(&f, &["Herald of Ice"]);
+        f.uc.refresh_queued().await.unwrap();
+        assert_eq!(f.page("Nonsuch").await.kind, None);
+    }
+
+    #[tokio::test]
+    async fn without_a_list_the_stored_kinds_stay_and_nothing_new_is_decided() {
+        let f = fixture(true, vec![]).await;
+        arc_listed(&f);
+        f.page("Arc").await;
+        f.uc.refresh_queued().await.unwrap();
+        assert_eq!(f.page("Arc").await.kind, None);
+        assert_eq!(f.page("Herald of Ice").await.kind, Some(GemKind::Spirit));
+    }
+
+    #[tokio::test]
+    async fn the_list_corrects_a_stored_kind() {
+        let f = fixture(true, vec![]).await;
+        // Herald of Ice was stored as spirit; the list now says it isn't.
+        spirit_list(&f, &["Arc"]);
+        f.page("Herald of Ice").await;
+        f.uc.refresh_queued().await.unwrap();
+        assert_eq!(f.page("Herald of Ice").await.kind, Some(GemKind::Skill));
+    }
+
+    #[tokio::test]
+    async fn the_last_image_stays_while_there_is_no_fresh_snapshot() {
+        let f = fixture(true, vec![]).await;
+        arc_listed(&f);
+        assert_eq!(
+            f.page("Arc")
+                .await
+                .icon
+                .map(|i| i.as_str().to_string())
+                .as_deref(),
+            Some(ARC_ICON)
+        );
+        *f.tracker.latest.lock().unwrap() = Some(Ok(LatestPrices {
+            items: vec![LatestItem {
+                id: id(ID_ARC),
+                state: TrackedState::Dormant,
+                latest: None,
+            }],
+            not_found: vec![],
+        }));
+        f.uc.refresh_queued().await.unwrap();
+        let v = f.page("Arc").await;
+        assert_eq!(v.buy, None);
+        assert_eq!(
+            v.icon.map(|i| i.as_str().to_string()).as_deref(),
+            Some(ARC_ICON)
+        );
     }
 
     #[tokio::test]

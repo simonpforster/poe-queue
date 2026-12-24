@@ -233,6 +233,55 @@ async fn entries_show_the_trackers_price_or_why_there_is_none() {
     );
 }
 
+fn with_item(mut latest: Value, item: Value) -> Value {
+    latest["cheapest_item"] = item;
+    latest
+}
+
+#[tokio::test]
+async fn a_link_entry_shows_the_cheapest_listings_image_and_unique_name() {
+    let belt = json!({"name": "Headhunter", "type_line": "Heavy Belt", "base_type": "Heavy Belt",
+        "rarity": "unique", "icon": "https://web.poecdn.com/gen/image/HH.png", "properties": []});
+    // A rarity this version doesn't know, a name that is not a unique's, and
+    // an image from any other host.
+    let odd = json!({"name": "Random Name", "type_line": "Ring", "base_type": "Ring",
+        "rarity": "newrarity", "icon": "https://evil.test/x.png", "properties": []});
+    let (app, _) = linked_app(vec![
+        (
+            "belt",
+            search(
+                "1e78fd4b61b6b51320a9c4d1aa774b54",
+                "active",
+                with_item(priced(1200.0), belt),
+            ),
+        ),
+        (
+            "odd",
+            search(
+                "2e78fd4b61b6b51320a9c4d1aa774b54",
+                "active",
+                with_item(priced(50.0), odd),
+            ),
+        ),
+    ])
+    .await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let group = app.create_group(&alice, "Raid").await;
+    add_linked(&app, &alice, &group, "Belt", &link("belt")).await;
+    add_linked(&app, &alice, &group, "Ring", &link("odd")).await;
+    page_with(&app, &alice, &group, "50.00 exalted").await;
+    let page = page_with(
+        &app,
+        &alice,
+        &group,
+        r#"src="https://web.poecdn.com/gen/image/HH.png""#,
+    )
+    .await;
+    assert!(page.contains("Headhunter</span>"), "{page}");
+    assert!(!page.contains("Random Name"), "{page}");
+    assert!(!page.contains("evil.test"), "{page}");
+}
+
 #[tokio::test]
 async fn a_tracker_that_cannot_be_reached_leaves_links_unpriced() {
     // Nothing listens at the tracker's address.

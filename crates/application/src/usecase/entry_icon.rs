@@ -15,18 +15,22 @@ use poe_queue_domain::league::League;
 use poe_queue_domain::queue::entity::QueueItem;
 
 use crate::port::inbound::entry_icon::{EntryIconError, KeepEntryIcons};
+use crate::port::inbound::trade_link::PriceTradeLinks;
 use crate::port::outbound::events::EventPublisher;
-use crate::port::outbound::gem_price_repo::GemPriceRepository;
 use crate::port::outbound::item_repo::ItemRepository;
 use crate::port::outbound::queue_repo::QueueRepository;
 use crate::port::outbound::{RepoError, internal_from_repo};
+use crate::usecase::tracked_gem::TrackedGemPrices;
 
 internal_from_repo!(EntryIconError);
 
 pub struct EntryIconUseCase {
     queues: Arc<dyn QueueRepository>,
     items: Arc<dyn ItemRepository>,
-    gem_prices: Arc<dyn GemPriceRepository>,
+    /// What the tracker last showed of each entry's link.
+    links: Arc<dyn PriceTradeLinks>,
+    /// `None` when no tracker is set up.
+    gems: Option<Arc<TrackedGemPrices>>,
     events: Arc<dyn EventPublisher>,
 }
 
@@ -34,31 +38,28 @@ impl EntryIconUseCase {
     pub fn new(
         queues: Arc<dyn QueueRepository>,
         items: Arc<dyn ItemRepository>,
-        gem_prices: Arc<dyn GemPriceRepository>,
+        links: Arc<dyn PriceTradeLinks>,
+        gems: Option<Arc<TrackedGemPrices>>,
         events: Arc<dyn EventPublisher>,
     ) -> Self {
         Self {
             queues,
             items,
-            gem_prices,
+            links,
+            gems,
             events,
         }
     }
 
-    /// The image cached gem searches have for an entry.
-    async fn traded(
-        &self,
-        league: &League,
-        entry: &QueueItem,
-    ) -> Result<Option<ItemIcon>, RepoError> {
-        match entry.custom_name().and_then(GemTarget::from_entry_name) {
-            Some(gem) => Ok(self
-                .gem_prices
-                .find(league, &gem)
-                .await?
-                .and_then(|r| r.icon)),
-            None => Ok(None),
+    /// The image of the cheapest listing the tracker last read for an
+    /// entry's link or gem.
+    async fn traded(&self, league: &League, entry: &QueueItem) -> Option<ItemIcon> {
+        if let Some(gem) = entry.custom_name().and_then(GemTarget::from_entry_name) {
+            return self.gems.as_ref()?.quote(league, &gem).icon;
         }
+        let link = entry.trade_link()?;
+        let prices = self.links.cached_many(&[link]).await.ok()?;
+        prices.into_iter().next()?.icon
     }
 
     /// Catalogue items that have an image to borrow.
@@ -86,7 +87,7 @@ impl KeepEntryIcons for EntryIconUseCase {
                 return Ok(Some(icon));
             }
         }
-        Ok(self.traded(league, entry).await?)
+        Ok(self.traded(league, entry).await)
     }
 
     async fn guess(&self, name: &str) -> Result<Option<ItemIcon>, EntryIconError> {
@@ -103,14 +104,17 @@ impl KeepEntryIcons for EntryIconUseCase {
         let mut changed = vec![];
         for (league, entry) in self.queues.all_entries().await? {
             let mut icon = entry.poe_item_id().and_then(|id| icons.get(id)).cloned();
-            if icon.is_none() {
-                icon = self.traded(&league, &entry).await?;
+            let guessed = entry
+                .custom_name()
+                .and_then(|n| closest_item(n, &items))
+                .and_then(icon_of);
+            // A listing's image only fills a gap or replaces a name guess: the
+            // cheapest listing changes often, and boards aren't redrawn for that.
+            if icon.is_none() && (entry.icon().is_none() || entry.icon() == guessed.as_ref()) {
+                icon = self.traded(&league, &entry).await;
             }
             if icon.is_none() && entry.icon().is_none() {
-                icon = entry
-                    .custom_name()
-                    .and_then(|n| closest_item(n, &items))
-                    .and_then(icon_of);
+                icon = guessed;
             }
             if let Some(icon) = icon.filter(|i| entry.icon() != Some(i)) {
                 changed.push((entry.id().clone(), icon));

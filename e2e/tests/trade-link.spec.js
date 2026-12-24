@@ -113,10 +113,13 @@ test("an entry with a trade link is priced from its instant buyout listings", as
     .poll(() => kind(inPerson).evaluate((use) => use.getBoundingClientRect().width))
     .toBeGreaterThan(0);
 
-  // Links give no image of their own: the entry keeps its kind's icon.
+  // A link shows its kind's icon until the cheapest listing's image arrives, and keeps that;
+  // a unique's name comes with its price.
   const belt = await addEntry(page, "Chase belt", tradeLink({ type: "Heavy Belt" }));
   await expect(belt.locator("svg.item-icon use")).toHaveAttribute("href", /#belt$/);
   await expect(belt.locator(".price").first()).toBeVisible();
+  await expect(belt).toContainText("Headhunter");
+  await expect(belt.locator("img.item-icon")).toHaveAttribute("src", /\/listed\/Headhunter\.png$/, { timeout: 30_000 });
   await openEdit(ring);
   await ring.locator('input[name="trade_link"]').fill("");
   await ring.getByRole("button", { name: "Save" }).click();

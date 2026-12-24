@@ -921,3 +921,138 @@ async fn a_batch_needs_the_token_and_a_query_that_is_not_an_object_is_invalid() 
         1
     );
 }
+
+const HH: &str = "https://web.poecdn.com/gen/image/HH.png";
+
+#[tokio::test]
+async fn reads_the_cheapest_listings_item_and_checks_its_image() {
+    let (base, _) = tracker(|_, _, _| {
+        let item = |name: Value, rarity: Value, icon: &str| {
+            json!({"name": name, "type_line": "Heavy Belt", "base_type": "Heavy Belt",
+                   "rarity": rarity, "icon": icon, "properties": []})
+        };
+        let latest = |item: Value| {
+            json!({"taken_at": 1, "outcome": "priced", "median": 5.0, "cheapest": 5.0,
+                   "total": 1, "currency": "exalted", "cheapest_item": item})
+        };
+        ok(&json!({"items": [
+            {"id": ID, "state": "active", "currency": "exalted",
+             "latest": latest(item(json!("Headhunter"), json!("unique"), HH))},
+            {"id": OTHER, "state": "active", "currency": "exalted",
+             "latest": latest(item(json!("Odd"), json!("newrarity"), "https://evil.test/x.png"))},
+            {"id": "00000000000000000000000000000001", "state": "active", "currency": "exalted",
+             "latest": {"taken_at": 1, "outcome": "priced", "median": 5.0, "cheapest": 5.0,
+                        "total": 1, "currency": "exalted", "cheapest_item": null}},
+        ], "not_found": []})
+        .to_string())
+    })
+    .await;
+    let latest = client(&base, None)
+        .latest_many(
+            &[id(ID), id(OTHER), id("00000000000000000000000000000001")],
+            PriceUnit::Base,
+        )
+        .await
+        .unwrap();
+    let items: Vec<_> = latest
+        .items
+        .iter()
+        .map(|i| i.latest.as_ref().unwrap().cheapest_item.as_ref())
+        .collect();
+    let belt = items[0].unwrap();
+    assert_eq!(belt.unique_name(), Some("Headhunter"));
+    assert_eq!(
+        belt.icon
+            .as_ref()
+            .map(poe_queue_domain::item::icon::ItemIcon::as_str),
+        Some(HH)
+    );
+    let odd = items[1].unwrap();
+    assert_eq!(odd.rarity.as_deref(), Some("newrarity"), "an open set");
+    assert_eq!(odd.unique_name(), None);
+    assert_eq!(odd.icon, None, "only the game's image server");
+    assert!(items[2].is_none(), "an older snapshot has no item");
+}
+
+#[tokio::test]
+async fn item_types_come_with_their_etag_and_an_unchanged_list_is_a_304() {
+    use poe_queue_application::port::outbound::tracker::ItemTypes;
+    let (base, seen) = tracker(|n, _, _| {
+        if n == 0 {
+            (
+                [
+                    (header::ETAG, "W/\"v1\""),
+                    (header::CONTENT_TYPE, "application/json"),
+                ],
+                json!({"realm": "poe2", "categories": [
+                    {"id": "currency", "label": "Currency", "entries": [
+                        {"base_type": "Divine Orb", "name": null}]},
+                    {"id": "gem", "label": "Gems", "entries": [
+                        {"base_type": "Spark", "name": null}]}]})
+                .to_string(),
+            )
+                .into_response()
+        } else {
+            StatusCode::NOT_MODIFIED.into_response()
+        }
+    })
+    .await;
+    let tracker = client(&base, None);
+    let first = tracker.item_types(Realm::Poe2, "gem", None).await.unwrap();
+    let ItemTypes::Listed { etag, entries } = first else {
+        panic!("{first:?}")
+    };
+    assert_eq!(etag.as_deref(), Some("W/\"v1\""));
+    let names: Vec<_> = entries.iter().map(|e| e.base_type.as_str()).collect();
+    assert_eq!(names, ["Spark"], "only the category asked for");
+    let second = tracker
+        .item_types(Realm::Poe2, "gem", etag.as_deref())
+        .await
+        .unwrap();
+    assert_eq!(second, ItemTypes::NotModified);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].path, "/api/v1/item-types?realm=poe2&category=gem");
+    assert_eq!(seen[0].bearer, None, "a public call");
+}
+
+#[tokio::test]
+async fn item_types_not_ready_is_unavailable() {
+    let (base, _) = tracker(|_, _, _| {
+        problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "item-types-not-ready",
+            "not yet",
+        )
+    })
+    .await;
+    let err = client(&base, None)
+        .item_types(Realm::Poe2, "gem", None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, TrackerError::Unavailable(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn item_types_not_ready_says_when_to_come_back() {
+    let (base, _) = tracker(|_, _, _| {
+        let mut res = problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "item-types-not-ready",
+            "not yet",
+        );
+        res.headers_mut()
+            .insert(header::RETRY_AFTER, "45".parse().unwrap());
+        res
+    })
+    .await;
+    let err = client(&base, None)
+        .item_types(Realm::Poe2, "gem", None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        TrackerError::RateLimited {
+            retry_after_secs: 45
+        }
+    );
+}

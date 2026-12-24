@@ -13,7 +13,7 @@ use super::{BuyPrice, CraftInput, CraftProblem, CraftServiceError, TradeLookup, 
 pub struct GemCraftView {
     pub league: League,
     pub target: GemTarget,
-    /// Learnt from the gem's first trade listings; `None` while unknown.
+    /// From poe2db's list of spirit gems (ADR 0019); `None` while unknown.
     pub kind: Option<GemKind>,
     pub recipe: CorruptionRecipe,
     pub inputs: Vec<CraftInput>,
@@ -24,7 +24,7 @@ pub struct GemCraftView {
     pub buy: Option<BuyPrice>,
     /// The search on the trade website, once the gem's name is known to it.
     pub search_url: Option<String>,
-    /// The gem's image, as an earlier trade search kept it.
+    /// The gem's image, from the tracker's cheapest listing.
     pub icon: Option<ItemIcon>,
     pub problem: Option<TradeProblem>,
     pub craft_problem: Option<CraftProblem>,

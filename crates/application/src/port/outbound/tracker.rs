@@ -5,6 +5,7 @@
 use std::fmt;
 
 use async_trait::async_trait;
+use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::time::Timestamp;
 
 /// A tracked search's id: 32 lowercase hex characters.
@@ -120,6 +121,53 @@ pub enum PriceUnit {
     Divine,
 }
 
+/// The item of a search's cheapest listing, as far as the tracker keeps it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackedItem {
+    /// The unique's name; rares have random ones.
+    pub name: Option<String>,
+    pub type_line: String,
+    pub base_type: Option<String>,
+    /// The trade site's frame type as a lowercase word. An open set.
+    pub rarity: Option<String>,
+    /// Only ever an image on the game's image server.
+    pub icon: Option<ItemIcon>,
+}
+
+impl TrackedItem {
+    /// The unique's name, when the listing is of a unique.
+    #[must_use]
+    pub fn unique_name(&self) -> Option<&str> {
+        let unique = self
+            .rarity
+            .as_deref()
+            .is_some_and(|r| r.eq_ignore_ascii_case("unique"));
+        self.name
+            .as_deref()
+            .filter(|n| unique && !n.trim().is_empty())
+    }
+}
+
+/// One entry of the trade site's list of item types or gems.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemTypeEntry {
+    /// The base type, or the gem's name.
+    pub base_type: String,
+    pub name: Option<String>,
+}
+
+/// The tracker's answer for its list of item types.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemTypes {
+    /// Unchanged since the version the caller sent.
+    NotModified,
+    Listed {
+        /// To send back as `If-None-Match`.
+        etag: Option<String>,
+        entries: Vec<ItemTypeEntry>,
+    },
+}
+
 /// A search's newest snapshot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackedPrice {
@@ -132,6 +180,9 @@ pub struct TrackedPrice {
     pub total: u32,
     /// What the prices are in, as the tracker names it (`exalted`, `divine`).
     pub currency: String,
+    /// The cheapest listing's item; `None` with no listing, or on a snapshot
+    /// older than the tracker's item details.
+    pub cheapest_item: Option<TrackedItem>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -256,6 +307,16 @@ pub trait PriceTracker: Send + Sync {
         &self,
         queries: &[TrackerQuery],
     ) -> Result<Vec<BatchOutcome>, TrackerError>;
+
+    /// The trade site's items of one category (`gem`) for a realm, as the
+    /// tracker keeps them. `if_none_match` is the `etag` of an earlier answer.
+    /// [`TrackerError::Unavailable`] until the tracker's first fetch is done.
+    async fn item_types(
+        &self,
+        realm: Realm,
+        category: &str,
+        if_none_match: Option<&str>,
+    ) -> Result<ItemTypes, TrackerError>;
 
     /// The newest price of up to 100 searches at once. Not a view.
     async fn latest_many(

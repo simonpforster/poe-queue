@@ -16,11 +16,13 @@ use poe_queue_application::usecase::view_reporter::ViewReporter;
 use super::http::rate_limit::AuthLimits;
 
 /// With the tracker on: register the open entries' links and 21/20 gems, then
-/// read their prices on startup and on every interval. A pass that fails is
-/// logged and retried on the next tick; boards keep the prices they have.
+/// read their prices on startup and on every interval, and keep the images the
+/// listings show. A pass that fails is logged and retried on the next tick;
+/// boards keep the prices they have.
 pub fn spawn_tracker_sync(
     links: Arc<dyn RefreshTradeLinkPrices>,
     gems: Arc<dyn RefreshGemPrices>,
+    icons: Arc<dyn KeepEntryIcons>,
     every: Duration,
 ) {
     tokio::spawn(async move {
@@ -37,6 +39,7 @@ pub fn spawn_tracker_sync(
             if let Err(e) = gems.read_queued().await {
                 tracing::warn!(error = %e, "tracker read of gems failed");
             }
+            refresh_icons(icons.as_ref()).await;
             if let Err(e) = links.register_queued().await {
                 tracing::warn!(error = %e, "tracker registration of links failed");
             }
@@ -96,8 +99,8 @@ async fn refresh(prices: &dyn RefreshPrices, icons: &dyn KeepEntryIcons) {
     refresh_icons(icons).await;
 }
 
-/// Give entries the catalogue's images, and entries from before images were
-/// stored.
+/// Give entries the catalogue's images and those of the tracker's listings,
+/// and entries from before images were stored.
 async fn refresh_icons(icons: &dyn KeepEntryIcons) {
     if let Err(e) = icons.refresh_stored().await {
         tracing::warn!(error = %e, "entry image refresh failed");

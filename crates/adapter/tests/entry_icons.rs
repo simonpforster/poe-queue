@@ -10,7 +10,10 @@ use poe_queue_domain::league::League;
 use reqwest::StatusCode;
 use reqwest::header::CACHE_CONTROL;
 use serde_json::json;
-use support::{TestApp, User, Via, between, content_type, spawn, spawn_with, trade_link};
+use support::{
+    StubGem, TestApp, User, Via, between, content_type, gem_stack, spawn, spawn_gems, spawn_with,
+    trade_link,
+};
 
 const CDN: &str = "https://web.poecdn.com/gen/image";
 
@@ -54,21 +57,31 @@ async fn seed_catalogue(app: &TestApp, items: &[(&str, Option<&str>, &str, &str)
         .unwrap();
 }
 
-async fn seed_gem(app: &TestApp, name: &str) {
-    sqlx::query(
-        "INSERT INTO gem_prices
-             (league, gem, name, known, price_exalted, listings, search_url, icon_url, fetched_at)
-         VALUES ('Standard', ?, ?, 1, 5, 1, '', ?, ?)",
-    )
-    .bind(name.to_lowercase())
-    .bind(name)
-    .bind(format!("{CDN}/{name}.png"))
-    .bind(poe_queue_domain::time::to_db_string(
-        poe_queue_domain::time::now(),
-    ))
-    .execute(&app.db)
+/// A tracker whose cheapest Spark listing shows the image `Spark.png`.
+async fn spark_stack() -> support::GemStack {
+    gem_stack(vec![StubGem {
+        icon: Some("https://web.poecdn.com/gen/image/Spark.png"),
+        ..StubGem::skill("Spark", Some(10.0), 3)
+    }])
     .await
-    .unwrap();
+}
+
+/// The board once the tracker's sync has stored the image on the entry.
+async fn board_with_image(app: &TestApp, group: &str, user: &User, file: &str) -> String {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let want = format!("{CDN}/{file}.png");
+    loop {
+        let stored: Vec<Option<String>> = sqlx::query_scalar("SELECT icon_url FROM queue_items")
+            .fetch_all(&app.db)
+            .await
+            .unwrap();
+        if stored.iter().any(|i| i.as_deref() == Some(want.as_str()))
+            || std::time::Instant::now() > until
+        {
+            return app.page(&format!("/groups/{group}"), Some(user)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }
 
 /// The only entry's edit URL.
@@ -96,7 +109,8 @@ async fn member(app: &TestApp) -> (User, String) {
 
 #[tokio::test]
 async fn an_image_survives_a_league_change_and_a_new_name() {
-    let app = spawn().await;
+    let stack = spark_stack().await;
+    let app = spawn_gems(&stack).await;
     for (i, league) in ["Standard", "Hardcore"].iter().enumerate() {
         sqlx::query(
             "INSERT INTO leagues (name, is_current, is_hardcore, position) VALUES (?, 0, ?, ?)",
@@ -108,9 +122,9 @@ async fn an_image_survives_a_league_change_and_a_new_name() {
         .await
         .unwrap();
     }
-    seed_gem(&app, "Spark").await;
     let (alice, group) = member(&app).await;
-    let board = app.add_entry(&alice, &group, "Spark 21/20", false).await;
+    app.add_entry(&alice, &group, "Spark 21/20", false).await;
+    let board = board_with_image(&app, &group, &alice, "Spark").await;
     assert_picture(&board, "Spark 21/20", "Spark");
 
     let res = app
@@ -158,10 +172,11 @@ async fn custom_names_borrow_a_catalogue_image() {
 
 #[tokio::test]
 async fn a_guess_from_the_name_never_replaces_a_found_image() {
-    let app = spawn().await;
-    seed_gem(&app, "Spark").await;
+    let stack = spark_stack().await;
+    let app = spawn_gems(&stack).await;
     let (alice, group) = member(&app).await;
     app.add_entry(&alice, &group, "Spark 21/20", false).await;
+    board_with_image(&app, &group, &alice, "Spark").await;
     seed_catalogue(&app, &[("Spark", None, "x", &format!("{CDN}/Other.png"))]).await;
 
     app.icons.refresh_stored().await.unwrap();

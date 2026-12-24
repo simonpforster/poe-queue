@@ -2,7 +2,7 @@
 
 ## Status
 
-**Accepted** (2026-12-23). The owner has decided every open question, below. The tracker's API is agreed with its owners but not all built; see "As built / pending on the tracker".
+**Accepted** (2026-12-23); gem kinds moved to poe2db by ADR 0019 (2026-12-24). The owner has decided every open question, below. The tracker's API is agreed with its owners but not all built; see "As built / pending on the tracker".
 
 **Decided by the owner (2026-12-23):**
 
@@ -83,7 +83,7 @@ If sources 2 and 3 move (the recommendation), poe-queue stops talking to the tra
 **Kept**
 
 - `PricingService`, `Poe2ScoutClient`, `item_prices`, the catalogue refresh and the divine rate that values every entry.
-- `TradeSearchLink` parsing in the domain (the entry form still validates a pasted link), and `link_category`, which moves from the adapter into the domain (it only decodes the id).
+- `TradeSearchLink` parsing in the domain (the entry form still validates a pasted link), and `link_category`, which was to move from the adapter into the domain (it only decodes the id). It stayed in the adapter (`outbound/trade_query.rs`): decoding needs gzip and base64, which the domain keeps out.
 - The price chart, fed from a new source (below), and `queue_items.icon_url`.
 
 **Changed**
@@ -224,7 +224,7 @@ Nothing here is built, and I changed nothing in that repo. The API is the propos
 - **(b) Service token, `POST /api/v1/views`, token registration** (no caps on a valid token, and the optional `client`; API 1.2.0, on the tracker's `feat/service-token`).
 - **(c) `POST /searches/batch`**, for the rollout and restarts.
 - **(d) Icon, name, type line and rarity** on `latest` and listings: ADR 0013's images for link entries.
-- **(e) `GET /api/v1/items/{realm}`**: gem names, so poe-queue never calls the trade site.
+- **(e) `GET /api/v1/item-types`**: gem names, so poe-queue never calls the trade site (API 1.7.0; it was planned as `/items/{realm}`).
 - Board keep-alive: the `kind` field above, agreed.
 
 Not needed: pinned searches and a reserved share, a rates endpoint (`unit=divine` covers display), webhooks (poe-queue polls `/latest` with ETags).
@@ -239,10 +239,10 @@ Each PR ships on its own and passes the hooks and CI.
 4. **feat**: the `tracked_searches` table (migration 014) and the sync job, which registers open links and reads `/latest`. Trade links are priced by the tracker only: the `TradeLinkPriceUseCase` sweep and its request-time searches are removed, and with `TRACKER_URL` unset links are unpriced. Needs tracker (b) and (c); (a) adds the degraded marker.
 5. **feat** (done): the price chart reads `/history`; the history store stops recording. The `ViewReporter` and the view hook in `PriceHistoryUseCase::entry_history` land here, with `TRACKER_TOKEN` and `TRACKER_CLIENT_KEY_SECRET`. Needs (b). Icons from (d) follow as a small PR.
 6. **feat**: gems are priced by the tracker only (before (e), owner 2026-12-23): the 21/20 query is registered by query, with the service token, one at a time and without `client`. The trade site is asked for gem names only.
-7. **chore**: delete the trade client (once (e) serves the names), the `gem_prices`, `trade_link_prices` and `price_points` repositories, the `TRADE_*` settings and their tests; migration 015 drops `gem_prices`, `trade_link_prices`, `price_points` and `price_series`.
-8. **docs**: mark ADRs 0011, 0012, 0015 and 0016 as superseded; update CLAUDE.md and `docs/PRD.md`.
+7. **feat**: the tracker's items (steps d and e, API 1.7.0): gem names from `/item-types`, the trade client deleted, entry images and unique names from `cheapest_item`, a gem's kind from poe2db's list of spirit gems (ADR 0019, not the tracker) (done, PR 7, below; `link_category` stayed in the adapter, as `outbound/trade_query.rs`). Migration 015 replaces `gem_prices` with `gem_kinds` and drops `trade_link_prices`.
+8. **chore**, with the docs (a follow-up, split from step 7 by agreement with the owner): delete what the history leaves behind (`price_points`, `price_series`, `TradeListing`, `LinkSearchOutcome`, migration 016), now that PR 5 has re-sourced the chart; mark ADRs 0011, 0012, 0015 and 0016 as superseded; update CLAUDE.md and `docs/PRD.md`.
 
-Step 4 removes the trade site as a source for links, so it has no fallback to roll back to short of a revert. Gems keep the trade client until step 6; step 7 deletes what is left.
+Step 4 removes the trade site as a source for links, so it has no fallback to roll back to short of a revert. Gems kept the trade client for their names until step 7, which deleted it.
 
 ## As built / pending on the tracker
 
@@ -267,9 +267,14 @@ Step 4 removes the trade site as a source for links, so it has no fallback to ro
   - **Bought entries:** a bought entry's link or gem stays wanted, so it keeps the tracker's current price under the same display rules (and says "price paused" once the tracker lets the search go dormant). Only an open entry has its search registered, and a dormant search is never woken for a bought entry. It is forgotten when the entry is deleted or its link or gem changes.
   - **Batch registrations** take no snapshot: a search registered in a batch has no price until the pass after the next read (up to one sync interval); a failed chunk (a refusal, say) marks every search in it refused. A page-started registration spends one of its 20 an hour only once it goes ahead, not while it waits or the tracker has asked for time.
   - **Unknown values:** a state or outcome the client doesn't know (a newer tracker) is read as unknown, not refused: no number and a neutral note, on a registration, a batch and `/latest` alike.
-  - **Kind and image:** `gem_prices` is read only for the kind and image a gem already has, never for a price, and nothing writes it. A gem with no stored kind shows its buy price and no craft cost ("craft cost unknown") rather than a guessed skill gem, until the tracker serves item properties (step d). New gem entries get the category icon until then.
+  - **Kind and image:** `gem_prices` is read only for the kind and image a gem already has, never for a price, and nothing writes it. A gem with no stored kind shows its buy price and no craft cost ("craft cost unknown") rather than a guessed skill gem, until poe2db's list settles it (PR 7, ADR 0019).
   - Expect most gems to sit `pending` for hours at first.
-- **Not built in poe-queue:** item icons and names (PR 5's follow-up) and deleting the trade client (PR 7).
+- **Built (PR 7, items):** the tracker serves the items, so the last calls to the trade site are gone.
+  - **Gem names:** `GET /api/v1/item-types?realm=poe2&category=gem` (public), kept for an hour and asked again with its `ETag` (an unchanged list is a `304`). A refresh that fails, or a list with no gems, keeps the names already loaded; a first load that fails (`503 item-types-not-ready` until the tracker's first fetch) is shown as "gem names unavailable". A failure is waited out for 30 s, or for the `Retry-After` the tracker gives (up to an hour), and only the first one is logged until a load works. The trade client, `TradeError::RateLimited` and `TRADE_CONTACT` are gone; `TRADE_URL` only spells the links people browse. The gem query the tracker is given and the local decoding of a link's kind stay in `outbound/trade_query.rs`.
+  - **Images and unique names:** `latest.cheapest_item` on `/latest` carries a listing's `icon`, `name`, `type_line` and `rarity`. The icon is checked again here (only an `https` URL on `web.poecdn.com`), `rarity` is an open set, and the name is shown as the unique's only when `rarity` is `unique`. Link and gem entries take the cheapest listing's image through the entry-image job, which also runs after every tracker sync; an entry keeps its last image (ADR 0013), and shows its category icon when it never had one. A snapshot from before the tracker kept items has `cheapest_item` null.
+  - **Gem kind:** not read from the tracker. `properties` (a `Reservation`) are on `GET /searches/{id}` only, which counts as a view, and the rule is wrong for skeletal minions, so poe-queue makes no view-counting read at all. A gem's kind comes from poe2db's list of spirit gems (ADR 0019): on the list is spirit, a gem the tracker's names know that is off a loaded list is skill, otherwise unknown ("craft cost unknown"). Stored as the kind only (`gem_kinds`, migration 015, filled from the kinds `gem_prices` had; the list corrects any that were wrong).
+  - **Tables:** migration 015 drops `gem_prices` and `trade_link_prices`. `price_points` and `price_series` stay with the chart (step 8).
+- **Not built in poe-queue:** the chart from the tracker's history (PR 5) and step 8.
 
 ## Consequences
 

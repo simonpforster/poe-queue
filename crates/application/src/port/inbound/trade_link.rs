@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 use poe_queue_domain::item::category::ItemCategory;
+use poe_queue_domain::item::icon::ItemIcon;
 use poe_queue_domain::league::League;
 use poe_queue_domain::time::Timestamp;
 
@@ -54,6 +55,10 @@ pub struct TradeLinkPrice {
     pub fetched_at: Option<Timestamp>,
     /// The kind of item the search looks for, when the link says.
     pub category: Option<ItemCategory>,
+    /// The cheapest listing's image, from the tracker.
+    pub icon: Option<ItemIcon>,
+    /// The cheapest listing's name, when it is a unique.
+    pub unique_name: Option<String>,
     /// Set exactly when `exalted` is `None`.
     pub problem: Option<TradeLinkProblem>,
 }

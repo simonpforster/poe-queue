@@ -42,9 +42,9 @@ pub const SETTINGS: &[Setting] = &[
     setting("PUBLIC_URL", None),
     setting("POE_LEAGUE", None),
     setting("POE2SCOUT_URL", Some("https://api.poe2scout.com")),
+    setting("POE2DB_URL", Some("https://poe2db.tw")),
     setting("PRICE_REFRESH_INTERVAL", Some("30m")),
     setting("TRADE_URL", Some("https://www.pathofexile.com")),
-    setting("TRADE_CONTACT", None),
     setting("TRADE_REFRESH_LIMIT", Some("100")),
     setting("TRACKER_URL", Some("http://armitage:8079")),
     setting("TRACKER_SYNC_INTERVAL", Some("5m")),
@@ -103,6 +103,9 @@ pub struct Session {
 #[derive(Debug, Clone)]
 pub struct Pricing {
     pub poe2scout_url: String,
+    /// poe2db, whose list of spirit gems says which gems are cut from an
+    /// Uncut Spirit Gem (ADR 0019).
+    pub poe2db_url: String,
     /// `None` uses the current softcore league reported by `PoE2` Scout.
     pub league: Option<League>,
     /// How often prices are refreshed; they count as stale after two missed
@@ -141,11 +144,9 @@ impl fmt::Debug for Tracker {
 
 #[derive(Debug, Clone)]
 pub struct Trade {
-    /// Official trade site, asked once a day for the gem names (ADR 0018).
+    /// Official trade site, for the links to a gem's search on it. Nothing
+    /// is sent to it (ADR 0018).
     pub url: String,
-    /// Contact (e.g. an email address) added to the trade site User-Agent,
-    /// as GGG asks of API clients. `None` sends the plain User-Agent.
-    pub contact: Option<String>,
     /// Most searches registered with the price tracker in one sync pass; the
     /// rest wait for the next. The tracker refreshes a new search at its own
     /// pace, a few an hour at first.
@@ -191,6 +192,7 @@ impl Default for Pricing {
     fn default() -> Self {
         Self {
             poe2scout_url: "https://api.poe2scout.com".into(),
+            poe2db_url: "https://poe2db.tw".into(),
             league: None,
             refresh_interval: minutes(30),
         }
@@ -212,7 +214,6 @@ impl Default for Trade {
     fn default() -> Self {
         Self {
             url: "https://www.pathofexile.com".into(),
-            contact: None,
             refresh_limit: 100,
         }
     }
@@ -258,6 +259,7 @@ impl AppConfig {
                 // Nothing listens here; tests never refresh prices, and without
                 // a league list the only league on offer is Standard.
                 poe2scout_url: "http://127.0.0.1:1".into(),
+                poe2db_url: "http://127.0.0.1:1".into(),
                 ..Pricing::default()
             },
             trade: Trade {
@@ -278,8 +280,8 @@ impl AppConfig {
     }
 
     /// The settings in effect as `NAME=value` pairs for the start-up log.
-    /// Nothing personal: the trade contact only shows whether it is set. URLs
-    /// can't carry credentials, as reading them refuses those.
+    /// Secrets only show whether they are set. URLs can't carry credentials,
+    /// as reading them refuses those.
     #[must_use]
     pub fn summary(&self) -> String {
         let set = |o: &Option<String>| if o.is_some() { "set" } else { "unset" };
@@ -298,10 +300,10 @@ impl AppConfig {
             format!("DATABASE_PATH={}", self.database.path),
             format!("COOKIE_SECURE={}", self.session.cookie_secure),
             format!("POE2SCOUT_URL={}", pricing.poe2scout_url),
+            format!("POE2DB_URL={}", pricing.poe2db_url),
             format!("POE_LEAGUE={}", league.as_deref().unwrap_or("unset")),
             format!("PRICE_REFRESH_INTERVAL={}", show(pricing.refresh_interval)),
             format!("TRADE_URL={}", trade.url),
-            format!("TRADE_CONTACT={}", set(&trade.contact)),
             format!("TRADE_REFRESH_LIMIT={}", trade.refresh_limit),
             format!("TRACKER_URL={}", tracker.url.as_deref().unwrap_or("off")),
             format!("TRACKER_SYNC_INTERVAL={}", show(tracker.sync_interval)),
@@ -379,6 +381,7 @@ impl AppConfig {
         let defaults = Pricing::default();
         let pricing = Pricing {
             poe2scout_url: env.url("POE2SCOUT_URL").unwrap_or(defaults.poe2scout_url),
+            poe2db_url: env.url("POE2DB_URL").unwrap_or(defaults.poe2db_url),
             league: env.optional("POE_LEAGUE", "1 to 64 characters", |l| League::new(l).ok()),
             refresh_interval: env.duration(
                 "PRICE_REFRESH_INTERVAL",
@@ -390,7 +393,6 @@ impl AppConfig {
         let defaults = Trade::default();
         let trade = Trade {
             url: env.url("TRADE_URL").unwrap_or(defaults.url),
-            contact: env.text("TRADE_CONTACT"),
             refresh_limit: env.positive("TRADE_REFRESH_LIMIT", defaults.refresh_limit),
         };
         let tracker = env.tracker();
@@ -1167,11 +1169,7 @@ mod tests {
     }
 
     #[test]
-    fn the_summary_leaves_out_the_contact_and_reads_back_as_settings() {
-        let c = config(&[("TRADE_CONTACT", "someone@example.com")]).unwrap();
-        let summary = c.summary();
-        assert!(summary.contains("TRADE_CONTACT=set"), "{summary}");
-        assert!(!summary.contains("someone@example.com"), "{summary}");
+    fn the_summary_reads_back_as_settings() {
         let c = config(&[
             ("PRICE_REFRESH_INTERVAL", "90m"),
             ("TRACKER_SYNC_INTERVAL", "90s"),
@@ -1190,11 +1188,12 @@ mod tests {
 
     #[test]
     fn urls_are_http_addresses_without_credentials_query_or_fragment() {
-        for key in ["PUBLIC_URL", "POE2SCOUT_URL", "TRADE_URL"] {
+        for key in ["PUBLIC_URL", "POE2SCOUT_URL", "POE2DB_URL", "TRADE_URL"] {
             let get = |value| {
                 config(&[(key, value)]).map(|c| match key {
                     "PUBLIC_URL" => c.server.public_url.unwrap(),
                     "POE2SCOUT_URL" => c.pricing.poe2scout_url,
+                    "POE2DB_URL" => c.pricing.poe2db_url,
                     _ => c.trade.url,
                 })
             };

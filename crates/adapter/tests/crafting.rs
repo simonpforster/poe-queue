@@ -1,6 +1,6 @@
 //! Craft versus buy for 21/20 gems: the price check panel and the note on
-//! queue entries. Prices come from a stand-in poe-trade-tracker (ADR 0018);
-//! the kind and image a gem had from earlier trade searches are seeded in SQLite.
+//! queue entries. Prices, images and the kind of a gem come from a stand-in
+//! poe-trade-tracker (ADR 0018).
 
 mod support;
 
@@ -8,7 +8,10 @@ use reqwest::StatusCode;
 use reqwest::header::{HeaderMap, HeaderValue};
 use std::time::{Duration, Instant};
 
-use support::{StubGem, TestApp, User, between, gem_stack, next_html, spawn, spawn_gems};
+use support::{
+    StubGem, TestApp, User, between, gem_stack, next_html, spawn, spawn_gems,
+    spawn_gems_without_poe2db,
+};
 
 /// Without a league list, Standard is the only league on offer.
 const LEAGUE: &str = "Standard";
@@ -28,33 +31,19 @@ async fn seed_catalogue(app: &TestApp) {
     }
 }
 
-/// What an earlier trade search kept for a gem: its kind and image. Its price
-/// (1 ex) is never shown.
-async fn seed_trade(app: &TestApp, name: &str) {
-    sqlx::query(
-        "INSERT INTO gem_prices
-             (league, gem, name, known, kind, price_exalted, listings, search_url, icon_url,
-              fetched_at)
-         VALUES (?, ?, ?, 1, 'skill', 1, 1, ?, ?, ?)",
-    )
-    .bind(LEAGUE)
-    .bind(name.to_lowercase())
-    .bind(name)
-    .bind(format!("https://trade.test/{name}"))
-    .bind(format!("https://web.poecdn.com/gen/image/{name}.png"))
-    .bind(poe_queue_domain::time::to_db_string(
-        poe_queue_domain::time::now(),
-    ))
-    .execute(&app.db)
-    .await
-    .unwrap();
+/// A gem whose kind was learnt before: the tracker is not asked for it.
+async fn seed_kind(app: &TestApp, name: &str) {
+    sqlx::query("INSERT INTO gem_kinds (gem, kind) VALUES (?, 'skill')")
+        .bind(name.to_lowercase())
+        .execute(&app.db)
+        .await
+        .unwrap();
 }
 
 fn gem(name: &'static str, median: Option<f64>, total: u32) -> StubGem {
     StubGem {
-        name,
-        median,
-        total,
+        icon: (name == "Spark").then_some("https://web.poecdn.com/gen/image/Spark.png"),
+        ..StubGem::skill(name, median, total)
     }
 }
 
@@ -81,7 +70,6 @@ async fn price_check_compares_crafting_with_buying() {
     let stack = gem_stack(vec![gem("Spark", Some(3600.0), 12)]).await;
     let app = spawn_gems(&stack).await;
     seed_catalogue(&app).await;
-    seed_trade(&app, "Spark").await;
 
     // Any case, with or without the 21/20 suffix.
     let page = page_with(
@@ -114,13 +102,20 @@ async fn price_check_compares_crafting_with_buying() {
         "registered once"
     );
     assert_eq!(
-        *stack.trade_paths.lock().unwrap(),
-        ["/api/trade2/data/items"],
-        "the trade site is asked for names only"
+        stack.name_requests.lock().unwrap().len(),
+        1,
+        "the names are loaded once"
+    );
+    assert_eq!(
+        stack
+            .poe2db_requests
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "poe2db's list is read once"
     );
     assert!(
         page.contains(r#"<img class="item-icon" src="https://web.poecdn.com/gen/image/Spark.png" alt="" width="64" height="64" loading="lazy">"#),
-        "the gem's image from an earlier search"
+        "the gem's image from the cheapest listing"
     );
     assert!(page.contains("32 &times; Gemcutter&#39;s Prism"));
     assert!(page.contains("18 attempts"), "the unlucky case");
@@ -163,10 +158,10 @@ async fn price_check_explains_a_missing_price() {
     // Without a price service the craft side still shows.
     let app = spawn().await;
     seed_catalogue(&app).await;
-    seed_trade(&app, "Arc").await;
+    seed_kind(&app, "Arc").await;
     let page = app.page("/items?gem=Arc", None).await;
     assert!(page.contains("No price service set up"), "{page}");
-    assert!(page.contains("7.85 <img"), "expected craft cost");
+    assert!(page.contains("7.85 <img"), "expected craft cost: {page}");
     assert!(!page.contains("Craft it") && !page.contains("Buy it"));
 
     let page = app.page("/items?gem=%3Cscript%3E", None).await;
@@ -180,9 +175,10 @@ async fn price_check_explains_a_missing_price() {
     assert!(page.contains("The trade site has no gem called"), "{page}");
     assert!(stack.registered.lock().unwrap().is_empty());
 
-    // A gem whose kind was never learnt has a buy price and no craft cost.
+    // Without poe2db's list a gem's kind is never guessed: a buy price and
+    // no craft cost.
     let stack = gem_stack(vec![gem("Arc", Some(40.0), 3)]).await;
-    let app = spawn_gems(&stack).await;
+    let app = spawn_gems_without_poe2db(&stack).await;
     seed_catalogue(&app).await;
     let page = page_with(&app, "/items?gem=Arc", None, "3 listed").await;
     assert!(page.contains("3 listed"), "{page}");
@@ -198,22 +194,28 @@ async fn queue_entries_for_21_20_gems_show_craft_versus_buy() {
     let stack = gem_stack(vec![gem("Spark", Some(1500.0), 4)]).await;
     let app = spawn_gems(&stack).await;
     seed_catalogue(&app).await;
-    seed_trade(&app, "Spark").await;
     let alice = app.register("Alice", "alice@example.test").await;
     let group = app.create_group(&alice, "Raid").await;
 
-    let board = app.add_entry(&alice, &group, "Spark 21/20", false).await;
+    app.add_entry(&alice, &group, "Spark 21/20", false).await;
     app.add_entry(&alice, &group, "Doom Visor", false).await;
-    assert!(board.contains("21/20: craft ~7.85"), "{board}");
     // Buying at 1500 ex = 5 divine beats crafting at ~7.85 divine, once the
     // tracker's price has been read.
     let path = format!("/groups/{group}");
     let board = page_with(&app, &path, Some(&alice), "&rarr; <strong>buy</strong>").await;
     assert!(board.contains("&rarr; <strong>buy</strong>"));
     assert!(board.contains(r#"href="/items?gem=Spark&#38;league=Standard#craft""#));
+    // The image follows the price by a moment: the sync keeps the entry's.
+    let board = page_with(
+        &app,
+        &path,
+        Some(&alice),
+        r#"src="https://web.poecdn.com/gen/image/Spark.png""#,
+    )
+    .await;
     assert!(
         board.contains(r#"src="https://web.poecdn.com/gen/image/Spark.png""#),
-        "the entry shows the gem's image"
+        "the entry shows the gem's image from the tracker: {board}"
     );
 
     // An entry the tracker has no price for says so, and never waits on it.
@@ -232,7 +234,6 @@ async fn purchased_gem_entries_keep_their_image_and_price() {
     let stack = gem_stack(vec![gem("Spark", Some(1500.0), 4)]).await;
     let app = spawn_gems(&stack).await;
     seed_catalogue(&app).await;
-    seed_trade(&app, "Spark").await;
     let alice = app.register("Alice", "alice@example.test").await;
     let group = app.create_group(&alice, "Raid").await;
     let mut ws = app.connect_ws(&group, Some(&alice), None).await.unwrap();
@@ -247,6 +248,15 @@ async fn purchased_gem_entries_keep_their_image_and_price() {
         "<strong>buy</strong>",
     )
     .await;
+    // The image follows the price by a moment.
+    let board = page_with(
+        &app,
+        &format!("/groups/{group}"),
+        Some(&alice),
+        r#"src="https://web.poecdn.com/gen/image/Spark.png""#,
+    )
+    .await
+    .max(board);
     // The updates that came with the price are read, so the next one is the purchase's.
     while tokio::time::timeout(Duration::from_millis(500), next_html(&mut ws))
         .await
@@ -288,4 +298,29 @@ async fn purchased_gem_entries_keep_their_image_and_price() {
             "{place} drops the craft-or-buy advice once bought"
         );
     }
+}
+
+#[tokio::test]
+async fn poe2dbs_list_decides_which_uncut_gem_a_gem_is_cut_from() {
+    let spirit = |name| StubGem {
+        spirit: true,
+        ..gem(name, Some(500.0), 5)
+    };
+    // Skeletal Brute reserves Spirit but is cut from an Uncut Skill Gem, so
+    // it is not on poe2db's list.
+    let stack = gem_stack(vec![
+        spirit("Herald of Ice"),
+        gem("Skeletal Brute", Some(500.0), 5),
+    ])
+    .await;
+    let app = spawn_gems(&stack).await;
+    seed_catalogue(&app).await;
+    for ex in [("uncut-spirit-gem-18", "Uncut Spirit Gem (Level 18)", 9.75)] {
+        app.seed_item(ex.0, ex.1, &[(LEAGUE, ex.2)]).await;
+    }
+    let herald = page_with(&app, "/items?gem=Herald+of+Ice", None, "Uncut Spirit Gem").await;
+    assert!(herald.contains("Uncut Spirit Gem"), "{herald}");
+    let brute = page_with(&app, "/items?gem=Skeletal+Brute", None, "Uncut Skill Gem").await;
+    assert!(!brute.contains("Uncut Spirit Gem"), "{brute}");
+    assert!(brute.contains("Uncut Skill Gem"), "{brute}");
 }
