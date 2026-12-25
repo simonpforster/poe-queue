@@ -121,7 +121,7 @@ impl OverlayItems {
 
 /// Thousands as `1.2k`, so the badge stays inside its tile.
 fn badge_amount(d: f64) -> String {
-    if !(1000.0..1_000_000.0).contains(&d) {
+    if !(1000.0..999_500.0).contains(&d) {
         return short_amount(d);
     }
     let thousands = d / 1000.0;
