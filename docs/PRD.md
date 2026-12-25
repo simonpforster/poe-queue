@@ -90,7 +90,7 @@ Path of Exile 2 players — especially those playing in groups or guilds — nee
 ### F10: Stream Overlay
 
 - A page at `/overlay/<token>` for OBS or Streamlabs, opened by the group's secret overlay token alone (owner-managed, works for private groups)
-- Shows the next queued items in queue order, up to a depth of 1 to 10, with icon, name and optionally the price in divine; horizontal or vertical
+- Shows the next queued items in queue order, up to a depth of 1 to 10, as compact image tiles (no names) with optionally a price badge in divine; horizontal or vertical
 - Updates over the real-time socket; a regenerated or disabled link stops showing data immediately
 - The token never appears in logs
 

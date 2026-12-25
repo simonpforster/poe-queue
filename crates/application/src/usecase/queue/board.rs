@@ -293,7 +293,6 @@ impl QueryQueue for QueueUseCase {
         Ok(views
             .into_iter()
             .map(|e| OverlayEntry {
-                name: e.display_name,
                 icon_url: e.icon_url,
                 category: e.category,
                 divine: e.value.and_then(|v| v.divine),

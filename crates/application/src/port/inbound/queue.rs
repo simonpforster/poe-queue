@@ -169,7 +169,6 @@ pub enum PurchasedShown {
 /// who added it, no notes or links).
 #[derive(Debug, Clone, PartialEq)]
 pub struct OverlayEntry {
-    pub name: String,
     pub icon_url: String,
     pub category: Option<ItemCategory>,
     /// Worth in Divine Orbs; `None` when nothing prices the entry or the

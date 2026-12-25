@@ -7,7 +7,7 @@
   var socket = null, attempt = 0, retryTimer = null, opened = false;
 
   // Keep the icons already on screen: replacing everything would redraw
-  // them, which can flash, when only a price or a name changed.
+  // them, which can flash, when only a price changed.
   function show(html){
     var tpl = document.createElement("template");
     tpl.innerHTML = html;
@@ -20,8 +20,10 @@
       if (!old) cur.appendChild(li);
       else if (old.dataset.icon !== li.dataset.icon) cur.replaceChild(li, old);
       else {
-        var text = old.querySelector(".ov-text"), fresh = li.querySelector(".ov-text");
-        if (text.innerHTML !== fresh.innerHTML) text.innerHTML = fresh.innerHTML;
+        var badge = old.querySelector(".ov-price"), fresh = li.querySelector(".ov-price");
+        if (!badge && fresh) old.appendChild(fresh);
+        else if (badge && !fresh) old.removeChild(badge);
+        else if (badge && badge.innerHTML !== fresh.innerHTML) badge.innerHTML = fresh.innerHTML;
       }
     });
   }

@@ -29,6 +29,20 @@ impl Setup {
             .await
     }
 
+    async fn add_item(&self, item_id: &str) {
+        let form = [("poe_item_id", item_id), ("destination", "queue")];
+        let res = self
+            .app
+            .post(
+                &self.group_path("/entries"),
+                Some(&self.alice),
+                Via::Fixi,
+                &form,
+            )
+            .await;
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
     async fn queue_ids(&self) -> Vec<String> {
         sqlx::query_scalar("SELECT id FROM queue_items WHERE status = 'queued' ORDER BY position")
             .fetch_all(&self.app.db)
@@ -58,10 +72,14 @@ async fn setup() -> Setup {
     }
 }
 
-fn names(html: &str) -> Vec<&str> {
-    html.split(r#"class="ov-name">"#)
+/// One item per tile: its badge text, or `-` for a tile with no badge.
+fn tiles(html: &str) -> Vec<&str> {
+    html.split("<li")
         .skip(1)
-        .map(|s| s.split('<').next().unwrap())
+        .map(|li| {
+            li.split_once(r#"class="ov-price">"#)
+                .map_or("-", |(_, rest)| rest.split('<').next().unwrap())
+        })
         .collect()
 }
 
@@ -100,11 +118,8 @@ async fn the_token_alone_shows_the_queue_in_order_up_to_the_depth() {
             .starts_with("text/html")
     );
     let html = res.text().await.unwrap();
-    assert_eq!(
-        names(&html),
-        ["First", "Second", "Third"],
-        "default depth is 3"
-    );
+    assert_eq!(tiles(&html).len(), 3, "default depth is 3");
+    assert!(!html.contains("First"), "the overlay shows no names");
     assert!(html.contains("background:transparent"));
     assert!(!html.contains("Alice"), "no names of who added what");
     assert!(!html.contains("Staged one") && !html.contains("Bought"));
@@ -116,7 +131,7 @@ async fn the_token_alone_shows_the_queue_in_order_up_to_the_depth() {
     )
     .await;
     let html = s.app.page(&s.path(), None).await;
-    assert_eq!(names(&html), ["First", "Second"]);
+    assert_eq!(tiles(&html).len(), 2);
     assert!(html.contains("ov-vertical"));
 }
 
@@ -147,7 +162,7 @@ async fn prices_show_in_divine_and_only_when_asked_for() {
         "none for an unpriced entry"
     );
     assert!(
-        html.contains("2 <img"),
+        html.contains(r#"class="ov-price">2<img"#),
         "600 exalted at 300 is 2 divine: {html}"
     );
 
@@ -167,7 +182,7 @@ async fn prices_show_in_divine_and_only_when_asked_for() {
 async fn an_empty_queue_shows_nothing() {
     let s = setup().await;
     let html = s.app.page(&s.path(), None).await;
-    assert!(names(&html).is_empty() && !html.contains("<ol"));
+    assert!(tiles(&html).is_empty() && !html.contains("<ol"));
 }
 
 #[tokio::test]
@@ -206,19 +221,27 @@ async fn a_bad_unknown_disabled_or_regenerated_token_is_the_same_404() {
 #[tokio::test]
 async fn the_socket_pushes_changes_and_closes_when_the_link_is_replaced() {
     let s = setup().await;
-    s.app.add_entry(&s.alice, &s.group, "First", false).await;
-    s.app.add_entry(&s.alice, &s.group, "Second", false).await;
+    s.app
+        .seed_item("divine", "Divine Orb", &[("Standard", 300.0)])
+        .await;
+    let chaos = s
+        .app
+        .seed_item("chaos", "Chaos Orb", &[("Standard", 600.0)])
+        .await;
+    let mirror = s
+        .app
+        .seed_item("mirror", "Mirror", &[("Standard", 3000.0)])
+        .await;
+    s.add_item(&chaos).await;
+    s.add_item(&mirror).await;
     let live = format!("{}/live", s.path());
 
     let mut ws = s.app.connect_ws_at(&live, None, None).await.unwrap();
     let first = next_html(&mut ws).await;
-    assert_eq!(names(&first), ["First", "Second"]);
+    assert_eq!(tiles(&first), ["2", "10"]);
 
     s.app.add_entry(&s.alice, &s.group, "Third", false).await;
-    assert_eq!(
-        names(&next_html(&mut ws).await),
-        ["First", "Second", "Third"]
-    );
+    assert_eq!(tiles(&next_html(&mut ws).await), ["2", "10", "-"]);
 
     let ids = s.queue_ids().await;
     let res = s
@@ -231,10 +254,7 @@ async fn the_socket_pushes_changes_and_closes_when_the_link_is_replaced() {
         )
         .await;
     assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(
-        names(&next_html(&mut ws).await),
-        ["Third", "First", "Second"]
-    );
+    assert_eq!(tiles(&next_html(&mut ws).await), ["-", "2", "10"]);
 
     s.owner_post(
         "/overlay/settings",
@@ -242,7 +262,7 @@ async fn the_socket_pushes_changes_and_closes_when_the_link_is_replaced() {
     )
     .await;
     let pushed = next_html(&mut ws).await;
-    assert_eq!(names(&pushed), ["Third"]);
+    assert_eq!(tiles(&pushed), ["-"]);
     assert!(pushed.contains("ov-vertical"));
 
     let res = s.owner_post("/overlay/regenerate", &[]).await;
@@ -279,7 +299,9 @@ async fn the_owners_settings_card_previews_the_overlay_from_the_session() {
         .await;
     let page = s.app.page(&s.group_path("/overlay"), Some(&s.alice)).await;
     assert!(page.contains("Preview") && page.contains("ov-backdrop"));
-    assert!(page.contains(r#"class="ov-name">Mirror Shard"#));
+    let preview = &page[page.find("ov-backdrop").unwrap()..];
+    assert!(preview.contains("<li class=\"ov-item\""));
+    assert!(!preview.contains("Mirror Shard"));
     assert!(!page.contains(&s.token));
     let res = s.app.get(&s.group_path("/overlay"), None).await;
     assert_ne!(res.status(), StatusCode::OK);

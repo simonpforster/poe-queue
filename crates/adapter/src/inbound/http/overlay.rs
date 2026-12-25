@@ -81,11 +81,10 @@ impl Drop for SocketSlot {
 
 /// One entry as the overlay shows it.
 pub struct OverlayRow {
-    pub name: String,
     pub icon_url: String,
     /// Shown without an image: see `item_icons::icon_ref`.
     pub fallback_icon: String,
-    /// In divine, `~` first for an estimate; `None` hides the price line.
+    /// In divine, `~` first for an estimate; `None` hides the badge.
     pub price: Option<String>,
 }
 
@@ -106,10 +105,9 @@ impl OverlayItems {
             .map(|e| OverlayRow {
                 price: e.divine.filter(|_| settings.show_prices).map(|d| {
                     let tilde = if e.estimated { "~" } else { "" };
-                    format!("{tilde}{}", short_amount(d))
+                    format!("{tilde}{}", badge_amount(d))
                 }),
                 fallback_icon: super::item_icons::icon_ref(e.category),
-                name: e.name,
                 icon_url: e.icon_url,
             })
             .collect();
@@ -118,6 +116,19 @@ impl OverlayItems {
             rows,
             divine_icon: Currency::Divine.icon(),
         }
+    }
+}
+
+/// Thousands as `1.2k`, so the badge stays inside its tile.
+fn badge_amount(d: f64) -> String {
+    if !(1000.0..999_500.0).contains(&d) {
+        return short_amount(d);
+    }
+    let thousands = d / 1000.0;
+    if thousands >= 10.0 {
+        format!("{thousands:.0}k")
+    } else {
+        format!("{}k", format!("{thousands:.1}").trim_end_matches(".0"))
     }
 }
 
@@ -406,7 +417,6 @@ mod tests {
 
     fn entry(name: &str, divine: Option<f64>) -> OverlayEntry {
         OverlayEntry {
-            name: name.into(),
             icon_url: format!("https://web.poecdn.com/{name}.png"),
             category: None,
             divine,
@@ -434,16 +444,15 @@ mod tests {
     }
 
     #[test]
-    fn each_entry_shows_its_icon_and_name() {
+    fn each_entry_is_a_tile_with_its_icon_and_no_name() {
         let out = html(
             settings(OverlayLayout::Horizontal, true),
-            vec![entry("Headhunter", None), entry("Doom <Visor>", None)],
+            vec![entry("Headhunter", None), entry("Doom", None)],
         );
         assert_eq!(out.matches("<li").count(), 2);
-        assert!(out.contains("Headhunter"));
         assert!(out.contains("https://web.poecdn.com/Headhunter.png"));
-        assert!(out.contains("Doom &#60;Visor&#62;") || out.contains("Doom &lt;Visor&gt;"));
-        assert!(!out.contains("Doom <Visor>"), "names are escaped");
+        assert!(!out.contains("ov-name") && !out.contains("ov-text"));
+        assert!(!out.contains(">Headhunter<") && !out.contains(">Doom<"));
     }
 
     #[test]
@@ -479,7 +488,7 @@ mod tests {
             1,
             "none for an unpriced entry"
         );
-        assert!(on.contains("2.5"));
+        assert!(on.contains(r#"class="ov-price">2.5<img"#), "{on}");
         assert!(on.contains(r#"alt="divine""#));
         let off = html(settings(OverlayLayout::Horizontal, false), entries());
         assert!(!off.contains("ov-price") && !off.contains("2.5"));
@@ -491,6 +500,20 @@ mod tests {
         e.estimated = true;
         let out = html(settings(OverlayLayout::Horizontal, true), vec![e]);
         assert!(out.contains("~7.8"), "{out}");
+    }
+
+    #[test]
+    fn long_prices_are_compact_so_the_badge_fits_its_tile() {
+        let cases = [
+            (999.0, "999"),
+            (1234.0, "1.2k"),
+            (2000.0, "2k"),
+            (12_345.0, "12k"),
+        ];
+        for (divine, shown) in cases {
+            assert_eq!(badge_amount(divine), shown);
+        }
+        assert_eq!(badge_amount(2.5), "2.5");
     }
 
     #[test]

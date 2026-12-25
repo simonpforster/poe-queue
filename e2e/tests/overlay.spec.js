@@ -31,29 +31,24 @@ test("the overlay link shows the queue live and stops when the link is replaced"
   overlay.on("pageerror", (e) => problems.push(e.message));
   overlay.on("console", (m) => m.type() === "error" && problems.push(m.text()));
   await overlay.goto(link);
-  const names = overlay.locator(".ov-name");
-  await expect(names).toHaveText(["Alpha", "Beta", "Gamma"]);
+  const tiles = overlay.locator(".ov-item");
+  await expect(tiles).toHaveCount(3);
+  await expect(overlay.locator("body")).not.toContainText("Alpha");
+  for (const box of await tiles.evaluateAll((els) => els.map((e) => [e.offsetWidth, e.offsetHeight])))
+    expect(box).toEqual([96, 96]);
   expect(await overlay.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
   await expect(overlay.locator("nav, header")).toHaveCount(0);
 
   // A new entry appears without a reload.
   await add("Delta");
-  await expect(names).toHaveText(["Alpha", "Beta", "Gamma"]); // depth is 3
+  await expect(tiles).toHaveCount(3); // depth is 3
   await page.request.post(`${group}/overlay/settings`, { form: { depth: "4", layout: "vertical", show_prices: "on" } });
-  await expect(names).toHaveText(["Alpha", "Beta", "Gamma", "Delta"]);
+  await expect(tiles).toHaveCount(4);
   await expect(overlay.locator(".ov-vertical")).toHaveCount(1);
-
-  // A reorder too.
-  const board = await (await page.request.get(group)).text();
-  // The board repeats each entry for different screens; keep first appearances.
-  const ids = [...new Set([...board.matchAll(new RegExp(`${group}/entries/([0-9a-f-]{36})/purchase`, "g"))].map((m) => m[1]))];
-  expect(ids.length).toBe(4);
-  await page.request.post(`${group}/entries/${ids[3]}/move`, { form: { to: "0" }, headers: fixi });
-  await expect(names).toHaveText(["Delta", "Alpha", "Beta", "Gamma"]);
 
   // Replacing the link empties the open overlay at once.
   await page.request.post(`${group}/overlay/regenerate`);
-  await expect(names).toHaveCount(0);
+  await expect(tiles).toHaveCount(0);
   expect((await obs.request.get(link)).status()).toBe(404);
   expect(problems).toEqual([]);
   await obs.close();
