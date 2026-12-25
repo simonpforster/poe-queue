@@ -326,3 +326,32 @@ async fn poe2dbs_list_decides_which_uncut_gem_a_gem_is_cut_from() {
     assert!(!brute.contains("Uncut Spirit Gem"), "{brute}");
     assert!(brute.contains("Uncut Skill Gem"), "{brute}");
 }
+
+#[tokio::test]
+async fn a_gem_entry_is_charted_from_the_trackers_history_of_its_search() {
+    let stack = gem_stack(vec![gem("Spark", Some(120.0), 12)]).await;
+    let app = spawn_gems(&stack).await;
+    seed_catalogue(&app).await;
+    let alice = app.register("Alice", "alice@example.test").await;
+    let group = app.create_group(&alice, "Raid").await;
+    app.add_entry(&alice, &group, "Spark 21/20", false).await;
+    let entry: String = sqlx::query_scalar("SELECT id FROM queue_items WHERE custom_name = ?")
+        .bind("Spark 21/20")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    // The sync registers the gem's search after the entry is added.
+    let board = page_with(
+        &app,
+        &format!("/groups/{group}"),
+        Some(&alice),
+        "Price history",
+    )
+    .await;
+    assert!(board.contains("Price history"), "{board}");
+
+    let path = format!("/groups/{group}/entries/{entry}/chart");
+    let html = page_with(&app, &path, Some(&alice), "<svg").await;
+    assert!(html.contains("<svg"), "{html}");
+    assert!(html.contains("60 to 120 ex, now 120"), "{html}");
+}

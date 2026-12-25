@@ -1,5 +1,5 @@
 //! Price history charts of an entry: its trade search's (ADR 0018, from the tracker's history; ADR 0016 is superseded), else its catalogue
-//! item's (ADR 0020, from `PoE2` Scout's): inline SVG drawn on the server, loaded when a card opens.
+//! item's (ADR 0020, from `PoE2` Scout's), else a 21/20 gem's buy price (the tracker's): inline SVG drawn on the server, loaded when a card opens.
 
 use std::fmt::Write as _;
 
@@ -59,7 +59,7 @@ pub struct Change {
 
 /// A chart ready to draw. Coordinates are in the SVG's own units.
 pub struct ChartView {
-    /// The entry has a trade search or a catalogue item to chart.
+    /// The entry has a trade search, a catalogue item or a 21/20 gem to chart.
     pub chartable: bool,
     source: HistorySource,
     unit: PriceUnit,

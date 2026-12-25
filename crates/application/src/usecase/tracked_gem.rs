@@ -90,7 +90,7 @@ fn straight(name: &str) -> String {
     name.replace(['\u{2019}', '\u{2018}'], "'")
 }
 
-fn key(league: &League, target: &GemTarget) -> SearchKey {
+pub(crate) fn key(league: &League, target: &GemTarget) -> SearchKey {
     (league.as_str().to_string(), target.key())
 }
 

@@ -572,8 +572,38 @@ pub async fn gem_stack(gems: Vec<StubGem>) -> GemStack {
             async move { axum::Json(json!({"items": items, "not_found": []})) }
         }
     });
+    // Two buckets: half the price two days ago, the price an hour ago, in
+    // exalted only: the divine read fails, so the chart falls back to it.
+    let history = get({
+        let table = table.clone();
+        move |axum::extract::Path(id): axum::extract::Path<String>,
+              Query(q): Query<HashMap<String, String>>| {
+            let divine = q.get("unit").is_some_and(|u| u == "divine");
+            let now = poe_queue_domain::time::to_unix_seconds(poe_queue_domain::time::now());
+            let points: Vec<Value> = table
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| stub_id(*i) == id)
+                .filter_map(|(_, g)| g.median)
+                .flat_map(|m| [(48, m / 2.0), (1, m)])
+                .map(|(hours, m)| {
+                    json!({"t": now - hours * 3600, "median": m, "low": m, "high": m,
+                        "total": 12, "outcome": "priced"})
+                })
+                .collect();
+            async move {
+                if divine {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                axum::Json(json!({"id": id, "currency": "exalted", "unit": "base",
+                    "resolution": "1h", "from": 0, "to": now, "points": points}))
+                .into_response()
+            }
+        }
+    });
     let tracker = axum::Router::new()
         .route("/api/v1/searches", register)
+        .route("/api/v1/searches/{id}/history", history)
         .route("/api/v1/latest", latest);
     GemStack {
         trade_url: "https://trade.test".into(),
