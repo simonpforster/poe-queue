@@ -21,6 +21,7 @@ use poe_queue_application::port::inbound::queue::{
     QueueServiceError, ValueSource,
 };
 use poe_queue_application::port::inbound::trade_link::{TradeLinkPrice, TradeLinkProblem};
+use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::value::PoeItemId;
 use poe_queue_domain::league::League;
@@ -147,6 +148,10 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
     let queued = e.position.is_some();
     // Craft-or-buy advice and pending-search notes are moot once bought.
     let open = e.status != QueueStatus::Purchased;
+    let is_gem = e
+        .custom_name
+        .as_deref()
+        .is_some_and(|name| GemTarget::from_entry_name(name).is_some());
     let item = e.item.as_ref();
     EntryRow {
         url: format!("/groups/{group_id}/entries/{}", e.id.as_uuid()),
@@ -181,8 +186,9 @@ pub(crate) fn entry_row(group_id: &str, e: EntryView, index: usize, len: usize) 
         name_required: item.is_none(),
         custom_name: e.custom_name.unwrap_or_default(),
         display_name: e.display_name,
-        // A trade search or a catalogue item has a history (ADR 0020).
+        // A trade search, a catalogue item or a 21/20 gem has a history (ADR 0020).
         history_url: (e.item.is_some()
+            || is_gem
             || e.trade_link
                 .as_deref()
                 .is_some_and(|url| TradeSearchLink::parse(url).is_ok()))

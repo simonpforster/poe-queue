@@ -1,5 +1,6 @@
 //! The price history of an entry: its trade search's, read from the tracker
-//! (ADR 0018), else its catalogue item's, read from `PoE2` Scout (ADR 0020).
+//! (ADR 0018), else its catalogue item's, read from `PoE2` Scout (ADR 0020),
+//! else a 21/20 gem's buy price, read from the tracker.
 
 use async_trait::async_trait;
 use poe_queue_domain::group::value::GroupId;
@@ -25,6 +26,8 @@ pub enum HistorySource {
     Trade,
     /// Its catalogue item, from `PoE2` Scout.
     Catalogue,
+    /// A 21/20 gem's buy price: its search, from the tracker.
+    Gem,
 }
 
 /// Why an entry with something to chart has no history to show.
@@ -61,7 +64,7 @@ pub struct EntryHistory {
     pub change_7d: Option<f64>,
     pub source: HistorySource,
     /// The entry has something to chart: a trade link that is a trade
-    /// search, or a catalogue item.
+    /// search, a catalogue item, or a 21/20 gem.
     pub chartable: bool,
     /// The source has history, though maybe none in the range asked for.
     pub has_history: bool,

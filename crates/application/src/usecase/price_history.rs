@@ -1,13 +1,14 @@
 //! The price history of the price an entry shows: its trade search's, read
 //! from the tracker (ADR 0018), else its catalogue item's, read from `PoE2`
-//! Scout (ADR 0020). Nothing is stored here, and nothing stands in when a
-//! source has none.
+//! Scout (ADR 0020), else a 21/20 gem's buy price, read from the tracker. Nothing is
+//! stored here, and nothing stands in when a source has none.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration as StdDuration, Instant};
 
 use async_trait::async_trait;
+use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::value::{MOST_SHOWN_EXALTED, PoeItemId};
 use poe_queue_domain::queue::error::QueueError;
@@ -33,6 +34,7 @@ use crate::port::outbound::tracker::{
 };
 use crate::usecase::catalogue_history::CachedCatalogueHistory;
 use crate::usecase::item::divine_rate;
+use crate::usecase::tracked_gem::key as gem_key;
 use crate::usecase::view_reporter::{ViewReporter, link_key};
 
 const UNKNOWN_ENTRY: &str = "Unknown item";
@@ -197,12 +199,8 @@ impl PriceHistoryUseCase {
         Ok(())
     }
 
-    async fn tracker_id(&self, key: &SearchKey) -> Option<TrackerId> {
-        match self
-            .searches
-            .find(SearchKind::Link, std::slice::from_ref(key))
-            .await
-        {
+    async fn tracker_id(&self, kind: SearchKind, key: &SearchKey) -> Option<TrackerId> {
+        match self.searches.find(kind, std::slice::from_ref(key)).await {
             Ok(found) => found.into_iter().next().map(|(_, id)| id),
             Err(e) => {
                 tracing::warn!(error = %e, "could not look up the tracked search");
@@ -284,13 +282,15 @@ fn catalogue_points(read: &[CataloguePoint], rate: Option<f64>) -> (Vec<HistoryP
     (points, unit)
 }
 
-/// Which price an entry's chart is of: its trade search's when it has one (the
-/// price the board shows first), else its catalogue item's.
-fn source_of(has_search: bool, has_item: bool) -> Option<HistorySource> {
+/// Which price an entry's chart is of, in the board's order: its trade
+/// search's, else its catalogue item's, else its 21/20 gem's.
+fn source_of(has_search: bool, has_item: bool, has_gem: bool) -> Option<HistorySource> {
     if has_search {
         Some(HistorySource::Trade)
     } else if has_item {
         Some(HistorySource::Catalogue)
+    } else if has_gem {
+        Some(HistorySource::Gem)
     } else {
         None
     }
@@ -337,7 +337,8 @@ impl ViewPriceHistory for PriceHistoryUseCase {
         let link = entry
             .trade_link()
             .and_then(|url| TradeSearchLink::parse(url).ok());
-        let source = source_of(link.is_some(), entry.poe_item_id().is_some());
+        let gem = entry.custom_name().and_then(GemTarget::from_entry_name);
+        let source = source_of(link.is_some(), entry.poe_item_id().is_some(), gem.is_some());
         let mut shown = EntryHistory {
             points: Vec::new(),
             unit: PriceUnit::Base,
@@ -354,15 +355,16 @@ impl ViewPriceHistory for PriceHistoryUseCase {
                 .await?;
             return Ok(shown);
         }
-        let Some(link) = link else {
-            return Ok(shown);
+        let (kind, key) = match (&link, &gem) {
+            (Some(link), _) => (SearchKind::Link, link_key(link)),
+            (None, Some(gem)) => (SearchKind::Gem, gem_key(found.league(), gem)),
+            (None, None) => return Ok(shown),
         };
         let Some(tracker) = &self.tracker else {
             shown.note = Some(HistoryNote::NoTracker);
             return Ok(shown);
         };
-        let key = link_key(&link);
-        let Some(id) = self.tracker_id(&key).await else {
+        let Some(id) = self.tracker_id(kind, &key).await else {
             shown.note = Some(HistoryNote::NotTracked);
             return Ok(shown);
         };
@@ -475,11 +477,16 @@ mod tests {
     }
 
     #[test]
-    fn a_trade_link_is_charted_from_the_tracker_and_else_a_catalogue_item() {
-        assert_eq!(source_of(true, true), Some(HistorySource::Trade));
-        assert_eq!(source_of(true, false), Some(HistorySource::Trade));
-        assert_eq!(source_of(false, true), Some(HistorySource::Catalogue));
-        assert_eq!(source_of(false, false), None);
+    fn a_trade_link_is_charted_first_then_a_catalogue_item_then_a_gem() {
+        assert_eq!(source_of(true, true, true), Some(HistorySource::Trade));
+        assert_eq!(source_of(true, false, false), Some(HistorySource::Trade));
+        assert_eq!(source_of(false, true, true), Some(HistorySource::Catalogue));
+        assert_eq!(
+            source_of(false, true, false),
+            Some(HistorySource::Catalogue)
+        );
+        assert_eq!(source_of(false, false, true), Some(HistorySource::Gem));
+        assert_eq!(source_of(false, false, false), None);
     }
 
     #[test]

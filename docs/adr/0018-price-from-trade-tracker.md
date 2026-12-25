@@ -107,6 +107,7 @@ If sources 2 and 3 move (the recommendation), poe-queue stops talking to the tra
 |---|---|---|
 | Entry card chart (`GET /groups/{id}/entries/{entry}/chart`) | **Yes** | Someone is looking at the price history of that search |
 | Entry history page (`GET /groups/{id}/entries/{entry}/history`) | **Yes** | Same |
+| Chart of a 21/20 gem entry (card or history page) | **Yes** | Same, for the gem's search (`kind` gem); the chart is its buy price only, with no craft-cost line (owner, 2026-12-25) |
 | Board load (a signed-in user) | **Keep-alive only**, once per user per entry per day | A board shows every entry at once, so a view of each would be the inflation the tracker's rule against batch `/latest` views stops; a keep-alive resets dormancy without adding score |
 | WebSocket pushes, the sync job's `/latest` reads | **No** | Not a person looking |
 | Price check panel, gem craft page | **Yes, when it registers or shows a search's history**; **no** when it only reads a price | Same rule: only a history look counts |
