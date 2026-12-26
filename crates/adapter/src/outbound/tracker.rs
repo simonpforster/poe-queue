@@ -223,7 +223,7 @@ async fn check(
 
 async fn read<T: serde::de::DeserializeOwned>(response: Response) -> Result<T, TrackerError> {
     let bytes = body(response).await?;
-    serde_json::from_slice(&bytes).map_err(|e| TrackerError::InvalidResponse(e.to_string()))
+    serde_json::from_slice(&bytes).map_err(|e| TrackerError::InvalidResponse(clean(&e.to_string())))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
@@ -232,6 +232,12 @@ fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
 
 /// The answer's bytes, read in chunks so a runaway one is dropped at the cap.
 async fn body(mut response: Response) -> Result<Vec<u8>, TrackerError> {
+    if response
+        .content_length()
+        .is_some_and(|n| n > LARGEST_ANSWER as u64)
+    {
+        return Err(TrackerError::InvalidResponse("answer too large".into()));
+    }
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -249,7 +255,9 @@ async fn body(mut response: Response) -> Result<Vec<u8>, TrackerError> {
 /// A tracker's text goes into errors and logs: no control characters, bounded.
 fn clean(text: &str) -> String {
     text.chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}')
+        })
         .take(LONGEST_DETAIL)
         .collect()
 }
@@ -296,7 +304,7 @@ impl PriceTracker for HttpPriceTracker {
                 let item = match serde_json::from_value::<LatestItemDto>(item) {
                     Ok(item) => item,
                     Err(e) => {
-                        tracing::warn!(error = %e, "tracker item skipped");
+                        tracing::warn!(error = %clean(&e.to_string()), "tracker item skipped");
                         continue;
                     }
                 };
