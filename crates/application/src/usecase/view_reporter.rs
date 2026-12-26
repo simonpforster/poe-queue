@@ -58,6 +58,23 @@ struct Queue {
 }
 
 impl Queue {
+    /// Put unsent reports back in front of newer ones. When they overflow the
+    /// cap the oldest go, with their day marks lifted so a later look queues
+    /// them again; the newer looks, which nobody will repeat soon, stay.
+    fn wait(&mut self, unsent: Vec<Queued>, views: bool) {
+        let (waiting, seen) = if views {
+            (&mut self.views, &mut self.seen_views)
+        } else {
+            (&mut self.keepalives, &mut self.seen_keepalives)
+        };
+        waiting.splice(0..0, unsent);
+        if let Some(over) = waiting.len().checked_sub(MOST_PENDING) {
+            for u in waiting.drain(..over) {
+                seen.remove(&(u.report.client, u.key));
+            }
+        }
+    }
+
     fn start_day(&mut self) {
         let day = to_unix_seconds(now()).div_euclid(86_400);
         if day != self.day {
@@ -234,8 +251,7 @@ impl ViewReporter {
         if q.refused {
             return;
         }
-        q.keepalives.splice(0..0, keepalives);
-        q.keepalives.truncate(MOST_PENDING);
+        q.wait(keepalives, false);
     }
 
     async fn send(&self, queued: Vec<Queued>, views: bool) {
@@ -280,13 +296,7 @@ impl ViewReporter {
             TrackerError::RateLimited { retry_after_secs } => {
                 tracing::warn!(retry_after_secs, "the tracker asked for quiet: {what} wait");
                 q.quiet_until = Some(Instant::now() + Duration::from_secs(*retry_after_secs));
-                let (waiting, room) = if views {
-                    (&mut q.views, MOST_PENDING)
-                } else {
-                    (&mut q.keepalives, MOST_PENDING)
-                };
-                waiting.splice(0..0, unsent.iter().cloned());
-                waiting.truncate(room);
+                q.wait(unsent.to_vec(), views);
             }
             _ => {
                 tracing::warn!(%error, count = unsent.len(), "could not report {what} to the tracker");

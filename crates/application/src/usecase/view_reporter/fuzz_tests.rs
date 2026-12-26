@@ -360,7 +360,6 @@ fn the_queue_stops_at_its_cap_and_takes_the_dropped_looks_later() {
 /// A "slow down" that arrives while the queue is nearly full must not cost
 /// the looks that came in meanwhile their day's report.
 #[test]
-#[ignore = "finding: a rate-limited flush truncates the newest queued views but keeps their day marks"]
 fn looks_made_during_a_rate_limited_flush_are_not_lost() {
     run(async {
         let tracker = Arc::new(Tracker::default());
