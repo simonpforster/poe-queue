@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 
 use poe_queue_application::port::inbound::auth::AuthenticatedUser;
 use poe_queue_application::port::inbound::item::{
-    ItemServiceError, ItemView, MIN_QUERY_LEN, SearchItems,
+    ItemServiceError, ItemView, MIN_QUERY_LEN, RefreshPrices, SearchItems,
 };
 use poe_queue_application::port::inbound::league::QueryLeagues;
 use poe_queue_domain::item::category::ItemCategory;
@@ -233,6 +233,12 @@ pub async fn search_items(
 ) -> Result<Response, AppError> {
     let query = params.q.trim().to_string();
     let (league, leagues) = pick_league(&state, &params.league).await;
+    // The scheduled refresh prices only the default league and the groups'.
+    if league != state.leagues.default_league().await
+        && let Err(e) = state.items.ensure_prices(&league).await
+    {
+        tracing::warn!(%league, error = %e, "could not fetch prices for league");
+    }
     let results: Vec<ItemRow> = state
         .items
         .search(&league, &query)

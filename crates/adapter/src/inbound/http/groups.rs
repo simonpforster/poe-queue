@@ -84,9 +84,25 @@ pub async fn create_group(
         .create(&user.user_id, &form.name, form.league.as_deref())
         .await
     {
-        Ok(id) => Redirect::to(&group_url(&id)).into_response(),
+        Ok(id) => {
+            if let Some(league) = form.league.as_deref().and_then(|l| League::new(l).ok()) {
+                fetch_prices_in_background(&state, league);
+            }
+            Redirect::to(&group_url(&id)).into_response()
+        }
         Err(e) => dashboard_error(&state, user, e).await,
     }
+}
+
+/// Only the default league and the groups' are refreshed on a schedule, so a
+/// group's new league may have no prices yet. Viewers update when they land.
+fn fetch_prices_in_background(state: &AppState, league: League) {
+    let items = state.items.clone();
+    tokio::spawn(async move {
+        if let Err(e) = items.ensure_prices(&league).await {
+            tracing::warn!(%league, error = %e, "could not fetch prices for league");
+        }
+    });
 }
 
 pub async fn join_group(
@@ -172,17 +188,10 @@ pub async fn set_league(
         .groups
         .set_league(&user.user_id, &group_id, &form.league)
         .await;
-    if result.is_ok() {
-        // Normally the scheduled refresh has priced every selectable league
-        // already; if not, fetch it now. Viewers update when prices land.
-        if let Ok(league) = League::new(&form.league) {
-            let items = state.items.clone();
-            tokio::spawn(async move {
-                if let Err(e) = items.ensure_prices(&league).await {
-                    tracing::warn!(%league, error = %e, "could not fetch prices for league");
-                }
-            });
-        }
+    if result.is_ok()
+        && let Ok(league) = League::new(&form.league)
+    {
+        fetch_prices_in_background(&state, league);
     }
     group_result(&state, user, group_id, result).await
 }
