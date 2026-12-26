@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration as StdDuration, Instant};
 
 use async_trait::async_trait;
 use poe_queue_domain::event::DomainEvent;
@@ -20,6 +21,7 @@ use crate::port::outbound::pricing::PricingService;
 use crate::port::outbound::{RepoError, internal_from_repo};
 
 const SEARCH_LIMIT: u32 = 20;
+const RETRY_AFTER: StdDuration = StdDuration::from_secs(60);
 /// `api_id` of the Divine Orb, used to show large prices in divines.
 pub(crate) const DIVINE_API_ID: &str = "divine";
 
@@ -32,7 +34,7 @@ pub struct ItemUseCase {
     pricing: Arc<dyn PricingService>,
     events: Arc<dyn EventPublisher>,
     stale_after: Duration,
-    fetching: Mutex<HashMap<League, Arc<tokio::sync::Mutex<()>>>>,
+    fetching: Mutex<HashMap<League, Arc<tokio::sync::Mutex<Option<Instant>>>>>,
 }
 
 impl ItemUseCase {
@@ -96,7 +98,9 @@ impl ItemUseCase {
 
     /// One lock per league, so requests that find a league unpriced wait for
     /// the first one's fetch instead of each making their own.
-    fn fetch_lock(&self, league: &League) -> Arc<tokio::sync::Mutex<()>> {
+    /// It holds the time of the last on-demand attempt, so a failing or empty
+    /// source isn't asked again by every request.
+    fn fetch_lock(&self, league: &League) -> Arc<tokio::sync::Mutex<Option<Instant>>> {
         self.fetching
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -272,11 +276,13 @@ impl RefreshPrices for ItemUseCase {
             return Ok(());
         }
         let lock = self.fetch_lock(league);
-        let _fetching = lock.lock().await;
+        let mut last_attempt = lock.lock().await;
         // Whoever held the lock may have just fetched it.
-        if self.is_fresh(league).await? {
+        if self.is_fresh(league).await? || last_attempt.is_some_and(|at| at.elapsed() < RETRY_AFTER)
+        {
             return Ok(());
         }
+        *last_attempt = Some(Instant::now());
         self.refresh_league(league).await?;
         self.events.publish(DomainEvent::PricesRefreshed);
         Ok(())
@@ -571,6 +577,24 @@ mod tests {
         a.unwrap();
         b.unwrap();
         c.unwrap();
+        assert_eq!(counting.1.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_fetch_is_not_retried_at_once() {
+        let counting = Arc::new(CountingPricing(pricing(&[]), 0.into()));
+        let leagues = Arc::new(MemLeagues::default());
+        let uc = ItemUseCase::new(
+            Arc::new(MemItems::default()),
+            leagues.clone(),
+            Arc::new(LeagueUseCase::new(leagues, None)),
+            counting.clone(),
+            Arc::new(RecordedEvents::default()),
+            Duration::minutes(60),
+        );
+        let standard = l("Standard");
+        assert!(uc.ensure_prices(&standard).await.is_err());
+        uc.ensure_prices(&standard).await.unwrap();
         assert_eq!(counting.1.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 

@@ -234,9 +234,7 @@ pub async fn search_items(
     let query = params.q.trim().to_string();
     let (league, leagues) = pick_league(&state, &params.league).await;
     // The scheduled refresh prices only the default league and the groups'.
-    if league != state.leagues.default_league().await
-        && let Err(e) = state.items.ensure_prices(&league).await
-    {
+    if let Err(e) = state.items.ensure_prices(&league).await {
         tracing::warn!(%league, error = %e, "could not fetch prices for league");
     }
     let results: Vec<ItemRow> = state

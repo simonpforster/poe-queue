@@ -253,7 +253,7 @@ async fn price_check_in_another_league_fetches_its_prices_once() {
         "fetched once, then fresh"
     );
 
-    // The default league is left to the schedule.
+    // The default league has no prices either, so it is filled the same way.
     app.page("/items?q=chaos", None).await;
-    assert_eq!(reads.lock().unwrap().len(), 1);
+    assert_eq!(*reads.lock().unwrap(), ["HC Dawn", "Dawn"]);
 }
