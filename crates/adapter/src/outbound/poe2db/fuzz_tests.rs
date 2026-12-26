@@ -135,7 +135,6 @@ fn an_entity_cannot_put_a_control_character_in_a_name() {
 /// instead of running on (150k openers of an unfixed scan take seconds; a
 /// linear one, milliseconds).
 #[test]
-#[ignore = "finding: openers without a closer make the page scan quadratic"]
 fn hostile_pages_are_read_in_linear_time() {
     let page = format!("{}</a>", "<a x>".repeat(150_000));
     let (done, wait) = mpsc::channel();

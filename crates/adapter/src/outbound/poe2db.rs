@@ -243,10 +243,18 @@ fn parse_spirit_gems(html: &str) -> HashSet<String> {
         if !rest.starts_with(char::is_whitespace) {
             continue;
         }
-        let Some(end) = rest.find('>') else { break };
+        // An opener's tag and text end at the next `<a` or `>`/`</a>`, so
+        // each byte is scanned about once, not once per unclosed opener.
+        let Some(end) = rest
+            .find(['>', '<'])
+            .filter(|&e| rest.as_bytes()[e] == b'>')
+        else {
+            continue;
+        };
         let (tag, after) = (&rest[..end], &rest[end + 1..]);
-        let Some(close) = after.find("</a>") else {
-            break;
+        let Some(close) = link_text_end(after) else {
+            rest = after;
+            continue;
         };
         if is_gem_class(class_of(tag)) {
             let text = decode(strip_tags(&after[..close]).trim());
@@ -257,6 +265,26 @@ fn parse_spirit_gems(html: &str) -> HashSet<String> {
         rest = after;
     }
     names
+}
+
+/// Where the text of a link ends: its `</a>`, unless another link opens first.
+fn link_text_end(after: &str) -> Option<usize> {
+    let mut at = 0;
+    while let Some(lt) = after[at..].find('<') {
+        let pos = at + lt;
+        let tail = &after[pos..];
+        if tail.starts_with("</a>") {
+            return Some(pos);
+        }
+        if tail
+            .strip_prefix("<a")
+            .is_some_and(|t| t.starts_with(char::is_whitespace))
+        {
+            return None;
+        }
+        at = pos + 1;
+    }
+    None
 }
 
 fn strip_tags(html: &str) -> String {
