@@ -72,7 +72,6 @@ proptest! {
 
     /// A name is what a person would read: not blank, no stray edges.
     #[test]
-    #[ignore = "finding: a numeric entity (`&#32;`) can leave a blank or untrimmed name"]
     fn names_are_trimmed(text in html()) {
         for name in parse_spirit_gems(&gem_link(&text)) {
             prop_assert_eq!(name.trim(), name.as_str(), "edges of {:?}", name);
@@ -81,7 +80,6 @@ proptest! {
     }
 
     #[test]
-    #[ignore = "finding: a numeric entity (`&#0;`) puts a control character in a name"]
     fn names_have_no_control_characters(text in html()) {
         for name in parse_spirit_gems(&gem_link(&text)) {
             prop_assert!(!name.chars().any(char::is_control), "control in {name:?}");
@@ -114,14 +112,12 @@ fn a_gem_link_yields_its_text() {
 }
 
 #[test]
-#[ignore = "finding: a numeric entity (`&#32;`) leaves a blank name"]
 fn a_blank_entity_is_not_a_name() {
     assert!(parse_spirit_gems(&gem_link("&#32;")).is_empty());
     assert!(parse_spirit_gems(&gem_link("  ")).is_empty());
 }
 
 #[test]
-#[ignore = "finding: a numeric entity (`&#0;`) puts a control character in a name"]
 fn an_entity_cannot_put_a_control_character_in_a_name() {
     let names = parse_spirit_gems(&gem_link("Sp&#0;ark &#10;"));
     assert!(

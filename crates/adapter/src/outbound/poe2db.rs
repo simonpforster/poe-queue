@@ -258,8 +258,10 @@ fn parse_spirit_gems(html: &str) -> HashSet<String> {
         };
         if is_gem_class(class_of(tag)) {
             let text = decode(strip_tags(&after[..close]).trim());
-            if !text.is_empty() {
-                names.insert(text);
+            // Entities can decode to blanks or control characters.
+            let text = text.trim();
+            if !text.is_empty() && !text.chars().any(char::is_control) {
+                names.insert(text.to_owned());
             }
         }
         rest = after;
