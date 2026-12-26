@@ -123,10 +123,9 @@ proptest! {
     }
 }
 
-/// A price barely above zero is a valid price to the chart, so a change from
-/// it must still be a number.
+/// A price barely above zero is no basis for a change: there is none, never
+/// an infinite one.
 #[test]
-#[ignore = "finding: a subnormal earlier price makes the change infinite"]
 fn a_change_from_a_tiny_price_is_finite() {
     let at = now();
     let point = |ago: i64, m: f64| HistoryPoint {
@@ -138,8 +137,8 @@ fn a_change_from_a_tiny_price_is_finite() {
         outcome: TrackedOutcome::Priced,
     };
     let p = vec![point(30, 5e-324), point(1, 4.0)];
-    let c = change_over(&p, Duration::hours(24), at).expect("a change");
-    assert!(c.is_finite(), "{c}");
+    let c = change_over(&p, Duration::hours(24), at);
+    assert!(c.is_none_or(f64::is_finite), "{c:?}");
 }
 
 fn priced(ago: i64, median: Option<f64>) -> HistoryPoint {
