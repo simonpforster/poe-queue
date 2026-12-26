@@ -371,6 +371,49 @@ mod tests {
     }
 
     #[test]
+    fn name_length_limit_counts_characters_after_trimming() {
+        let create = |n: &str| Group::create(n, UserId::new(), League::standard());
+        let max = MAX_GROUP_NAME_LEN;
+        assert_eq!(create(&"x".repeat(max - 1)).unwrap().name().len(), max - 1);
+        assert_eq!(create(&"x".repeat(max)).unwrap().name().len(), max);
+        assert_eq!(
+            create(&"x".repeat(max + 1)).unwrap_err(),
+            GroupError::InvalidGroupName
+        );
+        assert_eq!(
+            create(&format!("  {}  ", "x".repeat(max)))
+                .unwrap()
+                .name()
+                .len(),
+            max
+        );
+        assert!(create(&"é".repeat(max)).is_ok());
+        assert!(create(&"é".repeat(max + 1)).is_err());
+        assert!(create("").is_err());
+        assert!(create(" \t\n ").is_err());
+        assert_eq!(create("a").unwrap().name(), "a");
+    }
+
+    #[test]
+    fn group_exposes_its_id_and_knows_when_it_has_no_members() {
+        let id = GroupId::new();
+        let empty = Group::reconstitute(
+            id.clone(),
+            "Empty".into(),
+            "abcd1234".into(),
+            Visibility::Private,
+            League::standard(),
+            vec![],
+            now(),
+        );
+        assert_eq!(empty.id(), &id);
+        assert!(empty.is_empty());
+        let (g, _, _) = group_with_member();
+        assert!(!g.is_empty());
+        assert_ne!(g.id(), empty.id());
+    }
+
+    #[test]
     fn only_the_owner_changes_the_league() {
         let (mut g, owner, member) = group_with_member();
         let hc = League::new("Hardcore").unwrap();

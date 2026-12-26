@@ -112,3 +112,55 @@ impl Access {
         *self == Access::Owner
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn access_levels_grant_view_modify_and_owner_rights() {
+        let table = [
+            (Access::None, false, false, false),
+            (Access::Viewer, true, false, false),
+            (Access::Member, true, true, false),
+            (Access::Owner, true, true, true),
+        ];
+        for (access, view, modify, owner) in table {
+            assert_eq!(access.can_view(), view, "{access:?} can_view");
+            assert_eq!(access.can_modify(), modify, "{access:?} can_modify");
+            assert_eq!(access.is_owner(), owner, "{access:?} is_owner");
+        }
+    }
+
+    #[test]
+    fn only_the_owner_role_holds_management_rights() {
+        let table = [(Role::Owner, true), (Role::Member, false)];
+        for (role, allowed) in table {
+            assert_eq!(role.can_invite(), allowed, "{role} can_invite");
+            assert_eq!(role.can_kick(), allowed, "{role} can_kick");
+            assert_eq!(role.can_delete_group(), allowed, "{role} can_delete_group");
+            assert_eq!(
+                role.can_manage_overlay(),
+                allowed,
+                "{role} can_manage_overlay"
+            );
+            assert_eq!(
+                role.can_change_visibility(),
+                allowed,
+                "{role} can_change_visibility"
+            );
+        }
+    }
+
+    #[test]
+    fn role_and_visibility_round_trip_and_reject_unknown() {
+        for r in [Role::Owner, Role::Member] {
+            assert_eq!(r.to_string().parse::<Role>().unwrap(), r);
+        }
+        for v in [Visibility::Private, Visibility::Public] {
+            assert_eq!(v.to_string().parse::<Visibility>().unwrap(), v);
+        }
+        assert!("admin".parse::<Role>().is_err());
+        assert!("hidden".parse::<Visibility>().is_err());
+    }
+}
