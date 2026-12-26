@@ -191,4 +191,35 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
+
+    #[test]
+    fn token_debug_hides_the_secret() {
+        let t = OverlayToken::generate();
+        let shown = format!("{t:?}");
+        assert!(!shown.contains(t.as_str()));
+        assert!(!shown.contains(&t.as_str()[..8]));
+        assert_eq!(shown, "OverlayToken(..)");
+    }
+
+    #[test]
+    fn stored_hash_round_trips() {
+        let h = OverlayTokenHash::of("abc");
+        assert_eq!(OverlayTokenHash::from_stored(h.as_str().to_owned()), h);
+        assert_eq!(
+            OverlayTokenHash::from_stored("deadbeef".into()).as_str(),
+            "deadbeef"
+        );
+    }
+
+    #[test]
+    fn overlay_defaults_have_no_link() {
+        assert!(Overlay::default().token_hash.is_none());
+        assert_eq!(Overlay::default().settings, OverlaySettings::default());
+    }
+
+    #[test]
+    fn layout_displays_as_lowercase_word() {
+        assert_eq!(OverlayLayout::Horizontal.to_string(), "horizontal");
+        assert_eq!(OverlayLayout::Vertical.to_string(), "vertical");
+    }
 }
