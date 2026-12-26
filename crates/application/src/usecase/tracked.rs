@@ -376,7 +376,8 @@ impl Tracked {
         let lost: Vec<SearchKey>;
         {
             let mut memory = self.memory();
-            for item in latest.items {
+            let asked: HashSet<&TrackerId> = ids.iter().collect();
+            for item in latest.items.into_iter().filter(|i| asked.contains(&i.id)) {
                 let registered_at = memory
                     .prices
                     .get(&item.id)

@@ -220,9 +220,12 @@ fn worth_a_divine(history: &History) -> bool {
         .is_some_and(|m| m >= 1.0)
 }
 
+/// Below this a price is noise, and dividing by it makes a change infinite.
+const SMALLEST_SHOWN: f64 = 1e-9;
+
 /// The prices the chart draws; an absurd one is no price.
 fn valid(m: f64) -> bool {
-    m > 0.0 && m <= MOST_SHOWN_EXALTED
+    (SMALLEST_SHOWN..=MOST_SHOWN_EXALTED).contains(&m)
 }
 
 /// The change from the newest bucket to the last priced one at least `window`
