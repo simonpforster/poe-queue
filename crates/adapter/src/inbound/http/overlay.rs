@@ -120,16 +120,27 @@ impl OverlayItems {
     }
 }
 
-/// Thousands as `1.2k`, so the badge stays inside its tile.
+/// Thousands, millions and billions as `1.2k`, `12M`, `1.2B`, so the badge
+/// stays inside its tile. `k` and `M` end where they would round up to 1000 of
+/// themselves; `B` ends at 1e13, the last five-character form.
 fn badge_amount(d: f64) -> String {
-    if !(1000.0..999_500.0).contains(&d) {
+    // (divisor, lower bound, upper bound, suffix)
+    const UNITS: [(f64, f64, f64, &str); 3] = [
+        (1e3, 1e3, 999_500.0, "k"),
+        (1e6, 999_500.0, 999_500_000.0, "M"),
+        (1e9, 999_500_000.0, 1e13, "B"),
+    ];
+    let Some(&(divisor, _, _, suffix)) = UNITS
+        .iter()
+        .find(|(_, from, to, _)| (*from..*to).contains(&d))
+    else {
         return short_amount(d);
-    }
-    let thousands = d / 1000.0;
-    if thousands >= 10.0 {
-        format!("{thousands:.0}k")
+    };
+    let scaled = d / divisor;
+    if scaled >= 10.0 {
+        format!("{scaled:.0}{suffix}")
     } else {
-        format!("{}k", format!("{thousands:.1}").trim_end_matches(".0"))
+        format!("{}{suffix}", format!("{scaled:.1}").trim_end_matches(".0"))
     }
 }
 

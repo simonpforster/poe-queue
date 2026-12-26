@@ -109,7 +109,7 @@ proptest! {
         let shown = badge_amount(d);
         prop_assert!(!shown.is_empty());
         prop_assert!(
-            shown.chars().all(|c| c.is_ascii_digit() || ".k<>-n/a".contains(c)),
+            shown.chars().all(|c| c.is_ascii_digit() || ".kMB<>-n/a".contains(c)),
             "{d} -> {shown:?}"
         );
     }
@@ -206,7 +206,6 @@ proptest! {
 /// Above 999,499 divine the badge falls back to the board's format: up to a
 /// dozen digits in a tile that fits five characters.
 #[test]
-#[ignore = "finding: badge_amount's compact form stops at 999,499, so larger prices overflow the tile"]
 fn a_very_large_badge_still_fits_its_tile() {
     for d in [999_500.0, 1.5e6, 123_456_789.0, 1e12] {
         let shown = badge_amount(d);

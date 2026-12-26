@@ -28,6 +28,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// A registration can wait up to 15 s for the tracker's first snapshot.
 const REGISTER_TIMEOUT: Duration = Duration::from_secs(30);
 const USER_AGENT: &str = concat!("poe-queue/", env!("CARGO_PKG_VERSION"));
+/// The most a tracker answer may hold; a larger one is refused unread.
+const LARGEST_ANSWER: usize = 8 << 20;
+/// The longest error detail kept, so a log line stays short.
+const LONGEST_DETAIL: usize = 200;
 /// The tracker takes up to 100 ids a call.
 const LATEST_PER_CALL: usize = 100;
 /// The tracker takes about 500 views a call.
@@ -141,7 +145,7 @@ impl HttpPriceTracker {
                 .json(&json!({ "views": items }));
             let response = check(send(request).await?, true, &self.refusal_logged).await?;
             // An answer that isn't the counts doesn't undo the views.
-            let counts: Option<ViewsDto> = response.json().await.ok();
+            let counts: Option<ViewsDto> = body(response).await.ok().and_then(|b| parse(&b));
             accepted += counts.map_or(0, |c| c.accepted);
         }
         Ok(accepted)
@@ -171,7 +175,7 @@ async fn check(
         .get(RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<u64>().ok());
-    let problem: Option<Problem> = response.json().await.ok();
+    let problem: Option<Problem> = body(response).await.ok().and_then(|b| parse(&b));
     let kind = problem
         .as_ref()
         .and_then(|p| p.kind.as_deref())
@@ -186,6 +190,7 @@ async fn check(
         })
         .filter(|d| !d.is_empty())
         .unwrap_or_else(|| status.to_string());
+    let detail = clean(&detail);
     Err(match status {
         StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE => TrackerError::Rejected(detail),
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN if with_token => {
@@ -217,10 +222,44 @@ async fn check(
 }
 
 async fn read<T: serde::de::DeserializeOwned>(response: Response) -> Result<T, TrackerError> {
-    response
-        .json()
+    let bytes = body(response).await?;
+    serde_json::from_slice(&bytes).map_err(|e| TrackerError::InvalidResponse(clean(&e.to_string())))
+}
+
+fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    serde_json::from_slice(bytes).ok()
+}
+
+/// The answer's bytes, read in chunks so a runaway one is dropped at the cap.
+async fn body(mut response: Response) -> Result<Vec<u8>, TrackerError> {
+    if response
+        .content_length()
+        .is_some_and(|n| n > LARGEST_ANSWER as u64)
+    {
+        return Err(TrackerError::InvalidResponse("answer too large".into()));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|e| TrackerError::InvalidResponse(e.without_url().to_string()))
+        .map_err(|e| TrackerError::InvalidResponse(e.without_url().to_string()))?
+    {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > LARGEST_ANSWER {
+            return Err(TrackerError::InvalidResponse("answer too large".into()));
+        }
+    }
+    Ok(bytes)
+}
+
+/// A tracker's text goes into errors and logs: no control characters, bounded.
+fn clean(text: &str) -> String {
+    text.chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}')
+        })
+        .take(LONGEST_DETAIL)
+        .collect()
 }
 
 #[async_trait]
@@ -262,6 +301,13 @@ impl PriceTracker for HttpPriceTracker {
             let page: LatestManyDto = self.get(&path).await?;
             // One item the client can't read is dropped, not the whole read.
             for item in page.items {
+                let item = match serde_json::from_value::<LatestItemDto>(item) {
+                    Ok(item) => item,
+                    Err(e) => {
+                        tracing::warn!(error = %clean(&e.to_string()), "tracker item skipped");
+                        continue;
+                    }
+                };
                 let read = (|| {
                     Ok::<_, TrackerError>(LatestItem {
                         id: id_of(&item.id)?,
@@ -603,7 +649,7 @@ struct LatestItemDto {
 
 #[derive(Deserialize)]
 struct LatestManyDto {
-    items: Vec<LatestItemDto>,
+    items: Vec<serde_json::Value>,
     not_found: Vec<String>,
 }
 
