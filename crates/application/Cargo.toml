@@ -20,3 +20,5 @@ sha2 = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
+proptest = { workspace = true }
+uuid = { workspace = true }

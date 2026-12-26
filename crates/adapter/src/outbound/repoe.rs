@@ -595,3 +595,6 @@ mod tests {
         assert_eq!(secs, [3600, 300, 600, 1200, 2400, 3600, 3600, 3600]);
     }
 }
+
+#[cfg(test)]
+mod fuzz_tests;

@@ -550,3 +550,6 @@ mod tests {
         assert_eq!(log_uri(&uri("/overlays")), "/overlays");
     }
 }
+
+#[cfg(test)]
+mod fuzz_tests;

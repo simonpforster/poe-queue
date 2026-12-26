@@ -532,3 +532,6 @@ mod tests {
         assert!(change_over(&points, Duration::days(7), now()).is_some());
     }
 }
+
+#[cfg(test)]
+mod fuzz_tests;
