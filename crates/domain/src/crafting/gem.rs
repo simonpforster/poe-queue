@@ -195,8 +195,20 @@ mod tests {
     fn uncut_gem_keys_match_the_catalogue() {
         assert_eq!(GemKind::Skill.uncut_api_id(18), "uncut-skill-gem-18");
         assert_eq!(GemKind::Spirit.uncut_api_id(20), "uncut-spirit-gem-20");
-        assert_eq!(GemKind::parse("spirit"), Some(GemKind::Spirit));
-        assert_eq!(GemKind::parse("support"), None);
+    }
+
+    #[test]
+    fn kinds_parse_from_their_names() {
+        for kind in [GemKind::Skill, GemKind::Spirit] {
+            assert_eq!(GemKind::parse(kind.as_str()), Some(kind));
+            assert_eq!(kind.to_string(), kind.as_str());
+        }
+        assert_eq!(GemKind::Skill.as_str(), "skill");
+        assert_eq!(GemKind::Spirit.as_str(), "spirit");
+        for other in ["support", "", "Skill", "SPIRIT", " skill"] {
+            assert_eq!(GemKind::parse(other), None, "{other:?}");
+        }
+        assert_eq!(GemKind::default(), GemKind::Skill);
     }
 
     #[test]

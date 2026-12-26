@@ -308,4 +308,122 @@ mod tests {
             assert_eq!(ItemCategory::from_trade_filter(option), want, "{option}");
         }
     }
+
+    #[test]
+    fn every_catalogue_category_maps_to_its_kind() {
+        for (category, want) in [
+            ("weapon", Weapon),
+            ("jewel", Jewel),
+            ("flask", Flask),
+            ("uncutgems", Gem),
+            ("lineagesupportgems", Gem),
+            ("runes", Rune),
+            ("talismans", Rune),
+            ("ultimatum", Rune),
+            ("idol", Rune),
+            ("map", Map),
+            ("waystones", Map),
+            ("fragments", Map),
+            ("vaultkeys", Map),
+            ("sanctum", Map),
+            ("currency", Currency),
+            ("essences", Currency),
+            ("breach", Currency),
+            ("expedition", Currency),
+            ("ritual", Currency),
+            ("delirium", Currency),
+            ("abyss", Currency),
+            ("incursion", Currency),
+            ("verisium", Currency),
+            ("vaal", Currency),
+            ("forgemarks", Currency),
+        ] {
+            // A name that says otherwise must not matter.
+            let got = ItemCategory::from_catalogue(category, "Heavy Belt", Some("Ring"));
+            assert_eq!(got, Some(want), "{category}");
+        }
+    }
+
+    #[test]
+    fn worn_catalogue_categories_use_base_type_or_name() {
+        let from = ItemCategory::from_catalogue;
+        assert_eq!(from("armour", "Heavy Belt", None), Some(Belt));
+        assert_eq!(
+            from("armour", "Heavy Belt", Some("Leather Vest")),
+            Some(BodyArmour)
+        );
+        assert_eq!(from("armour", "Thing", None), Some(Armour));
+        assert_eq!(from("armour", "Thing", Some("Sapphire")), Some(Armour));
+        assert_eq!(from("armour", "Thing", Some("Gold Ring")), Some(Ring));
+        assert_eq!(from("accessory", "Gold Ring", None), Some(Ring));
+        assert_eq!(
+            from("accessory", "Gold Ring", Some("Jade Amulet")),
+            Some(Amulet)
+        );
+        assert_eq!(from("accessory", "Thing", None), None);
+        assert_eq!(from("accessory", "Thing", Some("Sapphire")), None);
+    }
+
+    #[test]
+    fn unknown_catalogue_categories_fall_back_to_the_name() {
+        let from = ItemCategory::from_catalogue;
+        assert_eq!(from("new-league", "Odd Boots", None), Some(Boots));
+        assert_eq!(
+            from("new-league", "Odd Boots", Some("Gold Ring")),
+            Some(Ring)
+        );
+        assert_eq!(from("", "Headhunter", None), None);
+    }
+
+    #[test]
+    fn every_trade_filter_maps_to_its_kind() {
+        for (option, want) in [
+            ("weapon", Weapon),
+            ("weapon.one", Weapon),
+            ("armour.chest", BodyArmour),
+            ("armour.helmet", Helmet),
+            ("armour.gloves", Gloves),
+            ("armour.boots", Boots),
+            ("armour.shield", OffHand),
+            ("armour.buckler", OffHand),
+            ("armour.focus", OffHand),
+            ("armour.quiver", OffHand),
+            ("armour.other", Armour),
+            ("accessory.belt", Belt),
+            ("accessory.ring", Ring),
+            ("accessory.amulet", Amulet),
+            ("jewel", Jewel),
+            ("jewel.base", Jewel),
+            ("flask", Flask),
+            ("flask.life", Flask),
+            ("charm", Flask),
+            ("gem", Gem),
+            ("gem.activegem", Gem),
+            ("currency.rune", Rune),
+            ("currency.soulcore", Rune),
+            ("currency.idol", Rune),
+            ("currency.socketable", Rune),
+            ("currency", Currency),
+            ("currency.omen", Currency),
+            ("map", Map),
+            ("map.waystone", Map),
+            ("sanctum", Map),
+            ("sanctum.relic", Map),
+        ] {
+            assert_eq!(
+                ItemCategory::from_trade_filter(option),
+                Some(want),
+                "{option}"
+            );
+        }
+        for unknown in [
+            "",
+            "accessory",
+            "accessory.charm",
+            "accessory.",
+            "unknown.ring",
+        ] {
+            assert_eq!(ItemCategory::from_trade_filter(unknown), None, "{unknown}");
+        }
+    }
 }

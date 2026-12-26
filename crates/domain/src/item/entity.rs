@@ -161,3 +161,112 @@ impl PoeItem {
         self.catalogue_id
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::time::Duration;
+
+    fn item(is_currency: bool) -> PoeItem {
+        PoeItem::new(
+            "a".into(),
+            "Divine Orb".into(),
+            None,
+            "currency".into(),
+            String::new(),
+            is_currency,
+        )
+    }
+
+    fn priced_ago(age: Duration) -> PoeItem {
+        PoeItem::reconstitute(PoeItemRecord {
+            id: PoeItemId::new(),
+            api_id: "a".into(),
+            name: "n".into(),
+            base_type: None,
+            category: "c".into(),
+            icon_url: String::new(),
+            current_price: Some(Price::exalted(1.0)),
+            is_currency: false,
+            last_price_update: Some(now() - age),
+            cached_at: now(),
+            catalogue_id: None,
+        })
+    }
+
+    #[test]
+    fn a_new_item_has_no_price_and_is_stale() {
+        let item = item(false);
+        assert!(item.current_price().is_none());
+        assert!(item.last_price_update().is_none());
+        assert!(item.catalogue_id().is_none());
+        assert!(item.is_price_stale(Duration::days(3650)));
+    }
+
+    #[test]
+    fn a_rebuilt_item_keeps_every_field() {
+        let id = PoeItemId::new();
+        let price = Price::exalted(3.5);
+        let updated = now() - Duration::days(1);
+        let cached = now() - Duration::days(2);
+        let item = PoeItem::reconstitute(PoeItemRecord {
+            id: id.clone(),
+            api_id: "api-1".into(),
+            name: "Name".into(),
+            base_type: Some("Base".into()),
+            category: "accessory".into(),
+            icon_url: "https://icon".into(),
+            current_price: Some(price),
+            is_currency: true,
+            last_price_update: Some(updated),
+            cached_at: cached,
+            catalogue_id: Some(9),
+        });
+        assert_eq!(item.id(), &id);
+        assert_eq!(item.api_id(), "api-1");
+        assert_eq!(item.name(), "Name");
+        assert_eq!(item.base_type(), Some("Base"));
+        assert_eq!(item.category(), "accessory");
+        assert_eq!(item.icon_url(), "https://icon");
+        assert_eq!(item.current_price(), Some(&price));
+        assert_eq!(item.last_price_update(), Some(&updated));
+        assert!(item.is_currency());
+        assert_eq!(item.cached_at(), &cached);
+        assert_eq!(item.catalogue_id(), Some(9));
+    }
+
+    #[test]
+    fn is_currency_reports_what_it_was_built_with() {
+        assert!(item(true).is_currency());
+        assert!(!item(false).is_currency());
+    }
+
+    #[test]
+    fn a_price_is_stale_once_older_than_the_max_age() {
+        let max_age = Duration::hours(1);
+        assert!(!priced_ago(Duration::minutes(59)).is_price_stale(max_age));
+        assert!(priced_ago(Duration::minutes(61)).is_price_stale(max_age));
+        assert!(!priced_ago(max_age - Duration::seconds(1)).is_price_stale(max_age));
+        assert!(priced_ago(max_age + Duration::seconds(1)).is_price_stale(max_age));
+    }
+
+    #[test]
+    fn updating_the_price_stores_it_and_makes_it_fresh() {
+        let mut item = priced_ago(Duration::days(2));
+        assert!(item.is_price_stale(Duration::hours(1)));
+        item.update_price(Price::exalted(42.0));
+        assert_eq!(item.current_price(), Some(&Price::exalted(42.0)));
+        assert!(!item.is_price_stale(Duration::hours(1)));
+        let age = now() - *item.last_price_update().unwrap();
+        assert!(age < Duration::minutes(1));
+    }
+
+    #[test]
+    fn the_catalogue_id_can_be_set_and_cleared() {
+        let mut item = item(false);
+        item.set_catalogue_id(Some(7));
+        assert_eq!(item.catalogue_id(), Some(7));
+        item.set_catalogue_id(None);
+        assert_eq!(item.catalogue_id(), None);
+    }
+}
