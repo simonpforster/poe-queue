@@ -405,6 +405,24 @@ impl ViewPriceHistory for PriceHistoryUseCase {
 mod tests {
     use super::*;
 
+    use poe_queue_domain::group::entity::Group;
+    use poe_queue_domain::item::entity::{PoeItem, PoeItemRecord};
+    use poe_queue_domain::item::value::Price;
+    use poe_queue_domain::queue::aggregate::GroupQueue;
+    use poe_queue_domain::queue::value::{Destination, EntryDetails};
+
+    use crate::port::outbound::catalogue_history::CatalogueHistory;
+    use crate::port::outbound::group_repo::GroupRepository;
+    use crate::port::outbound::item_repo::ItemRepository;
+    use crate::port::outbound::pricing::PricingError;
+    use crate::port::outbound::queue_repo::QueueRepository;
+    use crate::port::outbound::tracked_search_repo::TrackedSearchRepository;
+    use crate::port::outbound::tracker::{
+        BatchOutcome, ClientKey, LatestPrices, TrackedSearch, TrackerQuery, TrackerStatus,
+        ViewReport,
+    };
+    use crate::testing::{MemGroups, MemItems, MemQueues, MemTrackedSearches};
+
     fn bucket(hours_ago: i64, median: Option<f64>, outcome: TrackedOutcome) -> HistoryPoint {
         HistoryPoint {
             at: now() - Duration::hours(hours_ago),
@@ -533,6 +551,436 @@ mod tests {
         let day = change_over(&points, Duration::hours(24), now()).unwrap();
         assert!(day > 0.0);
         assert!(change_over(&points, Duration::days(7), now()).is_some());
+    }
+
+    #[test]
+    fn a_price_exactly_twice_the_window_old_is_no_base() {
+        let at = now();
+        let points = [
+            HistoryPoint {
+                at: at - Duration::hours(48),
+                ..priced(0, 100.0)
+            },
+            HistoryPoint {
+                at,
+                ..priced(0, 110.0)
+            },
+        ];
+        assert_eq!(change_over(&points, Duration::hours(24), at), None);
+    }
+
+    #[test]
+    fn only_an_unknown_search_has_its_own_note() {
+        assert_eq!(
+            note_for(&TrackerError::NotFound),
+            HistoryNote::UnknownSearch
+        );
+        assert_eq!(
+            note_for(&TrackerError::Unavailable("down".into())),
+            HistoryNote::Unavailable
+        );
+    }
+
+    type Asked = (Timestamp, Timestamp, PriceUnit);
+
+    /// Answers every history read with the same points and records what was asked.
+    struct Tracker {
+        points: Vec<HistoryPoint>,
+        asked: Mutex<Vec<Asked>>,
+    }
+
+    impl Tracker {
+        fn new(points: Vec<HistoryPoint>) -> Arc<Self> {
+            Arc::new(Self {
+                points,
+                asked: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn asked(&self) -> Vec<Asked> {
+            self.asked.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl PriceTracker for Tracker {
+        async fn register(
+            &self,
+            _: &TrackerQuery,
+            _: Option<&ClientKey>,
+        ) -> Result<TrackedSearch, TrackerError> {
+            unreachable!()
+        }
+        async fn register_batch(
+            &self,
+            _: &[TrackerQuery],
+        ) -> Result<Vec<BatchOutcome>, TrackerError> {
+            unreachable!()
+        }
+        async fn latest_many(
+            &self,
+            _: &[TrackerId],
+            _: PriceUnit,
+        ) -> Result<LatestPrices, TrackerError> {
+            unreachable!()
+        }
+        async fn history(
+            &self,
+            _: &TrackerId,
+            from: Timestamp,
+            to: Timestamp,
+            resolution: Resolution,
+            unit: PriceUnit,
+        ) -> Result<History, TrackerError> {
+            self.asked.lock().unwrap().push((from, to, unit));
+            Ok(History {
+                currency: "exalted".into(),
+                resolution,
+                points: self.points.clone(),
+            })
+        }
+        async fn status(&self) -> Result<TrackerStatus, TrackerError> {
+            unreachable!()
+        }
+        async fn report_views(&self, _: &[ViewReport]) -> Result<u32, TrackerError> {
+            unreachable!()
+        }
+        async fn report_keepalives(&self, _: &[ViewReport]) -> Result<u32, TrackerError> {
+            unreachable!()
+        }
+    }
+
+    /// Answers with these points and records the `since` it was asked for.
+    struct Scout {
+        points: Vec<CataloguePoint>,
+        since: Mutex<Vec<Timestamp>>,
+    }
+
+    #[async_trait]
+    impl CatalogueHistory for Scout {
+        async fn history(
+            &self,
+            _: &League,
+            _: i64,
+            since: Timestamp,
+        ) -> Result<Vec<CataloguePoint>, PricingError> {
+            self.since.lock().unwrap().push(since);
+            Ok(self.points.clone())
+        }
+    }
+
+    struct Rig {
+        uc: PriceHistoryUseCase,
+        searches: Arc<MemTrackedSearches>,
+        queues: Arc<MemQueues>,
+        group: GroupId,
+        owner: UserId,
+    }
+
+    async fn rig_with(
+        tracker: Option<Arc<dyn PriceTracker>>,
+        scout: Arc<Scout>,
+        items: Arc<MemItems>,
+    ) -> Rig {
+        let owner = UserId::new();
+        let group = Group::create("G", owner.clone(), League::standard()).unwrap();
+        let groups = Arc::new(MemGroups::default());
+        groups.create(&group).await.unwrap();
+        let searches = Arc::new(MemTrackedSearches::default());
+        let queues = Arc::new(MemQueues::default());
+        let uc = PriceHistoryUseCase::new(
+            groups,
+            queues.clone(),
+            items,
+            searches.clone(),
+            tracker,
+            None,
+            CachedCatalogueHistory::new(scout),
+        );
+        Rig {
+            uc,
+            searches,
+            queues,
+            group: group.id().clone(),
+            owner,
+        }
+    }
+
+    async fn rig(tracker: Option<Arc<dyn PriceTracker>>, scout: Arc<Scout>) -> Rig {
+        rig_with(tracker, scout, Arc::default()).await
+    }
+
+    fn no_scout() -> Arc<Scout> {
+        Arc::new(Scout {
+            points: Vec::new(),
+            since: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn tracker_id(n: u32) -> TrackerId {
+        TrackerId::parse(&format!("{n:032x}")).unwrap()
+    }
+
+    async fn add_entry(rig: &Rig, name: &str) -> QueueItemId {
+        let mut queue = GroupQueue::load(rig.group.clone(), vec![]);
+        let details = EntryDetails::new(Some(name), None, None).unwrap();
+        queue
+            .add(None, rig.owner.clone(), details, Destination::Queue)
+            .unwrap();
+        rig.queues.save(&queue).await.unwrap();
+        queue.entries().iter().next().unwrap().id().clone()
+    }
+
+    const LONG_AGO: StdDuration = StdDuration::from_secs(61);
+
+    fn age(rig: &Rig, id: &TrackerId, range: HistoryRange, divine: bool) {
+        let mut cache = rig.uc.cache.lock().unwrap();
+        let (when, _) = cache.get_mut(&(id.clone(), range, divine)).unwrap();
+        *when = when.checked_sub(LONG_AGO).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_read_is_reused_while_fresh_and_asked_again_once_stale() {
+        let tracker = Tracker::new(vec![priced(0, 5.0)]);
+        let rig = rig(Some(tracker.clone()), no_scout()).await;
+        let id = tracker_id(1);
+        let ask = |unit| {
+            rig.uc
+                .read(tracker.as_ref(), &id, HistoryRange::Week, unit, now())
+        };
+        ask(PriceUnit::Base).await.unwrap();
+        ask(PriceUnit::Base).await.unwrap();
+        assert_eq!(tracker.asked().len(), 1);
+        ask(PriceUnit::Divine).await.unwrap();
+        assert_eq!(tracker.asked().len(), 2, "each unit is its own read");
+
+        age(&rig, &id, HistoryRange::Week, false);
+        ask(PriceUnit::Base).await.unwrap();
+        assert_eq!(tracker.asked().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_read_asks_for_the_days_before_now_that_its_range_shows() {
+        let tracker = Tracker::new(vec![]);
+        let rig = rig(Some(tracker.clone()), no_scout()).await;
+        let id = tracker_id(1);
+        let at = now();
+        for (range, days) in [(HistoryRange::Week, 8), (HistoryRange::All, 120)] {
+            rig.uc
+                .read(tracker.as_ref(), &id, range, PriceUnit::Base, at)
+                .await
+                .unwrap();
+            let (from, to, _) = *tracker.asked().last().unwrap();
+            assert_eq!((from, to), (at - Duration::days(days), at));
+        }
+    }
+
+    fn fill(rig: &Rig, fresh: usize, stale: usize) {
+        let (fresh, stale) = (u32::try_from(fresh).unwrap(), u32::try_from(stale).unwrap());
+        let mut cache = rig.uc.cache.lock().unwrap();
+        let answer = Ok(History {
+            currency: "exalted".into(),
+            resolution: Resolution::Hour,
+            points: vec![],
+        });
+        for n in 0..fresh + stale {
+            let ago = if n < stale {
+                LONG_AGO
+            } else {
+                StdDuration::ZERO
+            };
+            let when = Instant::now().checked_sub(ago).unwrap();
+            cache.insert(
+                (tracker_id(n + 100), HistoryRange::Week, false),
+                (when, answer.clone()),
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_full_cache_drops_its_stale_reads_and_keeps_the_fresh_ones() {
+        let tracker = Tracker::new(vec![]);
+        let rig = rig(Some(tracker.clone()), no_scout()).await;
+        fill(&rig, CACHE_LIMIT - 100, 100);
+        let id = tracker_id(1);
+        rig.uc
+            .read(
+                tracker.as_ref(),
+                &id,
+                HistoryRange::Week,
+                PriceUnit::Base,
+                now(),
+            )
+            .await
+            .unwrap();
+        let cache = rig.uc.cache.lock().unwrap();
+        assert_eq!(cache.len(), CACHE_LIMIT - 100 + 1);
+        assert!(cache.contains_key(&(tracker_id(200), HistoryRange::Week, false)));
+        assert!(!cache.contains_key(&(tracker_id(100), HistoryRange::Week, false)));
+    }
+
+    #[tokio::test]
+    async fn a_cache_full_of_fresh_reads_starts_over_with_the_new_one() {
+        let tracker = Tracker::new(vec![]);
+        let rig = rig(Some(tracker.clone()), no_scout()).await;
+        fill(&rig, CACHE_LIMIT, 0);
+        let id = tracker_id(1);
+        rig.uc
+            .read(
+                tracker.as_ref(),
+                &id,
+                HistoryRange::Week,
+                PriceUnit::Base,
+                now(),
+            )
+            .await
+            .unwrap();
+        let cache = rig.uc.cache.lock().unwrap();
+        assert_eq!(cache.len(), 1);
+        assert!(cache.contains_key(&(id, HistoryRange::Week, false)));
+    }
+
+    #[tokio::test]
+    async fn the_tracked_search_of_a_key_is_found() {
+        let rig = rig(None, no_scout()).await;
+        let key = ("Standard".to_string(), "abc".to_string());
+        assert_eq!(rig.uc.tracker_id(SearchKind::Gem, &key).await, None);
+        rig.searches
+            .save(SearchKind::Gem, &key, &tracker_id(7), now())
+            .await
+            .unwrap();
+        assert_eq!(
+            rig.uc.tracker_id(SearchKind::Gem, &key).await,
+            Some(tracker_id(7))
+        );
+        assert_eq!(rig.uc.tracker_id(SearchKind::Link, &key).await, None);
+    }
+
+    async fn catalogue_rig(points: Vec<CataloguePoint>) -> (Rig, Arc<Scout>, PoeItemId) {
+        let scout = Arc::new(Scout {
+            points,
+            since: Mutex::new(Vec::new()),
+        });
+        let item = PoeItem::reconstitute(PoeItemRecord {
+            id: PoeItemId::new(),
+            api_id: "x".into(),
+            name: "X".into(),
+            base_type: None,
+            category: "currency".into(),
+            icon_url: String::new(),
+            current_price: Some(Price::exalted(2.0)),
+            is_currency: true,
+            last_price_update: Some(now()),
+            cached_at: now(),
+            catalogue_id: Some(7),
+        });
+        let id = item.id().clone();
+        let items = Arc::new(MemItems::default());
+        items
+            .upsert_catalogue(&League::standard(), &[item])
+            .await
+            .unwrap();
+        let rig = rig_with(None, scout.clone(), items).await;
+        (rig, scout, id)
+    }
+
+    fn blank() -> EntryHistory {
+        EntryHistory {
+            points: Vec::new(),
+            unit: PriceUnit::Base,
+            change_24h: None,
+            change_7d: None,
+            source: HistorySource::Catalogue,
+            chartable: true,
+            has_history: false,
+            note: None,
+            entry_name: "X".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_catalogue_entry_shows_the_points_the_source_has() {
+        let (rig, scout, item) = catalogue_rig(vec![scout(0, 4.0)]).await;
+        let mut shown = blank();
+        let at = now();
+        rig.uc
+            .fill_from_catalogue(
+                &mut shown,
+                &League::standard(),
+                &item,
+                HistoryRange::Week,
+                at,
+            )
+            .await
+            .unwrap();
+        assert!(shown.has_history);
+        assert_eq!(shown.points.len(), 1);
+        assert_eq!(shown.note, None);
+        assert_eq!(scout.since.lock().unwrap()[0], at - Duration::days(8));
+
+        let (rig, scout, item) = catalogue_rig(vec![]).await;
+        let mut shown = blank();
+        rig.uc
+            .fill_from_catalogue(
+                &mut shown,
+                &League::standard(),
+                &item,
+                HistoryRange::All,
+                at,
+            )
+            .await
+            .unwrap();
+        assert!(!shown.has_history);
+        assert_eq!(scout.since.lock().unwrap()[0], at - Duration::days(120));
+    }
+
+    #[tokio::test]
+    async fn only_a_viewer_who_may_see_the_group_gets_its_history() {
+        let rig = rig(None, no_scout()).await;
+        let entry = add_entry(&rig, "Plain").await;
+        let owner = rig.owner.clone();
+        let seen = rig
+            .uc
+            .entry_history(Some(&owner), &rig.group, &entry, HistoryRange::Week)
+            .await
+            .unwrap();
+        assert_eq!(seen.entry_name, "Plain");
+        assert!(!seen.chartable);
+        let stranger = UserId::new();
+        for viewer in [Some(&stranger), None] {
+            let denied = rig
+                .uc
+                .entry_history(viewer, &rig.group, &entry, HistoryRange::Week)
+                .await;
+            assert!(matches!(denied, Err(QueueServiceError::GroupNotFound)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_gem_entry_has_history_only_when_the_tracker_has_points() {
+        for (points, has_history) in [(vec![priced(1, 5.0)], true), (vec![], false)] {
+            let tracker = Tracker::new(points);
+            let rig = rig(Some(tracker), no_scout()).await;
+            let entry = add_entry(&rig, "Spark 21/20").await;
+            let target = GemTarget::from_entry_name("Spark 21/20").unwrap();
+            rig.searches
+                .save(
+                    SearchKind::Gem,
+                    &gem_key(&League::standard(), &target),
+                    &tracker_id(3),
+                    now(),
+                )
+                .await
+                .unwrap();
+            let owner = rig.owner.clone();
+            let shown = rig
+                .uc
+                .entry_history(Some(&owner), &rig.group, &entry, HistoryRange::Week)
+                .await
+                .unwrap();
+            assert_eq!(shown.has_history, has_history);
+            assert_eq!(shown.source, HistorySource::Gem);
+        }
     }
 }
 

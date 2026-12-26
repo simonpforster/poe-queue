@@ -278,6 +278,57 @@ mod tests {
         assert!(read(&cache, 1, HistoryRange::Week).await);
         assert_eq!(source.calls(), 2);
     }
+
+    fn key(id: i64) -> Key {
+        (league(), id, HistoryRange::Week)
+    }
+
+    /// One slot that stays held, and `idle` that nobody holds.
+    fn fill(cache: &CachedCatalogueHistory, idle: usize) -> Slot {
+        let held = cache.slot(key(0));
+        for id in 1..=i64::try_from(idle).unwrap() {
+            cache.slot(key(1000 + id));
+        }
+        held
+    }
+
+    fn kept(cache: &CachedCatalogueHistory) -> Vec<Key> {
+        cache.slots.lock().unwrap().keys().cloned().collect()
+    }
+
+    #[tokio::test]
+    async fn a_full_cache_drops_idle_slots_but_not_ones_in_use() {
+        let cache = CachedCatalogueHistory::new(Source::new(false));
+        let _held = fill(&cache, LIMIT - 1);
+        assert_eq!(kept(&cache).len(), LIMIT);
+        assert!(read(&cache, 1, HistoryRange::Week).await);
+        let mut now_kept = kept(&cache);
+        now_kept.sort_by_key(|k| k.1);
+        assert_eq!(now_kept, [key(0), key(1)]);
+    }
+
+    #[tokio::test]
+    async fn a_key_already_kept_is_not_evicted_by_a_full_cache() {
+        let source = Source::new(false);
+        let cache = CachedCatalogueHistory::new(source.clone());
+        fill(&cache, LIMIT - 2);
+        assert!(read(&cache, 1, HistoryRange::Week).await);
+        assert_eq!(kept(&cache).len(), LIMIT);
+        assert!(read(&cache, 1, HistoryRange::Week).await);
+        assert_eq!(source.calls(), 1, "its read was kept");
+    }
+
+    #[tokio::test]
+    async fn when_every_slot_is_in_use_a_new_key_is_read_without_being_kept() {
+        let source = Source::new(false);
+        let cache = CachedCatalogueHistory::new(source.clone());
+        let _held: Vec<Slot> = (0..i64::try_from(LIMIT).unwrap())
+            .map(|id| cache.slot(key(id)))
+            .collect();
+        assert!(read(&cache, 1000, HistoryRange::Week).await);
+        assert_eq!(kept(&cache).len(), LIMIT);
+        assert!(!kept(&cache).contains(&key(1000)));
+    }
 }
 
 #[cfg(test)]
