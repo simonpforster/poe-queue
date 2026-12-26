@@ -48,6 +48,7 @@ pub trait RefreshPrices: Send + Sync {
     async fn needs_refresh(&self) -> Result<bool, ItemServiceError>;
     /// Refresh the league list, then prices in every league in use and the default.
     async fn refresh(&self) -> Result<RefreshReport, ItemServiceError>;
-    /// Fetch prices for `league` now if it has none, e.g. when a group starts using it.
+    /// Fetch prices for `league` now if it has none or they are stale, e.g. when a group
+    /// starts using it or price check asks for it. Concurrent calls share one fetch.
     async fn ensure_prices(&self, league: &League) -> Result<(), ItemServiceError>;
 }

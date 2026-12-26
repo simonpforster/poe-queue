@@ -217,3 +217,43 @@ async fn groups_from_before_leagues_get_the_default_league_once_known() {
     let page = app.page(&format!("/groups/{group}"), Some(&alice)).await;
     assert!(page.contains(r#"title="Prices are from this league">Dawn<"#));
 }
+
+#[tokio::test]
+async fn price_check_in_another_league_fetches_its_prices_once() {
+    use std::sync::{Arc, Mutex};
+
+    use axum::Router;
+    use axum::extract::{Path, State};
+    use axum::routing::get;
+
+    async fn items(
+        State(reads): State<Arc<Mutex<Vec<String>>>>,
+        Path(league): Path<String>,
+    ) -> String {
+        reads.lock().unwrap().push(league);
+        r#"[{"ItemId":1,"CategoryApiId":"currency","Text":"Chaos Orb","ApiId":"chaos","CurrentPrice":7,"IconUrl":null}]"#.into()
+    }
+    let reads: Arc<Mutex<Vec<String>>> = Arc::default();
+    let url = support::serve(
+        Router::new()
+            .route("/poe2/Leagues/{league}/Items", get(items))
+            .with_state(reads.clone()),
+    )
+    .await;
+    let app = support::spawn_with(|c| c.pricing.poe2scout_url = url).await;
+    seed_leagues(&app).await;
+
+    // Not a group's league and not the default, so the schedule never prices it.
+    let check = app.page("/items?q=chaos&league=HC%20Dawn", None).await;
+    assert_eq!(price(&check).trim(), "7");
+    app.page("/items?q=chaos&league=HC%20Dawn", None).await;
+    assert_eq!(
+        *reads.lock().unwrap(),
+        ["HC Dawn"],
+        "fetched once, then fresh"
+    );
+
+    // The default league has no prices either, so it is filled the same way.
+    app.page("/items?q=chaos", None).await;
+    assert_eq!(*reads.lock().unwrap(), ["HC Dawn", "Dawn"]);
+}

@@ -1,4 +1,6 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration as StdDuration, Instant};
 
 use async_trait::async_trait;
 use poe_queue_domain::event::DomainEvent;
@@ -19,6 +21,7 @@ use crate::port::outbound::pricing::PricingService;
 use crate::port::outbound::{RepoError, internal_from_repo};
 
 const SEARCH_LIMIT: u32 = 20;
+const RETRY_AFTER: StdDuration = StdDuration::from_secs(60);
 /// `api_id` of the Divine Orb, used to show large prices in divines.
 pub(crate) const DIVINE_API_ID: &str = "divine";
 
@@ -31,6 +34,7 @@ pub struct ItemUseCase {
     pricing: Arc<dyn PricingService>,
     events: Arc<dyn EventPublisher>,
     stale_after: Duration,
+    fetching: Mutex<HashMap<League, Arc<tokio::sync::Mutex<Option<Instant>>>>>,
 }
 
 impl ItemUseCase {
@@ -49,6 +53,7 @@ impl ItemUseCase {
             pricing,
             events,
             stale_after,
+            fetching: Mutex::default(),
         }
     }
 
@@ -73,28 +78,35 @@ impl ItemUseCase {
     }
 
     /// Leagues that must have fresh prices: the default and every group's.
+    /// Other selectable leagues are priced on demand, see `ensure_prices`.
     async fn leagues_needed(&self) -> Result<Vec<League>, ItemServiceError> {
-        self.with_groups_leagues(vec![self.leagues.default_league().await])
-            .await
-    }
-
-    /// Leagues the scheduled refresh prices: every selectable one (so price
-    /// check and a group switching league find prices) and every group's.
-    async fn leagues_to_price(&self) -> Result<Vec<League>, ItemServiceError> {
-        self.with_groups_leagues(self.leagues.selectable().await)
-            .await
-    }
-
-    async fn with_groups_leagues(
-        &self,
-        mut leagues: Vec<League>,
-    ) -> Result<Vec<League>, ItemServiceError> {
+        let mut leagues = vec![self.leagues.default_league().await];
         for l in self.league_store.in_use().await? {
             if !leagues.contains(&l) {
                 leagues.push(l);
             }
         }
         Ok(leagues)
+    }
+
+    async fn is_fresh(&self, league: &League) -> Result<bool, ItemServiceError> {
+        Ok(match self.items.last_price_update(league).await? {
+            Some(at) => now() - at <= self.stale_after,
+            None => false,
+        })
+    }
+
+    /// One lock per league, so requests that find a league unpriced wait for
+    /// the first one's fetch instead of each making their own.
+    /// It holds the time of the last on-demand attempt, so a failing or empty
+    /// source isn't asked again by every request.
+    fn fetch_lock(&self, league: &League) -> Arc<tokio::sync::Mutex<Option<Instant>>> {
+        self.fetching
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(league.clone())
+            .or_default()
+            .clone()
     }
 
     async fn refresh_league(&self, league: &League) -> Result<usize, ItemServiceError> {
@@ -226,11 +238,7 @@ impl RefreshPrices for ItemUseCase {
             return Ok(true);
         }
         for league in self.leagues_needed().await? {
-            let fresh = match self.items.last_price_update(&league).await? {
-                Some(at) => now() - at <= self.stale_after,
-                None => false,
-            };
-            if !fresh {
+            if !self.is_fresh(&league).await? {
                 return Ok(true);
             }
         }
@@ -245,7 +253,7 @@ impl RefreshPrices for ItemUseCase {
         }
         let mut items = 0;
         let mut last_error = None;
-        for league in self.leagues_to_price().await? {
+        for league in self.leagues_needed().await? {
             match self.refresh_league(&league).await {
                 Ok(n) => items += n,
                 Err(e) => {
@@ -264,9 +272,17 @@ impl RefreshPrices for ItemUseCase {
     }
 
     async fn ensure_prices(&self, league: &League) -> Result<(), ItemServiceError> {
-        if self.items.last_price_update(league).await?.is_some() {
+        if self.is_fresh(league).await? {
             return Ok(());
         }
+        let lock = self.fetch_lock(league);
+        let mut last_attempt = lock.lock().await;
+        // Whoever held the lock may have just fetched it.
+        if self.is_fresh(league).await? || last_attempt.is_some_and(|at| at.elapsed() < RETRY_AFTER)
+        {
+            return Ok(());
+        }
+        *last_attempt = Some(Instant::now());
         self.refresh_league(league).await?;
         self.events.publish(DomainEvent::PricesRefreshed);
         Ok(())
@@ -275,8 +291,6 @@ impl RefreshPrices for ItemUseCase {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::*;
     use crate::port::outbound::events::RecordedEvents;
     use crate::port::outbound::item_repo::ItemRepository;
@@ -455,6 +469,133 @@ mod tests {
         assert_eq!(f.events.take(), [DomainEvent::PricesRefreshed]);
         f.uc.ensure_prices(&standard).await.unwrap();
         assert!(f.events.take().is_empty(), "already priced");
+    }
+
+    #[tokio::test]
+    async fn refresh_prices_only_the_default_and_the_groups_leagues() {
+        let chaos = || vec![ext("chaos", "Chaos Orb", Some(1.0))];
+        let f = setup(pricing(&[
+            ("Conquerors", chaos()),
+            ("HC Conquerors", chaos()),
+            ("Standard", chaos()),
+        ]));
+        f.uc.refresh().await.unwrap();
+        let priced = |league: &'static str| {
+            let items = f.items.clone();
+            async move { items.last_price_update(&l(league)).await.unwrap().is_some() }
+        };
+        assert!(priced("Conquerors").await, "default");
+        assert!(!priced("HC Conquerors").await);
+        assert!(!priced("Standard").await);
+
+        *f.leagues.in_use.lock().unwrap() = vec![l("Standard")];
+        f.uc.refresh().await.unwrap();
+        assert!(priced("Standard").await, "a group's league");
+        assert!(!priced("HC Conquerors").await);
+    }
+
+    async fn price_in_the_past(f: &Fixture, league: &League, age: Duration) {
+        let item = PoeItem::reconstitute(poe_queue_domain::item::entity::PoeItemRecord {
+            id: poe_queue_domain::item::value::PoeItemId::new(),
+            api_id: "chaos".into(),
+            name: "Chaos Orb".into(),
+            base_type: None,
+            category: "currency".into(),
+            icon_url: String::new(),
+            current_price: Some(Price::exalted(1.0)),
+            is_currency: true,
+            last_price_update: Some(now() - age),
+            cached_at: now(),
+            catalogue_id: None,
+        });
+        f.items.upsert_catalogue(league, &[item]).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ensure_prices_refills_a_stale_league_and_leaves_a_fresh_one() {
+        let f = setup(pricing(&[(
+            "Standard",
+            vec![ext("chaos", "Chaos Orb", Some(2.0))],
+        )]));
+        let standard = l("Standard");
+        price_in_the_past(&f, &standard, Duration::minutes(10)).await;
+        f.uc.ensure_prices(&standard).await.unwrap();
+        assert!(f.events.take().is_empty(), "fresh enough");
+        assert_eq!(
+            f.uc.search(&standard, "chaos").await.unwrap()[0].price_exalted,
+            Some(1.0)
+        );
+
+        price_in_the_past(&f, &standard, Duration::hours(2)).await;
+        f.uc.ensure_prices(&standard).await.unwrap();
+        assert_eq!(f.events.take(), [DomainEvent::PricesRefreshed]);
+        assert_eq!(
+            f.uc.search(&standard, "chaos").await.unwrap()[0].price_exalted,
+            Some(2.0)
+        );
+    }
+
+    struct CountingPricing(FakePricing, std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl crate::port::outbound::pricing::PricingService for CountingPricing {
+        async fn fetch_leagues(&self) -> Result<Vec<ExternalLeague>, PricingError> {
+            self.0.fetch_leagues().await
+        }
+        async fn fetch_catalogue(
+            &self,
+            league: &League,
+        ) -> Result<Vec<crate::port::outbound::pricing::ExternalPricedItem>, PricingError> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::task::yield_now().await;
+            self.0.fetch_catalogue(league).await
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_ensure_prices_share_one_fetch() {
+        let counting = Arc::new(CountingPricing(
+            pricing(&[("Standard", vec![ext("chaos", "Chaos Orb", Some(2.0))])]),
+            0.into(),
+        ));
+        let items = Arc::new(MemItems::default());
+        let leagues = Arc::new(MemLeagues::default());
+        let uc = ItemUseCase::new(
+            items,
+            leagues.clone(),
+            Arc::new(LeagueUseCase::new(leagues, None)),
+            counting.clone(),
+            Arc::new(RecordedEvents::default()),
+            Duration::minutes(60),
+        );
+        let standard = l("Standard");
+        let (a, b, c) = tokio::join!(
+            uc.ensure_prices(&standard),
+            uc.ensure_prices(&standard),
+            uc.ensure_prices(&standard)
+        );
+        a.unwrap();
+        b.unwrap();
+        c.unwrap();
+        assert_eq!(counting.1.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_fetch_is_not_retried_at_once() {
+        let counting = Arc::new(CountingPricing(pricing(&[]), 0.into()));
+        let leagues = Arc::new(MemLeagues::default());
+        let uc = ItemUseCase::new(
+            Arc::new(MemItems::default()),
+            leagues.clone(),
+            Arc::new(LeagueUseCase::new(leagues, None)),
+            counting.clone(),
+            Arc::new(RecordedEvents::default()),
+            Duration::minutes(60),
+        );
+        let standard = l("Standard");
+        assert!(uc.ensure_prices(&standard).await.is_err());
+        uc.ensure_prices(&standard).await.unwrap();
+        assert_eq!(counting.1.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
