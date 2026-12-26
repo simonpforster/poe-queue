@@ -12,3 +12,19 @@ exclude_globs = [
     # Process wiring and signal handling; the composition root in lib.rs stays covered.
     "crates/adapter/src/main.rs",
 ]
+
+# Mutants no test can or should pin (ADR 0022). Narrow on purpose: function plus operator.
+exclude_re = [
+    # `<` against now() or Instant::elapsed(), which a test can't inject: the tie is unreachable.
+    'replace > with >= in PoeItem::is_price_stale',
+    'replace < with <= in CachedCatalogueHistory::read',
+    'replace < with <= in PriceHistoryUseCase::read',
+    'replace < with <= in Tracked::(prune|read_pass)',
+    'replace < with <= in TrackedGemPrices::(search_of|quote_of|wanted)',
+    'replace < with <= in ViewReporter::(flush|halted)',
+    # Plain field getters; the adapter's tests read them. password_hash stays out: it guards login.
+    'replace (AuditEntry::(id|group_id|actor_id|details)|User::(id|email|display_name)|QueueItem::(group_id|added_by|trade_link|notes)) -> ',
+    'replace QueueItem::(icon|poe_item_id) -> Option<&\w+> with None$',
+    # Price's Display is not shown anywhere; the other Display impls are stored or shown.
+    'replace <impl std::fmt::Display for Price>::fmt',
+]
