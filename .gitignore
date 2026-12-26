@@ -10,3 +10,6 @@
 /e2e/playwright-report/
 proptest-regressions/
 *.proptest-regressions
+
+# cargo-mutants output
+mutants.out*

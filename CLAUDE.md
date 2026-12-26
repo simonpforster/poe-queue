@@ -68,6 +68,19 @@ Gates run cheapest first. Enable the git hooks once per clone with
 
 CI (`.github/workflows/ci.yml`) chains the jobs so that a failure stops the more expensive jobs behind it.
 
+### Mutation testing
+
+[cargo-mutants](https://mutants.rs) (config in `.cargo/mutants.toml`, ADR 0022) shows which code the tests would not notice changing. It is slow and local-only, so it is not a gate:
+
+```bash
+export TMPDIR=/path/with/space; mkdir -p $TMPDIR   # see below
+CARGO_BUILD_JOBS=2 cargo mutants -p poe-queue-domain --jobs 1        # also -application; ~40 min and ~2 h
+cargo mutants -p poe-queue-adapter -f crates/adapter/src/url.rs --jobs 1   # adapter: one file at a time
+cargo mutants --in-diff <(git diff origin/main...HEAD) --jobs 1             # only what a branch changed
+```
+
+cargo-mutants copies the tree and builds the copy in `$TMPDIR`, which defaults to `/tmp`, a small tmpfs a cargo target fills: always set `TMPDIR` to a directory on a disk with room, outside the checkout (on the dev machine: under `~/projects/poe-queue-wt/`) or pass `--in-place` (builds in your checkout, so don't edit while it runs). Each mutant is tested against its own package only, so "missed" means not caught by that crate's own tests (an adapter integration test may still catch it). Results land in `mutants.out/` (git-ignored); read `missed.txt` and `timeout.txt`.
+
 ## Releases
 
 [release-please](https://github.com/googleapis/release-please) (`.github/workflows/release.yml`, run after CI succeeds on `main`) keeps a release PR open, with the next version and `CHANGELOG.md` worked out from the Conventional Commits. Merging it tags `vX.Y.Z`, creates the GitHub release and pushes `ghcr.io/simonpforster/poe-queue:X.Y.Z` and `:latest`. One version covers the workspace: `[workspace.package] version` in `Cargo.toml`, which release-please bumps along with `Cargo.lock` (`release-please-config.json`). Never edit the version by hand. The release PR gets no CI run, because `GITHUB_TOKEN` PRs don't trigger workflows.
