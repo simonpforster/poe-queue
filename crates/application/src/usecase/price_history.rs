@@ -405,6 +405,24 @@ impl ViewPriceHistory for PriceHistoryUseCase {
 mod tests {
     use super::*;
 
+    use poe_queue_domain::group::entity::Group;
+    use poe_queue_domain::item::entity::{PoeItem, PoeItemRecord};
+    use poe_queue_domain::item::value::Price;
+    use poe_queue_domain::queue::aggregate::GroupQueue;
+    use poe_queue_domain::queue::value::{Destination, EntryDetails};
+
+    use crate::port::outbound::catalogue_history::CatalogueHistory;
+    use crate::port::outbound::group_repo::GroupRepository;
+    use crate::port::outbound::item_repo::ItemRepository;
+    use crate::port::outbound::pricing::PricingError;
+    use crate::port::outbound::queue_repo::QueueRepository;
+    use crate::port::outbound::tracked_search_repo::TrackedSearchRepository;
+    use crate::port::outbound::tracker::{
+        BatchOutcome, ClientKey, LatestPrices, TrackedSearch, TrackerQuery, TrackerStatus,
+        ViewReport,
+    };
+    use crate::testing::{MemGroups, MemItems, MemQueues, MemTrackedSearches};
+
     fn bucket(hours_ago: i64, median: Option<f64>, outcome: TrackedOutcome) -> HistoryPoint {
         HistoryPoint {
             at: now() - Duration::hours(hours_ago),
@@ -562,24 +580,6 @@ mod tests {
             HistoryNote::Unavailable
         );
     }
-
-    use poe_queue_domain::group::entity::Group;
-    use poe_queue_domain::item::entity::{PoeItem, PoeItemRecord};
-    use poe_queue_domain::item::value::Price;
-    use poe_queue_domain::queue::aggregate::GroupQueue;
-    use poe_queue_domain::queue::value::{Destination, EntryDetails};
-
-    use crate::port::outbound::catalogue_history::CatalogueHistory;
-    use crate::port::outbound::group_repo::GroupRepository;
-    use crate::port::outbound::item_repo::ItemRepository;
-    use crate::port::outbound::pricing::PricingError;
-    use crate::port::outbound::queue_repo::QueueRepository;
-    use crate::port::outbound::tracked_search_repo::TrackedSearchRepository;
-    use crate::port::outbound::tracker::BatchOutcome;
-    use crate::port::outbound::tracker::{
-        ClientKey, LatestPrices, TrackedSearch, TrackerQuery, TrackerStatus, ViewReport,
-    };
-    use crate::testing::{MemGroups, MemItems, MemQueues, MemTrackedSearches};
 
     type Asked = (Timestamp, Timestamp, PriceUnit);
 
@@ -775,7 +775,8 @@ mod tests {
         }
     }
 
-    fn fill(rig: &Rig, fresh: u32, stale: u32) {
+    fn fill(rig: &Rig, fresh: usize, stale: usize) {
+        let (fresh, stale) = (u32::try_from(fresh).unwrap(), u32::try_from(stale).unwrap());
         let mut cache = rig.uc.cache.lock().unwrap();
         let answer = Ok(History {
             currency: "exalted".into(),
@@ -800,7 +801,7 @@ mod tests {
     async fn a_full_cache_drops_its_stale_reads_and_keeps_the_fresh_ones() {
         let tracker = Tracker::new(vec![]);
         let rig = rig(Some(tracker.clone()), no_scout()).await;
-        fill(&rig, 156, 100);
+        fill(&rig, CACHE_LIMIT - 100, 100);
         let id = tracker_id(1);
         rig.uc
             .read(
@@ -813,8 +814,8 @@ mod tests {
             .await
             .unwrap();
         let cache = rig.uc.cache.lock().unwrap();
-        assert_eq!(cache.len(), 157);
-        assert!(cache.contains_key(&(tracker_id(100 + 100), HistoryRange::Week, false)));
+        assert_eq!(cache.len(), CACHE_LIMIT - 100 + 1);
+        assert!(cache.contains_key(&(tracker_id(200), HistoryRange::Week, false)));
         assert!(!cache.contains_key(&(tracker_id(100), HistoryRange::Week, false)));
     }
 
@@ -822,7 +823,7 @@ mod tests {
     async fn a_cache_full_of_fresh_reads_starts_over_with_the_new_one() {
         let tracker = Tracker::new(vec![]);
         let rig = rig(Some(tracker.clone()), no_scout()).await;
-        fill(&rig, 256, 0);
+        fill(&rig, CACHE_LIMIT, 0);
         let id = tracker_id(1);
         rig.uc
             .read(
