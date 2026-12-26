@@ -136,22 +136,45 @@ async fn garbage_in_the_overlay_path_is_the_same_404() {
         let got = raw_get(&w.app, &target).await;
         assert!(got.status < 500, "#{i} {target:?}: {}", got.status);
         assert!(!got.body.contains(&w.token), "#{i} {target:?}");
-        if got.status == 404 && got.headers.contains_key("cache-control") {
-            assert_eq!(got.body, reference.body, "#{i} {target:?}");
-            assert_eq!(got.headers["cache-control"], "no-store", "#{i} {target:?}");
-            assert_eq!(
-                got.headers["referrer-policy"], "no-referrer",
-                "#{i} {target:?}"
-            );
-        } else {
-            // Percent-decoded into the real token is the only way to a page.
-            assert!(
-                got.status == 200 || got.status == 404 || got.status == 400,
-                "#{i} {target:?}: {}",
-                got.status
-            );
+        match got.status {
+            404 => {
+                assert_eq!(got.body, reference.body, "#{i} {target:?}");
+                assert_eq!(got.headers["cache-control"], "no-store", "#{i} {target:?}");
+                assert_eq!(
+                    got.headers["referrer-policy"], "no-referrer",
+                    "#{i} {target:?}"
+                );
+            }
+            // Only an address that decodes to exactly the real token is a page.
+            200 => assert_eq!(decoded_token(&target), w.token, "#{i} {target:?}"),
+            other => assert_eq!(other, 400, "#{i} {target:?}"),
         }
     }
+}
+
+/// The path segment after `/overlay/`, percent-decoded.
+fn decoded_token(target: &str) -> String {
+    let segment = target["/overlay/".len()..]
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let bytes = segment.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |n: usize| bytes.get(n).and_then(|b| char::from(*b).to_digit(16));
+        match (bytes[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push(u8::try_from(h * 16 + l).unwrap());
+                i += 3;
+            }
+            (b, ..) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Spellings of the real token's address that must not open the page, or that

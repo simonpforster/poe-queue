@@ -91,7 +91,8 @@ proptest! {
         let ids = [UserId::new(), UserId::new(), UserId::new(), UserId::new()];
         let id = |w: Who| &ids[w as usize];
         let mut g = Group::create("Raiders", ids[0].clone(), League::standard()).unwrap();
-        let mut last_token: Option<OverlayToken> = None;
+        // The link that should be live now: made by the last issue, gone after a disable.
+        let mut live: Option<OverlayToken> = None;
         for op in ops {
             // The use case deletes a group once it is empty.
             if g.is_empty() {
@@ -112,7 +113,7 @@ proptest! {
                         prop_assert_eq!(g.overlay_token_hash(), Some(&t.hash()));
                         let shown = format!("{t:?}");
                         prop_assert!(!shown.contains(t.as_str()));
-                        last_token = Some(t);
+                        live = Some(t);
                         (a, Ok(()))
                     }
                     Err(e) => (a, Err(e)),
@@ -128,6 +129,9 @@ proptest! {
                 }
                 Op::Delete(a) => (a, g.authorize_delete(id(a))),
             };
+            if matches!(op, Op::Disable(_)) && result.is_ok() {
+                live = None;
+            }
             let after = snapshot(&g);
             let was_owner = before.4.iter().any(|(u, r)| *u == id(actor).as_uuid().to_string() && *r == Role::Owner);
             let owner_only = matches!(op, Op::Kick(..) | Op::Visibility(..) | Op::League(..) | Op::Issue(..) | Op::Disable(_) | Op::Settings(..) | Op::Delete(_) | Op::Invite(_));
@@ -141,10 +145,9 @@ proptest! {
             prop_assert!(after.4.is_empty() || owners == 1, "a group with members and no owner");
             // The overlay's depth stays in range, whatever happened.
             prop_assert!((1..=10).contains(&after.5.depth.get()));
-        }
-        // The newest link opens only while its hash is the stored one.
-        if let (Some(t), Some(h)) = (last_token, g.overlay_token_hash()) {
-            prop_assert!(*h == t.hash() || g.overlay_token_hash().is_some());
+            // Whatever else happened, the stored hash is the live link's, or none.
+            let expected = live.as_ref().map(OverlayToken::hash);
+            prop_assert_eq!(g.overlay_token_hash(), expected.as_ref());
         }
     }
 

@@ -122,6 +122,7 @@ proptest! {
     }
 
     /// Larger is never shown as smaller: the badge's number follows the price.
+    /// A dearer price never reads as a smaller number: rounding is monotonic.
     #[test]
     fn a_badge_does_not_shrink_as_the_price_grows(a in 0.0f64..999_499.0, b in 0.0f64..999_499.0) {
         fn value(s: &str) -> f64 {
@@ -131,9 +132,8 @@ proptest! {
             )
         }
         let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-        // The two decimals of short_amount and the `.1k` round, so allow a step.
         let (shown_lo, shown_hi) = (value(&badge_amount(lo)), value(&badge_amount(hi)));
-        prop_assert!(shown_lo <= shown_hi + shown_hi * 0.06 + 0.01, "{lo} {hi}");
+        prop_assert!(shown_lo <= shown_hi, "{lo} shows {shown_lo}, {hi} shows {shown_hi}");
     }
 
     #[test]
@@ -209,4 +209,29 @@ fn a_very_large_badge_still_fits_its_tile() {
         let shown = badge_amount(d);
         assert!(shown.chars().count() <= 5, "{d} -> {shown:?}");
     }
+}
+
+/// A price under a hundredth reads `<0.01`: the template must escape the `<`.
+#[test]
+fn a_tiny_price_badge_is_escaped() {
+    let tiny = OverlayEntry {
+        icon_url: String::new(),
+        category: None,
+        divine: Some(0.001),
+        estimated: false,
+        trade_link: None,
+        gem: None,
+    };
+    let s = OverlaySettings {
+        depth: OverlayDepth::new(3).unwrap(),
+        layout: OverlayLayout::Horizontal,
+        show_prices: true,
+    };
+    let html = OverlayItems::new(s, vec![tiny]).render().unwrap();
+    assert!(html.contains("ov-price"), "{html}");
+    assert!(!html.contains("<0.0"), "unescaped: {html}");
+    assert!(
+        html.contains("&#60;0.0") || html.contains("&lt;0.0"),
+        "{html}"
+    );
 }
