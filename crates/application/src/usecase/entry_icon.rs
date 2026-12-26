@@ -127,3 +127,6 @@ impl KeepEntryIcons for EntryIconUseCase {
         Ok(changed.len())
     }
 }
+
+#[cfg(test)]
+mod tests;
