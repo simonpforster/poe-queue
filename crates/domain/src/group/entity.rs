@@ -414,6 +414,22 @@ mod tests {
     }
 
     #[test]
+    fn access_depends_on_membership_and_visibility() {
+        let (mut g, owner, member) = group_with_member();
+        let stranger = UserId::new();
+        for (visibility, outsider) in [
+            (Visibility::Private, Access::None),
+            (Visibility::Public, Access::Viewer),
+        ] {
+            g.set_visibility(&owner, visibility).unwrap();
+            assert_eq!(g.access_for(Some(&owner)), Access::Owner);
+            assert_eq!(g.access_for(Some(&member)), Access::Member);
+            assert_eq!(g.access_for(Some(&stranger)), outsider);
+            assert_eq!(g.access_for(None), outsider);
+        }
+    }
+
+    #[test]
     fn only_the_owner_changes_the_league() {
         let (mut g, owner, member) = group_with_member();
         let hc = League::new("Hardcore").unwrap();
