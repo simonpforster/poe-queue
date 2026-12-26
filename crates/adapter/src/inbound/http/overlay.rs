@@ -121,21 +121,22 @@ impl OverlayItems {
 }
 
 /// Thousands, millions and billions as `1.2k`, `12M`, `1.2B`, so the badge
-/// stays inside its tile. Each unit ends where it would round up to 1000 of itself.
+/// stays inside its tile. `k` and `M` end where they would round up to 1000 of
+/// themselves; `B` ends at 1e13, the last five-character form.
 fn badge_amount(d: f64) -> String {
-    const UNITS: [(f64, f64, &str); 3] = [
-        (1e3, 999_500.0, "k"),
-        (999_500.0, 999_500_000.0, "M"),
-        (999_500_000.0, 99_999_500_000_000.0, "B"),
+    // (divisor, lower bound, upper bound, suffix)
+    const UNITS: [(f64, f64, f64, &str); 3] = [
+        (1e3, 1e3, 999_500.0, "k"),
+        (1e6, 999_500.0, 999_500_000.0, "M"),
+        (1e9, 999_500_000.0, 1e13, "B"),
     ];
-    let Some(&(_, _, suffix)) = UNITS.iter().find(|(from, to, _)| (*from..*to).contains(&d)) else {
+    let Some(&(divisor, _, _, suffix)) = UNITS
+        .iter()
+        .find(|(_, from, to, _)| (*from..*to).contains(&d))
+    else {
         return short_amount(d);
     };
-    let scaled = d / match suffix {
-        "k" => 1e3,
-        "M" => 1e6,
-        _ => 1e9,
-    };
+    let scaled = d / divisor;
     if scaled >= 10.0 {
         format!("{scaled:.0}{suffix}")
     } else {
