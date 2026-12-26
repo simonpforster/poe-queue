@@ -1025,6 +1025,7 @@ mod tests {
         f.use_case.refresh_queued().await.unwrap();
         assert_eq!(*f.tracker.register_calls.lock().unwrap(), [url("doze")]);
     }
+
     #[tokio::test]
     async fn without_a_tracker_every_link_says_so() {
         let links = UnconfiguredLinks::new(Arc::new(Rings));

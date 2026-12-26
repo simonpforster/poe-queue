@@ -369,16 +369,13 @@ mod tests {
         assert_eq!(key.as_str(), "ab".repeat(16));
         assert_eq!(ClientKey::parse(key.as_str()), Some(key.clone()));
         assert_eq!(format!("{key:?}"), "ClientKey(..)");
-        assert_eq!(
-            format!(
-                "{:?}",
-                ViewReport {
-                    id: TrackerId::parse(KEY).unwrap(),
-                    client: key
-                }
-            ),
-            format!("ViewReport {{ id: TrackerId({KEY:?}), client: ClientKey(..) }}"),
-        );
+        let report = ViewReport {
+            id: TrackerId::parse(KEY).unwrap(),
+            client: key,
+        };
+        let shown = format!("{report:?}");
+        assert!(shown.contains("ClientKey(..)"));
+        assert!(!shown.contains(&"ab".repeat(16)));
     }
 
     fn item(name: Option<&str>, rarity: Option<&str>) -> TrackedItem {

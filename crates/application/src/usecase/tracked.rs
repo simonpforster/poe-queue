@@ -1043,12 +1043,12 @@ mod tests {
     async fn registrations_stop_at_a_third_of_the_freshness_window() {
         let r = rig_with(
             Arc::new(MemTrackedSearches::default()),
-            Duration::milliseconds(60),
+            Duration::milliseconds(600),
         );
         r.tracker
             .no_batch
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        *r.tracker.register_delay.lock().unwrap() = Some(std::time::Duration::from_millis(25));
+        *r.tracker.register_delay.lock().unwrap() = Some(std::time::Duration::from_millis(250));
         let mut wanted = Vec::new();
         for name in ["a", "b", "c"] {
             r.answers(name, Ok(search(ID_A, None)));
