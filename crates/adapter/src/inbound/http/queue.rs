@@ -294,24 +294,23 @@ async fn add_results(
         .collect())
 }
 
-/// A signed-in user's board load keeps the searches of its links alive on the
-/// tracker (ADR 0018), after the page is on its way. Live pushes don't come
-/// through here.
+/// A signed-in user's board load keeps the searches of its links and 21/20
+/// gems alive on the tracker (ADR 0018), after the page is on its way. Live
+/// pushes don't come through here.
 fn report_board_load(state: &AppState, viewer: Option<&UserId>, board: &BoardView) {
     let (Some(views), Some(user)) = (&state.views, viewer) else {
         return;
     };
-    let urls: Vec<String> = board
-        .queued
-        .iter()
-        .chain(&board.staged)
-        .filter_map(|e| e.trade_link.clone())
+    let shown = || board.queued.iter().chain(&board.staged);
+    let urls: Vec<String> = shown().filter_map(|e| e.trade_link.clone()).collect();
+    let gems: Vec<GemTarget> = shown()
+        .filter_map(|e| GemTarget::from_entry_name(e.custom_name.as_deref()?))
         .collect();
-    if urls.is_empty() {
+    if urls.is_empty() && gems.is_empty() {
         return;
     }
-    let (views, user) = (views.clone(), user.clone());
-    tokio::spawn(async move { views.board_loaded(&user, &urls).await });
+    let (views, user, league) = (views.clone(), user.clone(), board.league.clone());
+    tokio::spawn(async move { views.board_loaded(&user, &league, &urls, &gems).await });
 }
 
 /// Render the full group page with the given status.

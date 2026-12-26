@@ -21,6 +21,7 @@ use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 use poe_queue_application::port::inbound::group::{OverlayView, QueryGroups};
 use poe_queue_application::port::inbound::queue::{OverlayEntry, QueryQueue};
+use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::event::DomainEvent;
 use poe_queue_domain::group::overlay::OverlaySettings;
 use poe_queue_domain::group::value::GroupId;
@@ -197,7 +198,7 @@ async fn render(state: &AppState, view: &OverlayView) -> Result<String, StatusCo
         )
         .await
         .map_err(|e| internal(&e))?;
-    keep_searches_alive(state, &view.owner, &entries);
+    keep_searches_alive(state, &view.owner, &view.league, &entries);
     OverlayItems::new(view.settings, entries)
         .render()
         .map_err(|e| internal(&e))
@@ -206,7 +207,12 @@ async fn render(state: &AppState, view: &OverlayView) -> Result<String, StatusCo
 /// An open overlay is a board view by the group's owner as far as the
 /// tracker is concerned (ADR 0021), so prices stay fresh on stream. The
 /// reporter keeps one report a day per search, however often this runs.
-fn keep_searches_alive(state: &AppState, owner: &UserId, entries: &[OverlayEntry]) {
+fn keep_searches_alive(
+    state: &AppState,
+    owner: &UserId,
+    league: &League,
+    entries: &[OverlayEntry],
+) {
     let Some(views) = &state.views else {
         return;
     };
@@ -214,11 +220,12 @@ fn keep_searches_alive(state: &AppState, owner: &UserId, entries: &[OverlayEntry
         .iter()
         .filter_map(|e| e.trade_link.clone())
         .collect();
-    if urls.is_empty() {
+    let gems: Vec<GemTarget> = entries.iter().filter_map(|e| e.gem.clone()).collect();
+    if urls.is_empty() && gems.is_empty() {
         return;
     }
-    let (views, owner) = (views.clone(), owner.clone());
-    tokio::spawn(async move { views.board_loaded(&owner, &urls).await });
+    let (views, owner, league) = (views.clone(), owner.clone(), league.clone());
+    tokio::spawn(async move { views.board_loaded(&owner, &league, &urls, &gems).await });
 }
 
 /// The token in the path. A path that isn't valid text can't hold one.
@@ -422,6 +429,7 @@ mod tests {
             divine,
             estimated: false,
             trade_link: None,
+            gem: None,
         }
     }
 
