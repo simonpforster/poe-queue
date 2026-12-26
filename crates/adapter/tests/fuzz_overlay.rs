@@ -348,13 +348,35 @@ async fn overlay_rows(app: &TestApp) -> Rows {
     (groups, members)
 }
 
+/// The control: the owner's own request does move the rows the tests compare.
+/// Returns the rows after it.
+async fn owner_changes_the_settings(w: &World) -> Rows {
+    let untouched = overlay_rows(&w.app).await;
+    let res = w
+        .app
+        .post(
+            &format!("/groups/{}/overlay/settings", w.group),
+            Some(&w.alice),
+            Via::Page,
+            &[("depth", "7"), ("layout", "vertical")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let after = overlay_rows(&w.app).await;
+    assert_ne!(
+        after, untouched,
+        "the owner's change leaves no trace to compare"
+    );
+    after
+}
+
 /// Nobody but the owner turns the overlay on, off or over, changes how it
 /// looks, or reads its settings: not a member, a stranger, nobody signed in.
 #[tokio::test]
 async fn only_the_owner_moves_the_overlay_whatever_the_form_or_route() {
     let w = world().await;
     let other = w.app.create_group(&w.eve, "Evil Plans").await;
-    let before = overlay_rows(&w.app).await;
+    let before = owner_changes_the_settings(&w).await;
     let mut rng = Rng::new(4);
     let actors: [(&str, Option<&User>); 3] = [
         ("anon", None),
@@ -564,16 +586,20 @@ async fn hostile_catalogue_rows_render_inert_in_the_overlay() {
         "every entry is a tile"
     );
     assert!(page.contains("https://web.poecdn.com/gen/image/ok.png"));
-    for icon in icons
-        .iter()
-        .filter(|i| i.contains("javascript") || i.starts_with("data:") || i.contains("evil"))
-    {
-        for attr in ["src", "data-icon"] {
-            assert!(
-                !page.contains(&format!("{attr}=\"{icon}\"")),
-                "{attr}={icon:?} is loaded by the overlay"
-            );
+    // Everything the page would load: images, and the icon the script compares.
+    let mut urls = Vec::new();
+    for marker in ["src=\"", "data-icon=\"", "url("] {
+        for (at, _) in page.match_indices(marker) {
+            let rest = &page[at + marker.len()..];
+            let end = rest.find(['"', ')']).unwrap();
+            urls.push(rest[..end].trim_matches('\'').to_string());
         }
+    }
+    assert!(urls.len() >= icons.len(), "{urls:?}");
+    for url in &urls {
+        let local = url.starts_with('/') && !url.starts_with("//");
+        let game = url.starts_with("https://web.poecdn.com/");
+        assert!(local || game, "{url:?} is loaded by the overlay");
     }
     let mut ws = w
         .app
@@ -613,4 +639,34 @@ async fn a_hostile_group_name_is_inert_around_the_overlay() {
         )
         .await;
     check_html(&bad.text().await.unwrap(), "bad settings");
+}
+
+/// On a group whose overlay is off, nobody else can turn it on either.
+#[tokio::test]
+async fn nobody_but_the_owner_turns_a_disabled_overlay_on() {
+    let w = world().await;
+    let on = overlay_rows(&w.app).await;
+    let url = |action: &str| format!("/groups/{}/overlay/{action}", w.group);
+    let res = w
+        .app
+        .post(&url("disable"), Some(&w.alice), Via::Page, &[])
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let off = overlay_rows(&w.app).await;
+    assert_ne!(off, on, "the owner's disable leaves no trace to compare");
+    for (who, user) in [
+        ("anon", None),
+        ("member", Some(&w.bob)),
+        ("stranger", Some(&w.eve)),
+    ] {
+        let res = w.app.post(&url("enable"), user, Via::Page, &[]).await;
+        let body = res.text().await.unwrap_or_default();
+        assert!(!body.contains("overlay-link"), "{who} got a link");
+        assert_eq!(overlay_rows(&w.app).await, off, "{who} enabled the overlay");
+    }
+    let res = w
+        .app
+        .post(&url("enable"), Some(&w.alice), Via::Page, &[])
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "the owner still can");
 }

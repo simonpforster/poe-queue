@@ -2,7 +2,8 @@
 //! neither panic nor take long, and what it yields must be usable names. Run
 //! longer with `PROPTEST_CASES=100000 cargo test -p poe-queue-adapter --release poe2db::fuzz_tests`.
 
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use proptest::prelude::*;
 
@@ -52,6 +53,11 @@ fn html() -> impl Strategy<Value = String> {
     prop::collection::vec(piece, 0..40).prop_map(|v| v.concat())
 }
 
+/// `text` as the whole text of a gem link, so every case reaches the name.
+fn gem_link(text: &str) -> String {
+    format!("<a class=\"gemitem\">{text}</a>")
+}
+
 proptest! {
     #[test]
     fn a_page_never_panics(page in html()) {
@@ -67,8 +73,8 @@ proptest! {
     /// A name is what a person would read: not blank, no stray edges.
     #[test]
     #[ignore = "finding: a numeric entity (`&#32;`) can leave a blank or untrimmed name"]
-    fn names_are_trimmed(page in html()) {
-        for name in parse_spirit_gems(&page) {
+    fn names_are_trimmed(text in html()) {
+        for name in parse_spirit_gems(&gem_link(&text)) {
             prop_assert_eq!(name.trim(), name.as_str(), "edges of {:?}", name);
             prop_assert!(!name.is_empty());
         }
@@ -76,8 +82,8 @@ proptest! {
 
     #[test]
     #[ignore = "finding: a numeric entity (`&#0;`) puts a control character in a name"]
-    fn names_have_no_control_characters(page in html()) {
-        for name in parse_spirit_gems(&page) {
+    fn names_have_no_control_characters(text in html()) {
+        for name in parse_spirit_gems(&gem_link(&text)) {
             prop_assert!(!name.chars().any(char::is_control), "control in {name:?}");
         }
     }
@@ -107,30 +113,38 @@ fn a_gem_link_yields_its_text() {
     );
 }
 
-/// A page is read in about the time it takes to scan it, however its tags are
-/// arranged. The client takes pages up to 4 MiB; this one is a tenth of that.
 #[test]
-#[ignore = "finding: openers without a closer make the page scan quadratic (4 MiB would take minutes)"]
+#[ignore = "finding: a numeric entity (`&#32;`) leaves a blank name"]
+fn a_blank_entity_is_not_a_name() {
+    assert!(parse_spirit_gems(&gem_link("&#32;")).is_empty());
+    assert!(parse_spirit_gems(&gem_link("  ")).is_empty());
+}
+
+#[test]
+#[ignore = "finding: a numeric entity (`&#0;`) puts a control character in a name"]
+fn an_entity_cannot_put_a_control_character_in_a_name() {
+    let names = parse_spirit_gems(&gem_link("Sp&#0;ark &#10;"));
+    assert!(
+        names.iter().all(|n| !n.chars().any(char::is_control)),
+        "{names:?}"
+    );
+}
+
+/// A page is read in time linear in its size, however its tags are arranged.
+/// Run on a thread and waited for, so a quadratic scan fails after the wait
+/// instead of running on (150k openers of an unfixed scan take seconds; a
+/// linear one, milliseconds).
+#[test]
+#[ignore = "finding: openers without a closer make the page scan quadratic"]
 fn hostile_pages_are_read_in_linear_time() {
-    let shapes: [(&str, String); 2] = [
-        // Openers with no `</a>` after them: each one looks to the end.
-        (
-            "openers, one closer far away",
-            format!("{}</a>", "<a x>".repeat(80_000)),
-        ),
-        (
-            "gem openers, one closer far away",
-            format!("{}</a>", "<a class=\"gemitem\">".repeat(20_000)),
-        ),
-    ];
-    for (what, page) in shapes {
-        let started = Instant::now();
+    let page = format!("{}</a>", "<a x>".repeat(150_000));
+    let (done, wait) = mpsc::channel();
+    std::thread::spawn(move || {
         let _ = parse_spirit_gems(&page);
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "{what}: {} bytes took {:?}",
-            page.len(),
-            started.elapsed()
-        );
-    }
+        let _ = done.send(());
+    });
+    assert!(
+        wait.recv_timeout(Duration::from_secs(2)).is_ok(),
+        "150k unclosed openers were still being read after 2s"
+    );
 }

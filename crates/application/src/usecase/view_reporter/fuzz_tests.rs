@@ -228,7 +228,7 @@ proptest! {
             let users: Vec<UserId> = (0..3).map(|_| UserId::new()).collect();
             let league = League::standard();
             let mut refused_at = None;
-            for op in ops {
+            for op in ops.clone() {
                 match op {
                     Op::View { user, search } => {
                         let key = ("Standard".to_string(), format!("known{}", search % 2 + 1));
@@ -249,6 +249,52 @@ proptest! {
             }
             r.flush().await;
             r.flush().await;
+            // Liveness: a failure may drop reports, and a later look sends them
+            // again, so with the tracker well, looking again and flushing
+            // delivers every look that was made.
+            if !r.queue().refused {
+                tracker.script.lock().unwrap().clear();
+                for op in &ops {
+                    match op {
+                        Op::View { user, search } => {
+                            let key = ("Standard".to_string(), format!("known{}", search % 2 + 1));
+                            r.viewed(&users[*user], &key, &id_of(search % 2 + 1));
+                        }
+                        Op::Board { user, links, gems } => {
+                            let links: Vec<String> = links.iter().map(|i| LINKS[*i].to_string()).collect();
+                            let gems: Vec<GemTarget> = gems.iter().map(|i| GemTarget::new(GEMS[*i]).unwrap()).collect();
+                            r.board_loaded(&users[*user], &league, &links, &gems).await;
+                        }
+                        Op::Flush => {}
+                    }
+                }
+                for _ in 0..3 {
+                    r.flush().await;
+                }
+                let sent = |calls: &Mutex<Vec<Vec<ViewReport>>>| -> HashSet<(String, String)> {
+                    calls.lock().unwrap().iter().flatten()
+                        .map(|v| (v.client.as_str().to_string(), v.id.as_str().to_string()))
+                        .collect()
+                };
+                let (views_sent, alive_sent) = (sent(&tracker.accepted_views), sent(&tracker.accepted_keepalives));
+                for op in &ops {
+                    match op {
+                        Op::View { user, search } => {
+                            let pair = (r.client_key(&users[*user]).as_str().to_string(), id_of(search % 2 + 1).as_str().to_string());
+                            prop_assert!(views_sent.contains(&pair), "a look was never reported");
+                        }
+                        Op::Board { user, links, gems } => {
+                            let client = r.client_key(&users[*user]).as_str().to_string();
+                            let known = links.iter().filter(|i| **i < 2).map(|i| id_of(*i + 1))
+                                .chain(gems.iter().filter(|i| **i < 2).map(|i| id_of(*i + 100)));
+                            for id in known {
+                                prop_assert!(alive_sent.contains(&(client.clone(), id.as_str().to_string())), "a board load was never kept alive");
+                            }
+                        }
+                        Op::Flush => {}
+                    }
+                }
+            }
             let views = tracker.accepted_views.lock().unwrap().clone();
             let alive = tracker.accepted_keepalives.lock().unwrap().clone();
             for calls in [&views, &alive] {
@@ -354,5 +400,27 @@ fn looks_made_during_a_rate_limited_flush_are_not_lost() {
                 "a look made during the flush was never reported"
             );
         }
+    });
+}
+
+/// A new day forgets the day's marks: the same look is reported again.
+#[test]
+fn a_look_is_reported_again_the_next_day_and_not_twice_in_one() {
+    run(async {
+        let tracker = Arc::new(Tracker::default());
+        let r = reporter(&tracker);
+        let user = UserId::new();
+        let key = ("Standard".to_string(), "known1".to_string());
+        let reported = || unique_pairs(&tracker.accepted_views.lock().unwrap()).0;
+        r.viewed(&user, &key, &id_of(1));
+        r.flush().await;
+        r.viewed(&user, &key, &id_of(1));
+        r.flush().await;
+        assert_eq!(reported(), 1, "twice in one day");
+        // The day counter is the only clock the reporter keeps: move it back.
+        r.queue().day -= 1;
+        r.viewed(&user, &key, &id_of(1));
+        r.flush().await;
+        assert_eq!(reported(), 2, "not again the next day");
     });
 }

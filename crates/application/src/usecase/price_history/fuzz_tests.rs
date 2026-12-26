@@ -7,6 +7,8 @@ use proptest::prelude::*;
 use poe_queue_domain::item::value::MOST_SHOWN_EXALTED;
 use poe_queue_domain::time::{Duration, from_unix_seconds, now, to_unix_seconds};
 
+use crate::port::inbound::price_history::HistorySource;
+
 use super::{catalogue_points, change_over, source_of, valid, within, worth_a_divine};
 use crate::port::outbound::catalogue_history::CataloguePoint;
 use crate::port::outbound::tracker::{
@@ -108,8 +110,16 @@ proptest! {
 
     #[test]
     fn a_source_is_chosen_in_the_boards_order(a in any::<bool>(), b in any::<bool>(), c in any::<bool>()) {
-        let got = source_of(a, b, c);
-        prop_assert_eq!(got.is_some(), a || b || c);
+        let expected = if a {
+            Some(HistorySource::Trade)
+        } else if b {
+            Some(HistorySource::Catalogue)
+        } else if c {
+            Some(HistorySource::Gem)
+        } else {
+            None
+        };
+        prop_assert_eq!(source_of(a, b, c), expected);
     }
 }
 
@@ -130,4 +140,51 @@ fn a_change_from_a_tiny_price_is_finite() {
     let p = vec![point(30, 5e-324), point(1, 4.0)];
     let c = change_over(&p, Duration::hours(24), at).expect("a change");
     assert!(c.is_finite(), "{c}");
+}
+
+fn priced(ago: i64, median: Option<f64>) -> HistoryPoint {
+    HistoryPoint {
+        at: now() - Duration::hours(ago),
+        median,
+        low: median,
+        high: median,
+        total: 1,
+        outcome: TrackedOutcome::Priced,
+    }
+}
+
+fn history_of(points: Vec<HistoryPoint>) -> History {
+    History {
+        currency: "exalted".into(),
+        resolution: Resolution::Hour,
+        points,
+    }
+}
+
+#[test]
+fn a_history_is_worth_a_divine_by_its_newest_valid_median_alone() {
+    // Nothing valid: no.
+    let none = [
+        None,
+        Some(f64::NAN),
+        Some(0.0),
+        Some(-3.0),
+        Some(2e12),
+        Some(f64::INFINITY),
+    ];
+    let all_invalid = history_of(none.iter().map(|m| priced(1, *m)).collect());
+    assert!(!worth_a_divine(&history_of(vec![])));
+    assert!(!worth_a_divine(&all_invalid));
+    // The newest valid price is under one: no, however dear the older ones.
+    assert!(!worth_a_divine(&history_of(vec![
+        priced(5, Some(50.0)),
+        priced(1, Some(0.5))
+    ])));
+    // An invalid newer bucket is skipped for the newest valid one.
+    assert!(worth_a_divine(&history_of(vec![
+        priced(5, Some(0.5)),
+        priced(2, Some(2.0)),
+        priced(1, Some(f64::NAN))
+    ])));
+    assert!(worth_a_divine(&history_of(vec![priced(1, Some(1.0))])));
 }

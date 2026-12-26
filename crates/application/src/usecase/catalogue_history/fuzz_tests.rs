@@ -23,7 +23,7 @@ use crate::port::outbound::pricing::PricingError;
 /// under way per item, and fails when told to.
 #[derive(Default)]
 struct Source {
-    in_flight: Mutex<HashMap<i64, usize>>,
+    in_flight: Mutex<HashMap<(i64, String, Timestamp), usize>>,
     most_in_flight: AtomicUsize,
     calls: AtomicUsize,
     failing: Mutex<bool>,
@@ -33,21 +33,28 @@ struct Source {
 impl CatalogueHistory for Source {
     async fn history(
         &self,
-        _: &League,
+        league: &League,
         id: i64,
         since: Timestamp,
     ) -> Result<Vec<CataloguePoint>, PricingError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         {
             let mut open = self.in_flight.lock().unwrap();
-            let n = open.entry(id).or_default();
+            let n = open
+                .entry((id, league.as_str().to_string(), since))
+                .or_default();
             *n += 1;
             self.most_in_flight.fetch_max(*n, Ordering::SeqCst);
         }
         for _ in 0..3 {
             tokio::task::yield_now().await;
         }
-        *self.in_flight.lock().unwrap().get_mut(&id).unwrap() -= 1;
+        *self
+            .in_flight
+            .lock()
+            .unwrap()
+            .get_mut(&(id, league.as_str().to_string(), since))
+            .unwrap() -= 1;
         if *self.failing.lock().unwrap() {
             return Err(PricingError::Unavailable("down".into()));
         }
@@ -89,12 +96,13 @@ proptest! {
                 StdDuration::from_millis(fresh_ms),
                 StdDuration::from_millis(fresh_ms),
             ));
+            let base = now();
             let mut jobs = tokio::task::JoinSet::new();
             for (id, week, hardcore) in asks {
                 let cache = cache.clone();
                 let league = League::new(if hardcore { "Hardcore" } else { "Standard" }).unwrap();
                 jobs.spawn(async move {
-                    let got = cache.read(&league, id, range(week), now() - Duration::days(8)).await;
+                    let got = cache.read(&league, id, range(week), base - Duration::days(if week { 8 } else { 120 })).await;
                     (id, got)
                 });
             }
@@ -104,8 +112,8 @@ proptest! {
                 prop_assert_eq!(got.len(), 1);
                 prop_assert!((got[0].price_exalted - f64::from(i32::try_from(id).unwrap())).abs() < f64::EPSILON, "item {id} got {:?}", got[0]);
             }
-            // Keys differ by league and range too, so the bound is per item and key.
-            prop_assert!(source.most_in_flight.load(Ordering::SeqCst) <= 4, "{}", source.most_in_flight.load(Ordering::SeqCst));
+            // One read at a time per league, item and range (each range has its own `since`).
+            prop_assert!(source.most_in_flight.load(Ordering::SeqCst) <= 1, "{}", source.most_in_flight.load(Ordering::SeqCst));
             Ok(())
         })?;
     }

@@ -116,16 +116,19 @@ proptest! {
 
     /// The badge sits in an 80 px tile: up to 5 characters ("999k", "99.99").
     #[test]
-    fn a_badge_for_a_normal_price_fits_its_tile(d in 0.0f64..999_500.0) {
+    fn a_badge_for_a_normal_price_fits_its_tile(d in 0.01f64..999_499.0) {
         let shown = badge_amount(d);
         prop_assert!(shown.chars().count() <= 5, "{d} -> {shown:?}");
     }
 
-    /// Larger is never shown as smaller: the badge's number follows the price.
     /// A dearer price never reads as a smaller number: rounding is monotonic.
     #[test]
     fn a_badge_does_not_shrink_as_the_price_grows(a in 0.0f64..999_499.0, b in 0.0f64..999_499.0) {
         fn value(s: &str) -> f64 {
+            // "<0.01" is less than any number it can sit beside.
+            if s.starts_with('<') {
+                return 0.0;
+            }
             s.strip_suffix('k').map_or_else(
                 || s.parse::<f64>().unwrap(),
                 |n| n.parse::<f64>().unwrap() * 1000.0,

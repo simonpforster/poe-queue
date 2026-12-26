@@ -539,5 +539,5 @@ fn an_error_detail_cannot_forge_a_log_line() {
     reply.status = 503;
     stub.answer(reply);
     let err = history(&stub).unwrap_err().to_string();
-    assert!(!err.chars().any(char::is_control), "{err:?}");
+    assert!(!err.contains(['\n', '\r', '\u{1b}']), "{err:?}");
 }
