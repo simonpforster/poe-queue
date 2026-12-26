@@ -273,7 +273,6 @@ proptest! {
 /// The tracker answers about searches that were never asked for: they must
 /// not pile up in memory, whatever a misbehaving tracker sends.
 #[test]
-#[ignore = "finding: a /latest read keeps the price of every id the tracker answers with, asked for or not"]
 fn prices_of_ids_nobody_asked_about_are_not_kept() {
     run(async {
         // Every byte 1: the read succeeds and says nothing about the asked id.
