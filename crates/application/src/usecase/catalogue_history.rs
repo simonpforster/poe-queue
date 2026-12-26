@@ -284,9 +284,9 @@ mod tests {
     }
 
     /// One slot that stays held, and `idle` that nobody holds.
-    fn fill(cache: &CachedCatalogueHistory, idle: i64) -> Slot {
+    fn fill(cache: &CachedCatalogueHistory, idle: usize) -> Slot {
         let held = cache.slot(key(0));
-        for id in 1..=idle {
+        for id in 1..=i64::try_from(idle).unwrap() {
             cache.slot(key(1000 + id));
         }
         held
@@ -299,7 +299,7 @@ mod tests {
     #[tokio::test]
     async fn a_full_cache_drops_idle_slots_but_not_ones_in_use() {
         let cache = CachedCatalogueHistory::new(Source::new(false));
-        let _held = fill(&cache, 255);
+        let _held = fill(&cache, LIMIT - 1);
         assert_eq!(kept(&cache).len(), LIMIT);
         assert!(read(&cache, 1, HistoryRange::Week).await);
         let mut now_kept = kept(&cache);
@@ -311,7 +311,7 @@ mod tests {
     async fn a_key_already_kept_is_not_evicted_by_a_full_cache() {
         let source = Source::new(false);
         let cache = CachedCatalogueHistory::new(source.clone());
-        fill(&cache, 254);
+        fill(&cache, LIMIT - 2);
         assert!(read(&cache, 1, HistoryRange::Week).await);
         assert_eq!(kept(&cache).len(), LIMIT);
         assert!(read(&cache, 1, HistoryRange::Week).await);
