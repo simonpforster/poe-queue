@@ -1,4 +1,5 @@
 mod board;
+mod icons;
 mod manage;
 
 use std::collections::HashMap;
