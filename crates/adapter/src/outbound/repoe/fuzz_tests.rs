@@ -87,10 +87,8 @@ proptest! {
     }
 }
 
-/// One gem the file holds in the wrong shape loses the whole list: the update
-/// is refused and the old list kept for as long as upstream's file stays so.
+/// A gem in the wrong shape is skipped, not the whole list refused.
 #[test]
-#[ignore = "finding: one gem with a wrongly typed field makes the whole RePoE file unreadable"]
 fn one_gem_of_the_wrong_shape_does_not_take_the_others_with_it() {
     let body = json!({
         "a": {"base_item": {"display_name": "Spark", "release_state": "released"}},
@@ -99,4 +97,10 @@ fn one_gem_of_the_wrong_shape_does_not_take_the_others_with_it() {
     .to_string();
     let names = parse_gems(body.as_bytes()).expect("the rest of the file is still good");
     assert!(names.contains("Spark"));
+}
+
+#[test]
+fn a_file_of_only_wrong_shaped_gems_is_refused() {
+    let body = json!({"a": {"base_item": {"display_name": 5}}}).to_string();
+    assert!(parse_gems(body.as_bytes()).is_err());
 }

@@ -173,9 +173,23 @@ struct BaseItem {
 
 /// The display names of the released gems.
 fn parse_gems(json: &[u8]) -> Result<BTreeSet<String>, serde_json::Error> {
-    let gems: HashMap<String, Gem> = serde_json::from_slice(json)?;
-    Ok(gems
+    let gems: HashMap<String, serde_json::Value> = serde_json::from_slice(json)?;
+    let total = gems.len();
+    let gems: Vec<Gem> = gems
         .into_values()
+        .filter_map(|gem| serde_json::from_value(gem).ok())
+        .collect();
+    if gems.is_empty() && total > 0 {
+        return Err(serde::de::Error::custom("no gem is of the expected shape"));
+    }
+    if gems.len() < total {
+        tracing::warn!(
+            skipped = total - gems.len(),
+            "RePoE gems of the wrong shape skipped"
+        );
+    }
+    Ok(gems
+        .into_iter()
         .filter_map(|gem| gem.base_item)
         .filter(|item| item.release_state.as_deref() == Some("released"))
         .filter_map(|item| item.display_name)
