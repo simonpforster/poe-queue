@@ -15,7 +15,7 @@ exclude_globs = [
 
 # Mutants no test can or should pin (ADR 0022). Narrow on purpose: function plus operator.
 exclude_re = [
-    # `<` against now() or Instant::elapsed(), which a test can't inject: the tie is unreachable.
+    # `<`/`>` ties against now() or Instant::elapsed(), which a test can't inject: the tie is unreachable.
     'replace > with >= in PoeItem::is_price_stale',
     'replace < with <= in CachedCatalogueHistory::read',
     'replace < with <= in PriceHistoryUseCase::read',
