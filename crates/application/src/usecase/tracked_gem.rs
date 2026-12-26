@@ -456,3 +456,245 @@ impl TrackedGemPrices {
         Ok(wanted)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+    use crate::port::outbound::events::RecordedEvents;
+    use crate::port::outbound::spirit_gems::{SpiritGems, SpiritGemsError};
+    use crate::port::outbound::tracker::{
+        TrackedItem, TrackedPrice, TrackedSearch, TrackedState, TrackerId,
+    };
+    use crate::port::outbound::trade::TradeError;
+    use crate::testing::{FakeTracker, MemGemKinds, MemQueues, MemTrackedSearches};
+    use crate::usecase::tracked::RegistrationGate;
+
+    #[derive(Default)]
+    struct CountingNames(AtomicU32);
+
+    #[async_trait]
+    impl GemSearches for CountingNames {
+        async fn find(
+            &self,
+            _: &League,
+            target: &GemTarget,
+        ) -> Result<Option<GemSearch>, TradeError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(search(target.name())))
+        }
+    }
+
+    struct NoSpiritList;
+
+    #[async_trait]
+    impl SpiritGems for NoSpiritList {
+        async fn names(&self) -> Result<Arc<HashSet<String>>, SpiritGemsError> {
+            Err(SpiritGemsError("down".into()))
+        }
+    }
+
+    fn search(name: &str) -> GemSearch {
+        GemSearch {
+            name: name.into(),
+            query: format!("query of {name}"),
+            url: format!("https://trade.test/{name}"),
+        }
+    }
+
+    fn league() -> League {
+        League::new("Standard").unwrap()
+    }
+
+    fn gem(name: &str) -> GemTarget {
+        GemTarget::new(name).unwrap()
+    }
+
+    struct Rig {
+        gems: TrackedGemPrices,
+        names: Arc<CountingNames>,
+        tracker: Arc<FakeTracker>,
+    }
+
+    fn rig() -> Rig {
+        let names = Arc::new(CountingNames::default());
+        let tracker = Arc::new(FakeTracker::default());
+        let gems = TrackedGemPrices::new(
+            tracker.clone(),
+            Arc::new(MemTrackedSearches::default()),
+            GemSources {
+                names: names.clone(),
+                spirit: Arc::new(NoSpiritList),
+                kinds: Arc::new(MemGemKinds::default()),
+            },
+            Arc::new(MemQueues::default()),
+            Arc::new(RecordedEvents::default()),
+            Pacing {
+                register_limit: 10,
+                fresh_for: Duration::minutes(15),
+                gate: RegistrationGate::new(),
+            },
+        );
+        Rig {
+            gems,
+            names,
+            tracker,
+        }
+    }
+
+    impl Rig {
+        fn asked(&self) -> u32 {
+            self.names.0.load(Ordering::SeqCst)
+        }
+    }
+
+    fn many_found(n: usize) -> HashMap<SearchKey, Resolved> {
+        (0..n)
+            .map(|i| {
+                (
+                    ("Standard".to_string(), format!("g{i}")),
+                    Resolved::Found(search("x")),
+                )
+            })
+            .collect()
+    }
+
+    fn many_unknown(n: usize) -> HashMap<SearchKey, Resolved> {
+        (0..n)
+            .map(|i| {
+                (
+                    ("Standard".to_string(), format!("g{i}")),
+                    Resolved::Unknown(now()),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_gem_the_trade_site_knows_is_asked_about_once() {
+        let r = rig();
+        let first = r.gems.search_of(&league(), &gem("Spark")).await;
+        assert_eq!(first, Some(search("Spark")));
+        assert_eq!(r.gems.search_of(&league(), &gem("Spark")).await, first);
+        assert_eq!(r.asked(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_gem_the_trade_site_lacked_is_asked_about_again_after_six_hours() {
+        let r = rig();
+        let k = key(&league(), &gem("Spark"));
+        r.gems
+            .resolved()
+            .insert(k.clone(), Resolved::Unknown(now()));
+        assert_eq!(r.gems.search_of(&league(), &gem("Spark")).await, None);
+        assert_eq!(r.asked(), 0, "remembered as unknown");
+        assert_eq!(
+            r.gems.quote(&league(), &gem("Spark")).problem,
+            Some(TradeProblem::UnknownGem)
+        );
+        r.gems
+            .resolved()
+            .insert(k, Resolved::Unknown(now() - Duration::hours(7)));
+        assert_ne!(
+            r.gems.quote(&league(), &gem("Spark")).problem,
+            Some(TradeProblem::UnknownGem),
+            "the old answer no longer stands"
+        );
+        assert_eq!(
+            r.gems.search_of(&league(), &gem("Spark")).await,
+            Some(search("Spark"))
+        );
+        assert_eq!(r.asked(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_remembered_names_are_trimmed_when_there_are_too_many() {
+        let r = rig();
+        *r.gems.resolved() = many_unknown(MOST_NAMES);
+        r.gems.search_of(&league(), &gem("Spark")).await;
+        assert_eq!(r.gems.resolved().len(), 1, "what people typed is forgotten");
+
+        *r.gems.resolved() = many_found(MOST_NAMES - 1);
+        r.gems.resolved().extend(
+            many_unknown(MOST_NAMES + 5)
+                .into_iter()
+                .map(|(k, v)| (("Other".into(), k.1), v)),
+        );
+        r.gems.search_of(&league(), &gem("Spark")).await;
+        assert_eq!(r.gems.resolved().len(), MOST_NAMES, "the gems stay");
+
+        *r.gems.resolved() = many_found(MOST_NAMES);
+        r.gems.search_of(&league(), &gem("Arc")).await;
+        assert_eq!(r.gems.resolved().len(), 1, "all of them if need be");
+    }
+
+    #[tokio::test]
+    async fn looked_up_gems_are_forgotten_when_there_are_too_many() {
+        let r = rig();
+        for i in 0..MOST_NAMES {
+            r.gems
+                .looked_up
+                .lock()
+                .unwrap()
+                .insert(("Standard".to_string(), format!("g{i}")), now());
+        }
+        r.gems.note_lookup(&league(), &gem("Spark")).await;
+        assert_eq!(r.gems.looked_up.lock().unwrap().len(), 1);
+        r.gems.note_lookup(&league(), &gem("Arc")).await;
+        assert_eq!(r.gems.looked_up.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn remembered_images_are_forgotten_when_there_are_too_many() {
+        let r = rig();
+        let icon = ItemIcon::parse("https://web.poecdn.com/a.png").unwrap();
+        r.tracker.registers.lock().unwrap().insert(
+            "query of Spark".into(),
+            Ok(TrackedSearch {
+                id: TrackerId::parse("1e78fd4b61b6b51320a9c4d1aa774b54").unwrap(),
+                state: TrackedState::Active,
+                latest: Some(TrackedPrice {
+                    taken_at: now(),
+                    outcome: crate::port::outbound::tracker::TrackedOutcome::Priced,
+                    median: Some(2.0),
+                    cheapest: Some(2.0),
+                    total: 1,
+                    currency: "exalted".into(),
+                    cheapest_item: Some(TrackedItem {
+                        name: None,
+                        type_line: "Spark".into(),
+                        base_type: None,
+                        rarity: None,
+                        icon: Some(icon.clone()),
+                    }),
+                }),
+                next_refresh_at: None,
+            }),
+        );
+        let target = gem("Spark");
+        r.gems.search_of(&league(), &target).await;
+        r.gems
+            .tracked
+            .register_new(
+                &key(&league(), &target),
+                &TrackedGemPrices::query_of(&league(), &search("Spark")),
+                true,
+            )
+            .await;
+        let other = || ("Standard".to_string(), "other".to_string());
+        r.gems.icons.lock().unwrap().insert(other(), icon.clone());
+        assert_eq!(r.gems.quote(&league(), &target).icon, Some(icon.clone()));
+        assert_eq!(r.gems.icons.lock().unwrap().len(), 2, "room for both");
+        {
+            let mut icons = r.gems.icons.lock().unwrap();
+            icons.clear();
+            icons.extend(
+                (0..MOST_REMEMBERED)
+                    .map(|i| (("Standard".to_string(), format!("g{i}")), icon.clone())),
+            );
+        }
+        r.gems.quote(&league(), &target);
+        assert_eq!(r.gems.icons.lock().unwrap().len(), 1);
+    }
+}

@@ -1025,4 +1025,18 @@ mod tests {
         f.use_case.refresh_queued().await.unwrap();
         assert_eq!(*f.tracker.register_calls.lock().unwrap(), [url("doze")]);
     }
+    #[tokio::test]
+    async fn without_a_tracker_every_link_says_so() {
+        let links = UnconfiguredLinks::new(Arc::new(Rings));
+        let shown = links
+            .cached_many(&[&url("a"), "https://poe.ninja/poe2/economy"])
+            .await
+            .unwrap();
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].problem, Some(TradeLinkProblem::NoTracker));
+        assert_eq!(shown[0].category, Some(ItemCategory::Ring));
+        assert_eq!(shown[0].league, Some(League::new("Standard").unwrap()));
+        assert_eq!(shown[1].problem, Some(TradeLinkProblem::NotASearch));
+        assert_eq!((shown[1].league.clone(), shown[1].category), (None, None));
+    }
 }
