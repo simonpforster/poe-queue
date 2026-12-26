@@ -496,7 +496,6 @@ fn a_hung_tracker_times_out_instead_of_waiting_forever() {
 /// One item the client can't read is dropped, not the whole read (the comment
 /// on `latest_many` says so for ids and times; a count is the same kind of fault).
 #[test]
-#[ignore = "finding: one item with an out-of-range `total` fails the whole /latest page"]
 fn one_item_with_a_count_out_of_range_does_not_lose_the_others() {
     let stub = Stub::new();
     let good = json!({"id": ID, "state": "active", "latest": {
@@ -514,7 +513,6 @@ fn one_item_with_a_count_out_of_range_does_not_lose_the_others() {
 }
 
 #[test]
-#[ignore = "finding: a tracker answer has no size limit, so a runaway answer is read whole"]
 fn a_runaway_answer_is_refused_not_buffered() {
     let stub = Stub::new();
     let pad = "x".repeat(1 << 20);
@@ -530,7 +528,6 @@ fn a_runaway_answer_is_refused_not_buffered() {
 }
 
 #[test]
-#[ignore = "finding: a tracker's `detail` goes into errors, and so into logs, with its control characters"]
 fn an_error_detail_cannot_forge_a_log_line() {
     let stub = Stub::new();
     let mut reply = Reply::json(
