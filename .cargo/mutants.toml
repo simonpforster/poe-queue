@@ -1,0 +1,14 @@
+# cargo-mutants config (docs/adr/0022-mutation-testing.md). Run: cargo mutants -p poe-queue-domain --jobs 1
+
+# Each mutant is tested against its own package only: the adapter's HTTP tests start real
+# servers and would make a workspace-wide test per mutant far too slow.
+test_workspace = false
+
+# Mutants that loop forever hit the timeout; builds are reused so this only covers test time.
+timeout_multiplier = 3.0
+minimum_test_timeout = 60
+
+exclude_globs = [
+    # Process wiring and signal handling; the composition root in lib.rs stays covered.
+    "crates/adapter/src/main.rs",
+]

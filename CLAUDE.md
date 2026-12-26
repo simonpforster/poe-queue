@@ -66,6 +66,18 @@ Gates run cheapest first. Enable the git hooks once per clone with
 | 2 | `pre-push` hook, CI | `cargo test --workspace` |
 | 3 | `pre-push` hook (when `e2e/node_modules` exists), CI | Playwright browser tests in `e2e/` |
 
+### Mutation testing
+
+[cargo-mutants](https://mutants.rs) (config in `.cargo/mutants.toml`, ADR 0022) shows which code the tests would not notice changing. It is slow and local-only, so it is not a gate:
+
+```bash
+CARGO_BUILD_JOBS=2 cargo mutants -p poe-queue-domain --jobs 1        # also -application; ~40 min and ~2 h
+cargo mutants -p poe-queue-adapter -f crates/adapter/src/url.rs --jobs 1   # adapter: one file at a time
+cargo mutants --in-diff <(git diff origin/main) --jobs 1             # only what a branch changed
+```
+
+Each mutant is tested against its own package only. Results land in `mutants.out/` (git-ignored); read `missed.txt` and `timeout.txt`.
+
 CI (`.github/workflows/ci.yml`) chains the jobs so that a failure stops the more expensive jobs behind it.
 
 ## Releases
