@@ -297,6 +297,10 @@ impl QueryQueue for QueueUseCase {
                 category: e.category,
                 divine: e.value.and_then(|v| v.divine),
                 trade_link: e.trade_link,
+                gem: e
+                    .custom_name
+                    .as_deref()
+                    .and_then(GemTarget::from_entry_name),
                 estimated: e.value.is_some_and(|v| v.source == ValueSource::Craft),
             })
             .collect())

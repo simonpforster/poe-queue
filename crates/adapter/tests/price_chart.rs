@@ -395,6 +395,57 @@ async fn a_board_load_is_a_keepalive_for_its_links_once_a_day() {
     assert_eq!(sent.len(), 2, "{sent:?}");
 }
 
+const GEM_ID: &str = "2a78fd4b61b6b51320a9c4d1aa774b54";
+
+/// A 21/20 gem entry whose search the tracker already knows.
+async fn add_gem(s: &Setup) {
+    s.app
+        .add_entry(&s.alice, &s.group, "Spark 21/20", false)
+        .await;
+    sqlx::query(
+        "INSERT INTO tracked_searches (kind, league, subject, tracker_id, registered_at)
+         VALUES ('gem', 'Standard', 'spark', ?, '2026-01-01T00:00:00Z')",
+    )
+    .bind(GEM_ID)
+    .execute(&s.app.db)
+    .await
+    .unwrap();
+}
+
+/// The ids kept alive, once `n` have arrived.
+async fn keepalive_ids(s: &Setup, n: usize) -> Vec<String> {
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut ids: Vec<String> = flushed(s)
+            .await
+            .iter()
+            .filter(|v| v["kind"] == "keepalive")
+            .map(|v| v["id"].as_str().unwrap().to_string())
+            .collect();
+        if ids.len() >= n || Instant::now() > until {
+            ids.sort();
+            return ids;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+fn sorted(mut ids: Vec<String>) -> Vec<String> {
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn a_board_load_keeps_a_gem_entrys_search_alive_with_the_links() {
+    let s = setup().await;
+    add_gem(&s).await;
+    let board = format!("/groups/{}", s.group);
+    s.app.page(&board, Some(&s.alice)).await;
+    s.app.page(&board, Some(&s.alice)).await;
+    let ids = keepalive_ids(&s, 2).await;
+    assert_eq!(ids, sorted(vec![StubTracker::id_of(LINK), GEM_ID.into()]));
+}
+
 #[tokio::test]
 async fn without_a_token_and_secret_no_views_are_reported_and_charts_still_draw() {
     let s = setup_with(false).await;
@@ -519,6 +570,7 @@ async fn when_only_the_exalted_read_fails_a_cheap_history_shows_in_divine() {
 #[tokio::test]
 async fn an_open_overlay_is_a_board_view_by_the_owner_once_a_day() {
     let s = setup().await;
+    add_gem(&s).await;
     let page = s
         .app
         .post(
@@ -536,21 +588,12 @@ async fn an_open_overlay_is_a_board_view_by_the_owner_once_a_day() {
     s.app.page(link, None).await;
     s.app.page(link, None).await;
 
-    let until = Instant::now() + Duration::from_secs(5);
-    let sent = loop {
-        let sent = flushed(&s).await;
-        if !sent.is_empty() || Instant::now() > until {
-            break sent;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    };
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0]["kind"], "keepalive");
-    assert_eq!(sent[0]["id"], StubTracker::id_of(LINK));
+    let ids = keepalive_ids(&s, 2).await;
+    assert_eq!(ids, sorted(vec![StubTracker::id_of(LINK), GEM_ID.into()]));
 
     // The owner's own board load is the same client and search: nothing new.
     let board = format!("/groups/{}", s.group);
     s.app.page(&board, Some(&s.alice)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(flushed(&s).await.len(), 1, "the key is the owner's");
+    assert_eq!(flushed(&s).await.len(), 2, "the key is the owner's");
 }

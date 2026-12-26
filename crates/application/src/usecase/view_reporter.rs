@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use hmac::{Hmac, KeyInit, Mac};
+use poe_queue_domain::crafting::gem::GemTarget;
+use poe_queue_domain::league::League;
 use poe_queue_domain::time::{now, to_unix_seconds};
 use poe_queue_domain::trade::TradeSearchLink;
 use poe_queue_domain::user::value::UserId;
@@ -16,6 +18,7 @@ use crate::port::outbound::tracked_search_repo::{SearchKey, SearchKind, TrackedS
 use crate::port::outbound::tracker::{
     ClientKey, PriceTracker, TrackerError, TrackerId, ViewReport,
 };
+use crate::usecase::tracked_gem::key as gem_key;
 
 /// Reports waiting to go out, at most: when the tracker stays away, new ones
 /// are dropped rather than kept without end.
@@ -126,30 +129,49 @@ impl ViewReporter {
         });
     }
 
-    /// `user` loaded a board with these links on it: a keep-alive for each
-    /// one the tracker has a search for, once a day.
-    pub async fn board_loaded(&self, user: &UserId, urls: &[String]) {
+    /// `user` loaded a board with these links and 21/20 gems on it (in
+    /// `league`): a keep-alive for each one the tracker has a search for,
+    /// once a day.
+    pub async fn board_loaded(
+        &self,
+        user: &UserId,
+        league: &League,
+        links: &[String],
+        gems: &[GemTarget],
+    ) {
         let client = self.client_key(user);
-        let keys: Vec<SearchKey> = {
+        let wanted: Vec<(SearchKind, SearchKey)> = {
             let mut q = self.queue();
             q.start_day();
             if q.refused {
                 return;
             }
-            let wanted: HashSet<SearchKey> = urls
+            let links = links
                 .iter()
                 .filter_map(|u| TradeSearchLink::parse(u).ok())
-                .map(|l| link_key(&l))
-                .collect();
-            wanted
+                .map(|l| (SearchKind::Link, link_key(&l)));
+            let gems = gems.iter().map(|g| (SearchKind::Gem, gem_key(league, g)));
+            links
+                .chain(gems)
+                .collect::<HashSet<_>>()
                 .into_iter()
-                .filter(|k| !q.seen_keepalives.contains(&(client.clone(), k.clone())))
+                .filter(|(_, k)| !q.seen_keepalives.contains(&(client.clone(), k.clone())))
                 .collect()
         };
-        if keys.is_empty() {
-            return;
+        for kind in [SearchKind::Link, SearchKind::Gem] {
+            let keys: Vec<SearchKey> = wanted
+                .iter()
+                .filter(|(k, _)| *k == kind)
+                .map(|(_, key)| key.clone())
+                .collect();
+            if !keys.is_empty() {
+                self.keep_alive(&client, kind, &keys).await;
+            }
         }
-        let known = match self.searches.find(SearchKind::Link, &keys).await {
+    }
+
+    async fn keep_alive(&self, client: &ClientKey, kind: SearchKind, keys: &[SearchKey]) {
+        let known = match self.searches.find(kind, keys).await {
             Ok(k) => k,
             Err(e) => {
                 tracing::warn!(error = %e, "could not look up tracked searches for keep-alives");
@@ -293,6 +315,7 @@ mod tests {
     use poe_queue_domain::time::{Timestamp, from_unix_seconds};
 
     const ID: &str = "1e78fd4b61b6b51320a9c4d1aa774b54";
+    const GEM_ID: &str = "2a78fd4b61b6b51320a9c4d1aa774b54";
     const LINK: &str = "https://www.pathofexile.com/trade2/search/poe2/Standard/abc123";
 
     #[derive(Default)]
@@ -375,11 +398,15 @@ mod tests {
     impl TrackedSearchRepository for Stored {
         async fn all(
             &self,
-            _: SearchKind,
+            kind: SearchKind,
         ) -> Result<Vec<(SearchKey, TrackerId, Timestamp)>, RepoError> {
+            let (subject, id) = match kind {
+                SearchKind::Link => ("abc123", ID),
+                SearchKind::Gem => ("spark", GEM_ID),
+            };
             Ok(vec![(
-                ("Standard".into(), "abc123".into()),
-                TrackerId::parse(ID).unwrap(),
+                ("Standard".into(), subject.into()),
+                TrackerId::parse(id).unwrap(),
                 from_unix_seconds(0).unwrap(),
             )])
         }
@@ -399,6 +426,14 @@ mod tests {
 
     fn key() -> SearchKey {
         ("Standard".into(), "abc123".into())
+    }
+
+    fn league() -> League {
+        League::new("Standard").unwrap()
+    }
+
+    fn gem(entry: &str) -> GemTarget {
+        GemTarget::from_entry_name(entry).unwrap()
     }
 
     fn reporter() -> (ViewReporter, Arc<Recorder>) {
@@ -454,13 +489,50 @@ mod tests {
             "https://www.pathofexile.com/trade2/search/poe2/Standard/unknown".into(),
             "not a link".into(),
         ];
-        r.board_loaded(&alice, &urls).await;
-        r.board_loaded(&alice, &urls).await;
+        r.board_loaded(&alice, &league(), &urls, &[]).await;
+        r.board_loaded(&alice, &league(), &urls, &[]).await;
         r.flush().await;
         let sent = tracker.keepalives.lock().unwrap().concat();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].id.as_str(), ID);
         assert!(tracker.views.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_board_load_keeps_known_gems_alive_once_a_day() {
+        let (r, tracker) = reporter();
+        let alice = UserId::new();
+        let gems = [gem("Spark 21/20"), gem("spark 21/20"), gem("Arc 21/20")];
+        r.board_loaded(&alice, &league(), &[], &gems).await;
+        r.board_loaded(&alice, &league(), &[], &gems).await;
+        r.flush().await;
+        let sent = tracker.keepalives.lock().unwrap().concat();
+        assert_eq!(sent.len(), 1, "Arc is unknown, Spark once");
+        assert_eq!(sent[0].id.as_str(), GEM_ID);
+    }
+
+    #[tokio::test]
+    async fn links_and_gems_on_one_board_are_both_kept_alive() {
+        let (r, tracker) = reporter();
+        let alice = UserId::new();
+        r.board_loaded(
+            &alice,
+            &league(),
+            &[LINK.to_string()],
+            &[gem("Spark 21/20")],
+        )
+        .await;
+        r.flush().await;
+        let mut ids: Vec<String> = tracker
+            .keepalives
+            .lock()
+            .unwrap()
+            .concat()
+            .iter()
+            .map(|v| v.id.as_str().to_string())
+            .collect();
+        ids.sort();
+        assert_eq!(ids, [ID, GEM_ID]);
     }
 
     #[tokio::test]
@@ -522,7 +594,8 @@ mod tests {
             let (r, tracker) = reporter();
             let (alice, id) = (UserId::new(), TrackerId::parse(ID).unwrap());
             r.viewed(&alice, &key(), &id);
-            r.board_loaded(&alice, &[LINK.to_string()]).await;
+            r.board_loaded(&alice, &league(), &[LINK.to_string()], &[])
+                .await;
             *tracker.fail.lock().unwrap() = Some(error);
             r.flush().await;
             assert_eq!(*tracker.calls.lock().unwrap(), 1);

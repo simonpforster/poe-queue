@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use poe_queue_domain::crafting::gem::GemTarget;
 use poe_queue_domain::group::value::GroupId;
 use poe_queue_domain::item::category::ItemCategory;
 use poe_queue_domain::item::value::PoeItemId;
@@ -178,6 +179,8 @@ pub struct OverlayEntry {
     pub estimated: bool,
     /// Not shown: lets the overlay keep the entry's search alive.
     pub trade_link: Option<String>,
+    /// Not shown: the 21/20 gem the entry is named for, to keep its search alive.
+    pub gem: Option<GemTarget>,
 }
 
 /// What a viewer may do in a group, without loading its queue.
