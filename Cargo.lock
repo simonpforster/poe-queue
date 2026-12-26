@@ -1559,10 +1559,12 @@ dependencies = [
  "async-trait",
  "hmac",
  "poe-queue-domain",
+ "proptest",
  "sha2",
  "thiserror",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

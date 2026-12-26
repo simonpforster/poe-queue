@@ -483,3 +483,6 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 1, "not asked again");
     }
 }
+
+#[cfg(test)]
+mod fuzz_tests;

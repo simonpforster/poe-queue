@@ -182,3 +182,6 @@ mod tests {
         assert!(client.categories.lock().unwrap().len() <= MAX_CATEGORIES);
     }
 }
+
+#[cfg(test)]
+mod fuzz_tests;

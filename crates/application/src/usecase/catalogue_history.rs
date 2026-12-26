@@ -279,3 +279,6 @@ mod tests {
         assert_eq!(source.calls(), 2);
     }
 }
+
+#[cfg(test)]
+mod fuzz_tests;

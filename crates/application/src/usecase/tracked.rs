@@ -781,3 +781,6 @@ mod tests {
         assert_eq!(left, PANEL_REGISTRATIONS_PER_HOUR - 1);
     }
 }
+
+#[cfg(test)]
+mod fuzz_tests;
