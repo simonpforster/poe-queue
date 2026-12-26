@@ -691,6 +691,7 @@ mod tests {
     use crate::port::outbound::events::RecordedEvents;
     use crate::port::outbound::tracker::TrackedSearch;
     use crate::testing::{FakeTracker, MemTrackedSearches};
+    use async_trait::async_trait;
 
     fn pacing(gate: &Arc<RegistrationGate>) -> Pacing {
         Pacing {
@@ -780,6 +781,309 @@ mod tests {
         assert_eq!(tracker.register_calls.lock().unwrap().len(), 1);
         let left = (0..30).filter(|_| gate.take_panel_slot()).count();
         assert_eq!(left, PANEL_REGISTRATIONS_PER_HOUR - 1);
+    }
+
+    const ID_A: &str = "1e78fd4b61b6b51320a9c4d1aa774b54";
+    const ID_B: &str = "512cd477ca5774eef3ddcbcafa922aef";
+
+    fn search(id: &str, latest: Option<TrackedPrice>) -> TrackedSearch {
+        TrackedSearch {
+            id: TrackerId::parse(id).unwrap(),
+            state: TrackedState::Active,
+            latest,
+            next_refresh_at: None,
+        }
+    }
+
+    fn price() -> TrackedPrice {
+        TrackedPrice {
+            taken_at: now(),
+            outcome: crate::port::outbound::tracker::TrackedOutcome::Priced,
+            median: Some(4.5),
+            cheapest: Some(4.5),
+            total: 3,
+            currency: "exalted".into(),
+            cheapest_item: None,
+        }
+    }
+
+    fn key(s: &str) -> SearchKey {
+        ("Standard".to_string(), s.to_string())
+    }
+
+    struct Rig {
+        tracked: Tracked,
+        tracker: Arc<FakeTracker>,
+        events: Arc<RecordedEvents>,
+    }
+
+    fn rig_with(searches: Arc<dyn TrackedSearchRepository>, fresh_for: Duration) -> Rig {
+        let tracker = Arc::new(FakeTracker::default());
+        let events = Arc::new(RecordedEvents::default());
+        let engine = Tracked::new(
+            SearchKind::Link,
+            tracker.clone(),
+            searches,
+            events.clone(),
+            Pacing {
+                register_limit: 1000,
+                fresh_for,
+                gate: RegistrationGate::new(),
+            },
+        );
+        Rig {
+            tracked: engine,
+            tracker,
+            events,
+        }
+    }
+
+    fn rig() -> Rig {
+        rig_with(
+            Arc::new(MemTrackedSearches::default()),
+            Duration::minutes(15),
+        )
+    }
+
+    impl Rig {
+        fn answers(&self, name: &str, answer: Result<TrackedSearch, TrackerError>) {
+            self.tracker
+                .registers
+                .lock()
+                .unwrap()
+                .insert(name.to_string(), answer);
+        }
+
+        async fn register(&self, name: &str) -> bool {
+            self.tracked
+                .register_new(&key(name), &TrackerQuery::Link(name.into()), true)
+                .await
+        }
+
+        fn calls(&self) -> usize {
+            self.tracker.register_calls.lock().unwrap().len()
+        }
+    }
+
+    #[test]
+    fn the_tracker_being_out_or_asking_for_time_stops_registering_but_a_refusal_does_not() {
+        let rate = TrackerError::RateLimited {
+            retry_after_secs: 5,
+        };
+        let out = [
+            TrackerError::Unavailable("x".into()),
+            TrackerError::InvalidResponse("x".into()),
+            TrackerError::Unsupported,
+            TrackerError::Unauthorized,
+        ];
+        for e in &out {
+            assert!(tracker_is_out(e), "{e:?}");
+            assert!(stops_registering(e), "{e:?}");
+        }
+        assert!(!tracker_is_out(&rate));
+        assert!(stops_registering(&rate));
+        for e in [TrackerError::Rejected("x".into()), TrackerError::NotFound] {
+            assert!(!tracker_is_out(&e), "{e:?}");
+            assert!(!stops_registering(&e), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn announcing_tells_boards_prices_changed() {
+        let r = rig();
+        r.tracked.announce();
+        assert_eq!(r.events.take(), [DomainEvent::PricesRefreshed]);
+    }
+
+    struct BrokenStore;
+
+    #[async_trait]
+    impl TrackedSearchRepository for BrokenStore {
+        async fn all(
+            &self,
+            _: SearchKind,
+        ) -> Result<Vec<(SearchKey, TrackerId, Timestamp)>, RepoError> {
+            Err(RepoError::Database("down".into()))
+        }
+        async fn save(
+            &self,
+            _: SearchKind,
+            _: &SearchKey,
+            _: &TrackerId,
+            _: Timestamp,
+        ) -> Result<(), RepoError> {
+            Ok(())
+        }
+        async fn forget(&self, _: SearchKind, _: &[SearchKey]) -> Result<(), RepoError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_is_registered_while_the_stored_ids_cannot_be_read() {
+        let r = rig_with(Arc::new(BrokenStore), Duration::minutes(15));
+        r.answers("a", Ok(search(ID_A, None)));
+        assert!(!r.register("a").await);
+        assert!(
+            !r.tracked
+                .register_for_page(&key("a"), &TrackerQuery::Link("a".into()))
+                .await
+        );
+        assert_eq!(r.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn registering_again_with_the_same_answer_changes_nothing() {
+        let r = rig();
+        r.answers("a", Ok(search(ID_A, Some(price()))));
+        assert!(r.register("a").await);
+        assert_eq!(r.events.take(), [DomainEvent::PricesRefreshed]);
+        r.tracked.age(Duration::hours(1));
+        assert!(r.register("a").await);
+        assert_eq!(r.calls(), 2);
+        assert_eq!(r.events.take(), [], "the same answer is nothing new");
+        let mut other = price();
+        other.median = Some(5.0);
+        r.answers("a", Ok(search(ID_A, Some(other))));
+        r.tracked.age(Duration::hours(1));
+        assert!(r.register("a").await);
+        assert_eq!(r.events.take(), [DomainEvent::PricesRefreshed]);
+    }
+
+    #[tokio::test]
+    async fn refusals_nothing_wants_are_forgotten_and_expired_ones_run_out() {
+        let r = rig();
+        r.answers("bad", Err(TrackerError::Rejected("no".into())));
+        r.answers("old", Err(TrackerError::Rejected("no".into())));
+        assert!(!r.register("bad").await);
+        assert!(!r.register("old").await);
+        r.tracked
+            .memory()
+            .rejected
+            .insert(key("old"), now() - Duration::hours(2));
+        assert!(r.tracked.is_known(&key("bad")));
+        let wanted = [(key("bad"), None), (key("old"), None)];
+        *r.tracker.latest.lock().unwrap() = None;
+        r.tracked
+            .read_pass(r.tracked.mark(), &wanted)
+            .await
+            .unwrap();
+        assert!(r.tracked.is_known(&key("bad")), "wanted and recent");
+        assert!(!r.tracked.is_known(&key("old")), "wanted but run out");
+        r.tracked.read_pass(r.tracked.mark(), &[]).await.unwrap();
+        assert!(!r.tracked.is_known(&key("bad")), "no longer wanted");
+    }
+
+    #[tokio::test]
+    async fn a_price_shared_by_two_searches_is_kept_until_the_last_one_goes() {
+        let r = rig();
+        for name in ["a", "b"] {
+            r.answers(name, Ok(search(ID_A, Some(price()))));
+            r.register(name).await;
+        }
+        r.answers("c", Ok(search(ID_B, Some(price()))));
+        r.register("c").await;
+        let id_a = TrackerId::parse(ID_A).unwrap();
+        let has_price = |r: &Rig| r.tracked.memory().prices.contains_key(&id_a);
+        *r.tracker.latest.lock().unwrap() = None;
+        let wanted = |names: &[&str]| -> Vec<_> { names.iter().map(|n| (key(n), None)).collect() };
+        r.tracked
+            .read_pass(r.tracked.mark(), &wanted(&["b", "c"]))
+            .await
+            .unwrap();
+        assert!(has_price(&r), "b still stands for it");
+        r.tracked
+            .read_pass(r.tracked.mark(), &wanted(&["c"]))
+            .await
+            .unwrap();
+        assert!(!has_price(&r), "nothing stands for it now");
+        assert!(
+            r.tracked
+                .memory()
+                .prices
+                .contains_key(&TrackerId::parse(ID_B).unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_a_stale_price_is_not_news_but_prices_going_stale_is() {
+        let r = rig();
+        for (name, id) in [("a", ID_A), ("b", ID_B)] {
+            r.answers(name, Ok(search(id, Some(price()))));
+            r.register(name).await;
+        }
+        *r.tracker.latest.lock().unwrap() = None;
+        let both = [(key("a"), None), (key("b"), None)];
+        r.tracked.read_pass(r.tracked.mark(), &both).await.unwrap();
+        r.tracked
+            .memory()
+            .prices
+            .get_mut(&TrackerId::parse(ID_B).unwrap())
+            .unwrap()
+            .confirmed_at -= Duration::hours(1);
+        r.events.take();
+        r.tracked.read_pass(r.tracked.mark(), &both).await.unwrap();
+        assert_eq!(
+            r.events.take(),
+            [DomainEvent::PricesRefreshed],
+            "b went stale"
+        );
+        r.tracked
+            .read_pass(r.tracked.mark(), &[(key("a"), None)])
+            .await
+            .unwrap();
+        assert_eq!(
+            r.events.take(),
+            [],
+            "the stale price leaving changes nothing shown"
+        );
+    }
+
+    #[tokio::test]
+    async fn registrations_stop_at_a_third_of_the_freshness_window() {
+        let r = rig_with(
+            Arc::new(MemTrackedSearches::default()),
+            Duration::milliseconds(600),
+        );
+        r.tracker
+            .no_batch
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        *r.tracker.register_delay.lock().unwrap() = Some(std::time::Duration::from_millis(250));
+        let mut wanted = Vec::new();
+        for name in ["a", "b", "c"] {
+            r.answers(name, Ok(search(ID_A, None)));
+            wanted.push((key(name), Some(TrackerQuery::Link(name.into()))));
+        }
+        r.tracked.register_pass(&wanted).await.unwrap();
+        assert_eq!(r.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_tracker_that_is_out_ends_the_pass_before_the_next_batch() {
+        let r = rig();
+        *r.tracker.batch_error.lock().unwrap() = Some(TrackerError::Unavailable("down".into()));
+        let wanted: Vec<_> = (0..=BATCH_SIZE)
+            .map(|n| {
+                (
+                    key(&format!("q{n}")),
+                    Some(TrackerQuery::Link(format!("q{n}"))),
+                )
+            })
+            .collect();
+        r.tracked.register_pass(&wanted).await.unwrap();
+        assert_eq!(*r.tracker.batch_calls.lock().unwrap(), [BATCH_SIZE]);
+    }
+
+    #[tokio::test]
+    async fn single_registrations_of_new_searches_announce_the_change() {
+        let r = rig();
+        r.tracker
+            .no_batch
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        r.answers("a", Ok(search(ID_A, Some(price()))));
+        let wanted = [(key("a"), Some(TrackerQuery::Link("a".into())))];
+        assert_eq!(r.tracked.register_pass(&wanted).await.unwrap(), 1);
+        assert_eq!(r.events.take(), [DomainEvent::PricesRefreshed]);
     }
 }
 

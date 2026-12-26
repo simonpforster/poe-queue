@@ -322,3 +322,86 @@ pub trait PriceTracker: Send + Sync {
     /// Without a service token this does nothing and counts 0.
     async fn report_keepalives(&self, views: &[ViewReport]) -> Result<u32, TrackerError>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn an_id_and_a_client_key_are_exactly_32_lowercase_hex_characters() {
+        for ok in [
+            KEY,
+            &"0".repeat(32),
+            &"9".repeat(32),
+            &"a".repeat(32),
+            &"f".repeat(32),
+        ] {
+            assert_eq!(TrackerId::parse(ok).unwrap().as_str(), ok);
+            assert_eq!(ClientKey::parse(ok).unwrap().as_str(), ok);
+        }
+        let bad = [
+            String::new(),
+            KEY[..31].to_string(),
+            format!("{KEY}0"),
+            KEY.to_uppercase(),
+            format!("{}g", &KEY[..31]),
+            format!("{}/", &KEY[..31]),
+            format!("{}:", &KEY[..31]),
+            format!("{}`", &KEY[..31]),
+            format!("{}é", &KEY[..30]),
+        ];
+        for s in &bad {
+            assert_eq!(TrackerId::parse(s), None, "{s:?}");
+            assert_eq!(ClientKey::parse(s), None, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn an_id_displays_as_its_text() {
+        assert_eq!(TrackerId::parse(KEY).unwrap().to_string(), KEY);
+    }
+
+    #[test]
+    fn a_client_key_is_hex_of_its_bytes_and_never_shown_in_debug() {
+        let key = ClientKey::from_bytes([0xab; 16]);
+        assert_eq!(key.as_str(), "ab".repeat(16));
+        assert_eq!(ClientKey::parse(key.as_str()), Some(key.clone()));
+        assert_eq!(format!("{key:?}"), "ClientKey(..)");
+        let report = ViewReport {
+            id: TrackerId::parse(KEY).unwrap(),
+            client: key,
+        };
+        let shown = format!("{report:?}");
+        assert!(shown.contains("ClientKey(..)"));
+        assert!(!shown.contains(&"ab".repeat(16)));
+    }
+
+    fn item(name: Option<&str>, rarity: Option<&str>) -> TrackedItem {
+        TrackedItem {
+            name: name.map(ToString::to_string),
+            type_line: "Ring".into(),
+            base_type: None,
+            rarity: rarity.map(ToString::to_string),
+            icon: None,
+        }
+    }
+
+    #[test]
+    fn only_a_unique_with_a_name_has_a_unique_name() {
+        assert_eq!(
+            item(Some("Ventor's Gamble"), Some("unique")).unique_name(),
+            Some("Ventor's Gamble")
+        );
+        assert_eq!(
+            item(Some("Ventor's Gamble"), Some("Unique")).unique_name(),
+            Some("Ventor's Gamble")
+        );
+        assert_eq!(item(Some("Random Rare"), Some("rare")).unique_name(), None);
+        assert_eq!(item(Some("Random Rare"), None).unique_name(), None);
+        assert_eq!(item(None, Some("unique")).unique_name(), None);
+        assert_eq!(item(Some("  "), Some("unique")).unique_name(), None);
+        assert_eq!(item(Some(""), Some("unique")).unique_name(), None);
+    }
+}
