@@ -94,6 +94,9 @@ mod tests {
             item("Divine Orb Shard", None),
             item("Orb", None),
             item("Atziri's Communion", None),
+            item("Ring of Pain", None),
+            item("Qua Blade", None),
+            item("Quar Blade", None),
         ];
         closest_item(entry, &items).map(|i| i.name().to_string())
     }
@@ -108,6 +111,8 @@ mod tests {
             ("ES Sapphire Ring", "Dream Fragments"),
             ("Heavy Belt for Ingenuity", "Ingenuity"),
             ("Divine", "Divine Orb"),
+            ("Quar", "Quar Blade"),
+            ("Ring of", "Ring of Pain"),
         ] {
             assert_eq!(matched(entry).as_deref(), Some(want), "{entry}");
         }
@@ -124,6 +129,8 @@ mod tests {
             "Div",
             "nice ring",
             "Sapphire",
+            "Qua",
+            " Qua ",
         ] {
             assert_eq!(matched(entry), None, "{entry}");
         }
